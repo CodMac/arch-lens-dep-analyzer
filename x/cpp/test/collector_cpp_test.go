@@ -508,24 +508,37 @@ func TestCollectorCppInherit(t *testing.T) {
 
 	// 单继承
 	AssertMores(t, gc, "Single", constants.ClassSuperClass, []string{"BaseA"})
+	AssertMores(t, gc, "Single", constants.ClassBaseSpec, []string{"public BaseA"})
 	// 多继承：基类列表保序
 	AssertMores(t, gc, "Multi", constants.ClassSuperClass, []string{"BaseA", "BaseB"})
+	AssertMores(t, gc, "Multi", constants.ClassBaseSpec, []string{"public BaseA", "public BaseB"})
 	// virtual 继承
 	AssertMores(t, gc, "VLeft", constants.ClassSuperClass, []string{"BaseA"})
+	AssertMores(t, gc, "VLeft", constants.ClassBaseSpec, []string{"virtual public BaseA"})
 	AssertMores(t, gc, "VRight", constants.ClassSuperClass, []string{"BaseA"})
+	AssertMores(t, gc, "VRight", constants.ClassBaseSpec, []string{"virtual public BaseA"})
 	// 菱形继承
 	AssertMores(t, gc, "Diamond", constants.ClassSuperClass, []string{"VLeft", "VRight"})
+	AssertMores(t, gc, "Diamond", constants.ClassBaseSpec, []string{"public VLeft", "public VRight"})
 	// private / protected 继承
 	AssertMores(t, gc, "PrivDerived", constants.ClassSuperClass, []string{"BaseB"})
+	AssertMores(t, gc, "PrivDerived", constants.ClassBaseSpec, []string{"private BaseB"})
 	AssertMores(t, gc, "ProtDerived", constants.ClassSuperClass, []string{"BaseC"})
+	AssertMores(t, gc, "ProtDerived", constants.ClassBaseSpec, []string{"protected BaseC"})
 	// override / final
 	AssertMores(t, gc, "Overrider", constants.ClassSuperClass, []string{"BaseA"})
+	AssertMores(t, gc, "Overrider::fa()", constants.FunctionIsOverride, true)
+	AssertMores(t, gc, "Overrider::extra()", constants.FunctionIsFinal, true)
 	AssertMores(t, gc, "FinalDerived", constants.ClassSuperClass, []string{"BaseB"})
+	AssertMores(t, gc, "FinalDerived", constants.ClassIsFinal, true)
+	AssertMores(t, gc, "FinalDerived::fb()", constants.FunctionIsOverride, true)
 	// 继承 + 混合访问级别
 	AssertMores(t, gc, "Rich", constants.ClassSuperClass, []string{"BaseA", "BaseC"})
+	AssertMores(t, gc, "Rich", constants.ClassBaseSpec, []string{"public BaseA", "protected BaseC"})
 
-	// 无继承的类不带 superclass
+	// 无继承的类不带 superclass / base_specs
 	AssertNoMores(t, gc, "BaseA", constants.ClassSuperClass)
+	AssertNoMores(t, gc, "BaseA", constants.ClassBaseSpec)
 
 	// 派生类的自有成员照常收集
 	AssertFieldsOf(t, gc, "Multi", []string{"m"})

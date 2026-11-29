@@ -145,7 +145,11 @@ const (
     VariableLambdaQN     = "cpp.variable.lambda_qn"         // 变量持有的 Lambda QN
     FieldRawType         = "cpp.field.raw_type"             // 字段基类型文本（不含 cv/指针/引用/数组）
     FieldDeclType        = "cpp.field.decl_type"            // 字段完整声明类型（含 cv/指针/引用/数组/函数指针）
-    ClassSuperClass      = "cpp.class.superclass"           // 基类列表
+    ClassSuperClass      = "cpp.class.superclass"           // 基类名列表（不含继承方式，供解析）
+    ClassBaseSpec        = "cpp.class.base_specs"           // 基类声明原文（含 virtual/access）
+    ClassIsFinal         = "cpp.class.is_final"             // 类声明带 final
+    FunctionIsOverride   = "cpp.function.is_override"       // 方法声明带 override
+    FunctionIsFinal      = "cpp.function.is_final"          // 方法声明带 final
     EnumUnderlying       = "cpp.enum.underlying"            // 枚举底层类型（enum E : int）
     EnumConstantValue    = "cpp.enum_constant.value"        // 枚举常量显式值表达式原文
     TypeUnderlying       = "cpp.type.underlying"            // typedef/using 底层类型

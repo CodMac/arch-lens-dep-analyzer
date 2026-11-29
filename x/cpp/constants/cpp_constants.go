@@ -30,6 +30,10 @@ const (
 	FunctionIsDestructor = "cpp.function.is_destructor"
 	// FunctionIsVirtual 是否为虚函数 -> bool
 	FunctionIsVirtual = "cpp.function.is_virtual"
+	// FunctionIsOverride 是否声明为 override（隐含虚函数）-> bool
+	FunctionIsOverride = "cpp.function.is_override"
+	// FunctionIsFinal 是否声明为 final（禁止进一步覆盖）-> bool
+	FunctionIsFinal = "cpp.function.is_final"
 	// FunctionIsPureVirtual 是否为纯虚函数 -> bool
 	FunctionIsPureVirtual = "cpp.function.is_pure_virtual"
 	// FunctionIsExplicit 是否为 explicit 转换构造/转换运算符 -> bool
@@ -74,8 +78,12 @@ const (
 	// StructIsDeclaration 是否为前向声明 (struct Foo;) -> bool
 	StructIsDeclaration = "cpp.struct.is_declaration"
 
-	// ClassSuperClass C++ 类的父类列表（含继承方式 virtual/private）-> []string
+	// ClassSuperClass C++ 类的基类名列表（不含继承方式，供依赖解析）-> []string
 	ClassSuperClass = "cpp.class.superclass"
+	// ClassBaseSpec 基类声明原文列表（含继承方式，如 "virtual public BaseA" / "private BaseB"）-> []string
+	ClassBaseSpec = "cpp.class.base_specs"
+	// ClassIsFinal 类声明是否带 final（struct D final : B）-> bool
+	ClassIsFinal = "cpp.class.is_final"
 	// ClassIsDeclaration 是否为类的前向声明 -> bool
 	ClassIsDeclaration = "cpp.class.is_declaration"
 	// ClassFriendTypes 友元类型声明（friend class X;）的类型文本列表 -> []string

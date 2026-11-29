@@ -2010,6 +2010,14 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 	if isVirtual {
 		mores[constants.FunctionIsVirtual] = true
 	}
+	for _, m := range mods {
+		switch m {
+		case "override":
+			mores[constants.FunctionIsOverride] = true
+		case "final":
+			mores[constants.FunctionIsFinal] = true
+		}
+	}
 
 	// 纯虚函数：field_declaration 的 default_value 为 0
 	if node.Kind() == "field_declaration" {
@@ -2350,8 +2358,15 @@ func (c *Collector) enrichStruct(elem *model.CodeElement, node coreast.Node, src
 		mores[constants.IsDeclaration] = true
 	}
 	// struct 同样可继承（struct D : public B），基类记录规则与 class 一致。
-	if supers := collectBaseClasses(node, src); len(supers) > 0 {
+	supers, specs := collectBaseClasses(node, src)
+	if len(supers) > 0 {
 		mores[constants.ClassSuperClass] = supers
+	}
+	if len(specs) > 0 {
+		mores[constants.ClassBaseSpec] = specs
+	}
+	if hasVirtualSpecifier(node, src, "final") {
+		mores[constants.ClassIsFinal] = true
 	}
 }
 
@@ -2361,31 +2376,65 @@ func (c *Collector) enrichClass(elem *model.CodeElement, node coreast.Node, src 
 		mores[constants.ClassIsDeclaration] = true
 		mores[constants.IsDeclaration] = true
 	}
-	if supers := collectBaseClasses(node, src); len(supers) > 0 {
+	supers, specs := collectBaseClasses(node, src)
+	if len(supers) > 0 {
 		mores[constants.ClassSuperClass] = supers
+	}
+	if len(specs) > 0 {
+		mores[constants.ClassBaseSpec] = specs
+	}
+	if hasVirtualSpecifier(node, src, "final") {
+		mores[constants.ClassIsFinal] = true
 	}
 }
 
-// collectBaseClasses 提取 base_class_clause 中的基类名原文。
-// 基类名保留原文（可能相对当前命名空间），由 Extractor 结合全局上下文解析。
-func collectBaseClasses(node coreast.Node, src []byte) []string {
-	var supers []string
+// collectBaseClasses 提取 base_class_clause 中的基类名与基类声明原文。
+// 基类名保留原文（可能相对当前命名空间），由 Extractor 结合全局上下文解析；
+// 基类声明原文按逗号分隔，保留 access/virtual（如 "virtual public BaseA"）。
+func collectBaseClasses(node coreast.Node, src []byte) (names, specs []string) {
 	for i := 0; i < node.NamedChildCount(); i++ {
 		ch := node.NamedChild(i)
 		if ch.Kind() != "base_class_clause" {
 			continue
 		}
-		for j := 0; j < ch.NamedChildCount(); j++ {
-			b := ch.NamedChild(j)
+		var parts []string
+		flush := func() {
+			if len(parts) == 0 {
+				return
+			}
+			if spec := normalizeTypeText(strings.Join(parts, " ")); spec != "" {
+				specs = append(specs, spec)
+			}
+			parts = nil
+		}
+		for j := 0; j < ch.ChildCount(); j++ {
+			b := ch.Child(j)
 			switch b.Kind() {
-			case "access_specifier", "virtual":
-				continue
+			case ",":
+				flush()
+			case ":":
+				// 冒号不是基类声明的一部分。
 			case "qualified_identifier", "type_identifier", "template_type":
-				supers = append(supers, normalizeTypeText(helper.GetNodeContent(b, src)))
+				names = append(names, normalizeTypeText(helper.GetNodeContent(b, src)))
+				parts = append(parts, strings.TrimSpace(helper.GetNodeContent(b, src)))
+			default:
+				parts = append(parts, strings.TrimSpace(helper.GetNodeContent(b, src)))
 			}
 		}
+		flush()
 	}
-	return supers
+	return names, specs
+}
+
+// hasVirtualSpecifier 判定类声明是否带指定 virtual_specifier（如类级 final）。
+func hasVirtualSpecifier(node coreast.Node, src []byte, want string) bool {
+	for i := 0; i < node.ChildCount(); i++ {
+		ch := node.Child(i)
+		if ch.Kind() == "virtual_specifier" && strings.TrimSpace(helper.GetNodeContent(ch, src)) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // linkLambdaInitializer 记录「变量初始化为 lambda」的关联 Lambda QN，

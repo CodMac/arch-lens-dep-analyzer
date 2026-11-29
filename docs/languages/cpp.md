@@ -452,7 +452,7 @@ type expr struct {
 | 6 | **`= default` / `= delete`** | 无函数体，Kind 保持定义语义（Method），额外记 `cpp.is_declaration=true`；并分别记 `cpp.function.is_defaulted=true` / `cpp.function.is_deleted=true` 以区分两者 |
 | 7 | **函数指针变量** | `int (*fp)(int)` 识别为变量（非函数声明）；作为参数类型记 `(*)` |
 | 8 | **预处理指令位置** | `#include` 出现在任意位置（含条件分支内）均被收集为文件级 Import，不区分包含位置 |
-| 9 | **多继承** | `base_class_clause` 的多个基类各产一条 EXTEND；不区分 `virtual` 继承语义 |
+| 9 | **多继承** | `base_class_clause` 的多个基类各产一条 EXTEND；`cpp.class.superclass` 只存基类名供解析，继承方式（`virtual`/`public`/`private`/`protected`）另存 `cpp.class.base_specs` 原文（如 `"virtual public BaseA"`）。EXTEND 关系本身不区分 virtual 继承语义 |
 | 10 | **匿名 namespace** | 记名 `$anon`，不与外部链接语义区分；同文件重开归一为 `$anon`，跨文件各 TU 共享 QN 的解析歧义见 §2.3.2 |
 | 11 | **`extern "C"`** | `linkage_specification` 内的元素照常收集，并在 Mores 记 `cpp.linkage="C"`；`inline namespace` 记 `cpp.namespace.is_inline=true`。不做 C/C++ 链接名改写（符号名不变） |
 | 12 | **头文件重复包含** | 无 include guard 求解；同一头文件被多个源 include 时各产一条 Import |
@@ -587,6 +587,14 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | **constexpr 混入类型文本** | `constexpr int f()` 的 `return_decl_type` 为 `"constexpr int"`，`constexpr int x` 的 `decl_type` 为 `"constexpr int"` | `declaredBaseType` 跳过 tree-sitter 归入 `type_qualifier` 的 `constexpr`/`consteval`/`constinit` 说明符；`const` 等真实 cv 限定符保留 |
 | **无参函数参数键口径不一致** | `f()` 记 `cpp.function.parameters=null`，`f(void)` 不记该键 | 空参数列表与 `(void)` 均不写 `cpp.function.parameters` |
 
+### 7.7 继承场景元数据补齐（2026-11-29）
+
+| 项 | 修复前 | 现在 |
+|---|---|---|
+| **继承方式丢失** | `cpp.class.superclass` 仅存基类名，`virtual`/`public`/`private`/`protected` 不落任何元数据；常量注释却声称「含继承方式」 | 新增 `cpp.class.base_specs` 存基类声明原文（`"virtual public BaseA"`、`"private BaseB"`），`superclass` 保持纯基类名供 EXTEND 解析；修正常量注释 |
+| **类级 final 丢失** | `struct D final : B` 的 `final` 无任何记录（仅方法级 `final` 进 Modifiers） | 新增 `cpp.class.is_final` |
+| **override/final 仅有文本** | 方法 `override`/`final` 只进 `Extra.Modifiers`，无布尔键，与 `is_virtual`/`is_pure_virtual` 等不一致 | 新增 `cpp.function.is_override` / `cpp.function.is_final`（`is_*` 仍为修饰符存在性谓词，`override` 不置 `is_virtual`） |
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
@@ -637,7 +645,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
   | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参）、别名模板、concept |
-  | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final |
+  | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final；断言 `cpp.class.superclass`（纯基类名）与 `cpp.class.base_specs`（含 virtual/access 原文）、`cpp.class.is_final`、`cpp.function.is_override`/`is_final` |
   | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值；断言 `cpp.enum.underlying`（unsigned char / short / int）与 `cpp.enum_constant.value`（0 / 255 / -1 / `1 << 0` / `F_READ \| F_WRITE`） |
   | `TestCollectorCppTypedefUsing` | typedef 基础/指针/引用/数组/函数指针/多声明器/链式、using、别名模板、匿名 struct 承载、具名 tag 与 typedef 同名共存 |
   | `TestCollectorCppVariable` | 全局/static/const/constexpr/thread_local/extern/alignas、auto、引用/右值引用、指针、数组、结构化绑定、多声明器 |
