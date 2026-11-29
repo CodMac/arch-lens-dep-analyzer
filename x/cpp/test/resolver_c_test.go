@@ -14,6 +14,15 @@ func TestResolverAnonymousTypedefField(t *testing.T) {
 	paths := ResolvePaths(t, "resolver/c")
 	gc, rels := RunExtraction(t, "x/cpp/testdata", paths)
 
+	// ELE：匿名 struct 承载 typedef，字段挂 typedef 名；匿名结构体文本记 underlying。
+	AssertDef(t, gc, "Point", model.Type)
+	AssertMores(t, gc, "Point", constants.TypeUnderlying, "struct { int x; int y; }")
+	AssertDef(t, gc, "Point::x", model.Field)
+	AssertDef(t, gc, "Point::y", model.Field)
+	AssertDef(t, gc, "process()", model.Function)
+	AssertDef(t, gc, "process()::p", model.Variable)
+	AssertDef(t, gc, "process()::read", model.Variable)
+
 	// Binder 必须把 p 的类型绑定到 Point 本身，而不是匿名结构体文本。
 	if entry, ok := gc.FindByQualifiedName("process()::p"); !ok {
 		t.Fatal("process()::p not found")
@@ -21,6 +30,7 @@ func TestResolverAnonymousTypedefField(t *testing.T) {
 		t.Errorf("process()::p type_with_qn = %q, want Point", got)
 	}
 
+	// REL：p.x 的读写都解析到 Point::x，不退化为全局短名。
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Assign && r.Source.QualifiedName == "process()" &&
 			r.Target.QualifiedName == "Point::x"
@@ -28,5 +38,19 @@ func TestResolverAnonymousTypedefField(t *testing.T) {
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Use && r.Source.QualifiedName == "process()" &&
 			r.Target.QualifiedName == "Point::x"
+	})
+	// 局部变量 read 的赋值与使用。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Assign && r.Source.QualifiedName == "process()" &&
+			r.Target.QualifiedName == "process()::read"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "process()" &&
+			r.Target.QualifiedName == "process()::read"
+	})
+	// p 的类型实参指向 Point。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "process()::p" &&
+			r.Target.QualifiedName == "Point"
 	})
 }
