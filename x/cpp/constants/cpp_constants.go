@@ -57,6 +57,12 @@ const (
 	VariableIsExtern = "cpp.variable.is_extern"
 	// VariableIsConst 变量是否为 const -> bool
 	VariableIsConst = "cpp.variable.is_const"
+	// VariableIsConstexpr 变量是否为 constexpr -> bool
+	VariableIsConstexpr = "cpp.variable.is_constexpr"
+	// VariableIsThreadLocal 变量是否为 thread_local 存储类 -> bool
+	VariableIsThreadLocal = "cpp.variable.is_thread_local"
+	// VariableAlignas 变量的 alignas 对齐值表达式原文（如 "16"）-> string
+	VariableAlignas = "cpp.variable.alignas"
 	// VariableIsGlobal 变量是否为全局变量（顶层声明）-> bool
 	VariableIsGlobal = "cpp.variable.is_global"
 	// VariableLambdaQN 变量初始化为 lambda 时，对应 Lambda 元素的 QN -> string

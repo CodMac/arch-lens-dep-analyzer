@@ -740,11 +740,14 @@ func TestCollectorCppVariable(t *testing.T) {
 	AssertMores(t, gc, "g_static", constants.VariableIsStatic, true)
 	AssertDef(t, gc, "g_const", model.Variable)
 	AssertMores(t, gc, "g_const", constants.VariableIsConst, true)
-	// constexpr / thread_local / alignas：无对应 Mores 键，仅断言元素存在
+	// constexpr / thread_local / alignas 存储说明符
 	for _, n := range []string{"g_constexpr", "g_tl", "g_aligned"} {
 		AssertDef(t, gc, n, model.Variable)
 		AssertMores(t, gc, n, constants.VariableIsGlobal, true)
 	}
+	AssertMores(t, gc, "g_constexpr", constants.VariableIsConstexpr, true)
+	AssertMores(t, gc, "g_tl", constants.VariableIsThreadLocal, true)
+	AssertMores(t, gc, "g_aligned", constants.VariableAlignas, "16")
 	// extern 声明
 	AssertDef(t, gc, "g_extern", model.Variable)
 	AssertMores(t, gc, "g_extern", constants.VariableIsExtern, true)
@@ -778,6 +781,8 @@ func TestCollectorCppVariable(t *testing.T) {
 	for _, n := range []string{"local_constexpr", "local_tl", "l_auto_int", "l_auto_ptr"} {
 		AssertDef(t, gc, "var_user(int)::"+n, model.Variable)
 	}
+	AssertMores(t, gc, "var_user(int)::local_constexpr", constants.VariableIsConstexpr, true)
+	AssertMores(t, gc, "var_user(int)::local_tl", constants.VariableIsThreadLocal, true)
 
 	// 引用与指针
 	for _, n := range []string{"l_ref", "l_rref", "l_ptr", "l_pptr", "l_cptr"} {

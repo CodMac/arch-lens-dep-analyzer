@@ -142,6 +142,9 @@ const (
     VariableRawType      = "cpp.variable.raw_type"          // 变量基类型文本（不含 cv/指针/引用/数组）
     VariableDeclType     = "cpp.variable.decl_type"         // 变量完整声明类型（含 cv/指针/引用/数组/函数指针）
     VariableIsGlobal     = "cpp.variable.is_global"         // 全局变量
+    VariableIsConstexpr  = "cpp.variable.is_constexpr"      // constexpr 变量
+    VariableIsThreadLocal = "cpp.variable.is_thread_local"  // thread_local 变量
+    VariableAlignas      = "cpp.variable.alignas"           // alignas 对齐表达式原文（如 "16"）
     VariableLambdaQN     = "cpp.variable.lambda_qn"         // 变量持有的 Lambda QN
     FieldRawType         = "cpp.field.raw_type"             // 字段基类型文本（不含 cv/指针/引用/数组）
     FieldDeclType        = "cpp.field.decl_type"            // 字段完整声明类型（含 cv/指针/引用/数组/函数指针）

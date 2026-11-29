@@ -605,6 +605,8 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | **Lambda 捕获信息缺失** | 捕获列表、默认捕获方式均无元数据（仅 CAPTURE 关系） | 新增 `cpp.lambda.captures`（原文列表）与 `cpp.lambda.capture_default`（value/reference） |
 | **Lambda 形态缺失** | `mutable`/泛型/可变参数无记录 | 新增 `cpp.lambda.is_mutable` / `is_generic` / `is_variadic` |
 | **字段 lambda 无关联** | `int (*f)(int) = [](int){};` 的字段与 Lambda 元素无链接（变量有 `cpp.variable.lambda_qn`） | 新增 `cpp.field.lambda_qn`，字段初始化 lambda 时记录对应 Lambda QN |
+| **变量存储说明符缺失** | `constexpr` / `thread_local` / `alignas` 无任何元数据（`constexpr` 还被 `decl_type` 剥离） | 新增 `cpp.variable.is_constexpr` / `cpp.variable.is_thread_local` / `cpp.variable.alignas`（对齐表达式原文） |
+| **结构化绑定声明名产伪 USE** | `auto [a, b] = xs;` 的 `a`/`b` 直接挂在 `structured_binding_declarator` 下，`isUsePosition` 未排除，声明点也产指向自身的 USE | `isUsePosition` 将 `structured_binding_declarator` 列为声明点；仅初始化表达式中的引用产 USE |
 
 ### 7.9 宏场景元数据补齐（2026-11-29）
 
@@ -681,7 +683,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final；断言 `cpp.class.superclass`（纯基类名）与 `cpp.class.base_specs`（含 virtual/access 原文）、`cpp.class.is_final`、`cpp.function.is_override`/`is_final` |
   | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值；断言 `cpp.enum.underlying`（unsigned char / short / int）与 `cpp.enum_constant.value`（0 / 255 / -1 / `1 << 0` / `F_READ \| F_WRITE`） |
   | `TestCollectorCppTypedefUsing` | typedef 基础/指针/引用/数组/函数指针/多声明器/链式、using、别名模板、匿名 struct 承载、具名 tag 与 typedef 同名共存 |
-  | `TestCollectorCppVariable` | 全局/static/const/constexpr/thread_local/extern/alignas、auto、引用/右值引用、指针、数组、结构化绑定、多声明器 |
+  | `TestCollectorCppVariable` | 全局/static/const/constexpr/thread_local/extern/alignas、auto、引用/右值引用、指针、数组、结构化绑定、多声明器；断言 `is_constexpr`/`is_thread_local`/`alignas` |
   | `TestCollectorCppFunction` | 自由函数、可变参数、noexcept、constexpr、尾置返回（语义返回类型取 `->` 后类型，非 `auto`）、默认实参（形参仍收集为 Variable）、重载组、static/inline、extern "C" |
   | `TestCollectorCppParam` | 值/指针/多级指针/左值引用/右值引用/const/数组/函数指针/默认值/可变参数/无名参数 |
   | `TestCollectorCppLambda` | 无捕获/值捕获/引用捕获/全捕获、generic、mutable、嵌套、作字段/实参/返回值；断言 `cpp.lambda.captures`/`capture_default`/`is_mutable`/`is_generic`/`is_variadic`、`cpp.field.lambda_qn`；参数包形参 `auto&&... xs` 收集为 Variable |

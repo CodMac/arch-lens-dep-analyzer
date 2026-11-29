@@ -1288,7 +1288,7 @@ func isUsePosition(node coreast.Node) bool {
 	switch p.Kind() {
 	case "declaration", "field_declaration", "parameter_declaration",
 		"optional_parameter_declaration", "variadic_parameter_declaration",
-		"variadic_declarator", "function_declarator",
+		"variadic_declarator", "function_declarator", "structured_binding_declarator",
 		"pointer_declarator", "reference_declarator", "array_declarator",
 		"type_definition", "alias_declaration", "preproc_def", "preproc_function_def",
 		"qualified_identifier", "namespace_definition", "template_parameter_list",

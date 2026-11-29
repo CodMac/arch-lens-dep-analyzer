@@ -183,6 +183,28 @@ func TestExtractorCppRangeForDeclNotUse(t *testing.T) {
 	})
 }
 
+// TestExtractorCppStructuredBindingDeclNotUse 结构化绑定声明名不产 USE，
+// 初始化表达式中的引用仍产 USE。
+func TestExtractorCppStructuredBindingDeclNotUse(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/variable", "var.cpp")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, name := range []string{"var_user(int)::sb_first", "var_user(int)::sb_second"} {
+		for _, r := range rels {
+			if r.Type == model.Use && r.Target != nil &&
+				r.Target.QualifiedName == name &&
+				r.Location != nil && r.Location.StartLine == 58 {
+				t.Errorf("结构化绑定声明名 %s 不应产 USE", name)
+			}
+		}
+	}
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Target != nil &&
+			r.Target.QualifiedName == "var_user(int)::pair_like" &&
+			r.Location != nil && r.Location.StartLine == 58
+	})
+}
+
 // TestExtractorCppCrossFileContain 跨文件同 QN 类型的 CONTAIN 归属各自文件：
 // 各文件的 Outer 只包含本文件成员，不把其它文件同名类型的成员挂过来。
 func TestExtractorCppCrossFileContain(t *testing.T) {
