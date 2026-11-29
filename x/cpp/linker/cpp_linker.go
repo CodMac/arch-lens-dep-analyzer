@@ -180,7 +180,9 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*mod
 			continue
 		}
 		raw, _ := elem.Extra.Mores[constants.VariableRawType].(string)
-		sig := elem.QualifiedName + "|" + raw
+		// 归一化 elaborated-type 关键字：声明侧 `extern struct X v;` 与定义侧 `X v;`
+		// 的 raw_type 分别为 "struct X" / "X"，不归一化会导致签名不一致、漏配 ImplLink。
+		sig := elem.QualifiedName + "|" + normalizeVarSigType(raw)
 		info := index[sig]
 		if info == nil {
 			info = &varInfo{}
@@ -221,6 +223,28 @@ func isDeclarationElem(elem *model.CodeElement) bool {
 	}
 	v, _ := elem.Extra.Mores[constants.IsDeclaration].(bool)
 	return v
+}
+
+// normalizeVarSigType 归一化变量 ImplLink 签名中的类型文本：剥离 elaborated-type 关键字
+// （struct/class/enum/union），使 `extern struct X v;` 与 `X v;` 可配对。
+// 匿名类型（`struct { ... }`）不剥离，保留其原文用于区分。
+func normalizeVarSigType(raw string) string {
+	s := strings.TrimSpace(raw)
+	for {
+		trimmed := s
+		for _, kw := range []string{"struct ", "class ", "enum ", "union "} {
+			if strings.HasPrefix(s, kw) {
+				rest := s[len(kw):]
+				if rest != "" && rest[0] != '{' {
+					s = strings.TrimSpace(rest)
+				}
+				break
+			}
+		}
+		if s == trimmed {
+			return s
+		}
+	}
 }
 
 // implSignature 构造 ImplLink 配对签名：函数名 QN（去尾部参数列表）+ 规范化参数类型列表。

@@ -521,6 +521,7 @@ type expr struct {
 | **`cpp.namespace` 实为直接父容器** | `CStruct::a` 记 `cpp.namespace="CStruct"`、`c_func()::local` 记 `"c_func()"`，与「所属命名空间」语义不符（纯 C 文件所有元素都带非空值） | 改由 `fillDisplayFields` 写入，值与展示层 `NamespaceQN` 同源（最近外层 namespace，无则空）；跨 TU 可见性改用 `EnclosingQN==""` 判定全局作用域 |
 | **`extern "C"` 内全局变量漏 `is_global`** | `extern "C" { int v; }` 的 `v` 父链经 `declaration_list → linkage_specification`，旧逻辑只认 `declaration_list → namespace_definition`，误判为非全局 | `isGlobalDeclaration` 把 `declaration_list` 与 `linkage_specification` 都视为透明层继续上溯，命中 `translation_unit`/`namespace_definition` 即为全局 |
 | **转换运算符目标类型丢失指针/引用** | `operator S&()` 与 `operator S*()` 的 QN 都只取 `operator_cast.type` 文本，均为 `operator S()`，被 `QN\|Kind\|Path` 去重合并，后者丢失 | `declaratorFullName` 的 `operator_cast` 分支拼接 abstract 声明器中的 `*`/`&`，QN 变为 `operator S&()` / `operator S*()`；完整目标类型同时记入 `cpp.function.return_decl_type` |
+| **变量 ImplLink 因 elaborated-type 漏配** | 声明侧 `extern struct X v;` 的 `raw_type="struct X"`、定义侧 `X v;` 为 `"X"`，签名 `QN\|raw` 不一致，漏建 ImplLink | `linkImplVariables` 拼签名前用 `normalizeVarSigType` 剥离 `struct/class/enum/union` 前缀（匿名 `struct {...}` 保留），`elab` 样例覆盖 |
 | **单大写字母真实类型被当模板变量** | `struct T` 的 `T` 参数/继承/返回全丢（`IsTypeVariable` 提前短路） | `ResolveType` 先查**本文件**真实类型，未命中才按模板变量返回 nil；Binder 单字母不做全局短名扫描；`lookupTypeQN` 校验元素 Path 属当前文件 |
 | **命名参数把 `类型 名` 整体当 QN** | `void f(AA x)` 的 `parameters_with_qn=["YY x"]` 查不到 → 回退外层 `O::AA` | Extractor 参数查找用 `paramTypeOnly` 剥离参数名后再查 |
 | **`case` 标签枚举常量不产 USE** | `case RED:` 无 USE（仅 `Color::GREEN` 有） | `isUsePosition` 不再排除 `case_statement` |
@@ -596,9 +597,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1968 元素 + 3377 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 130 / NAMESPACE 100 / CLASS 34 / STRUCT 169 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 57 / FIELD 237 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 542 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2184 / USE 402 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 92 / PARAMETER 78 / IMPORT 46 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1975 元素 + 3386 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 132 / NAMESPACE 100 / CLASS 34 / STRUCT 170 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 58 / FIELD 238 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 544 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2189 / USE 402 / ASSIGN 197 / TYPE_ARG 148 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -669,6 +670,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestLinkerCppTopology` | 文件/命名空间拓扑：File→顶层元素、Namespace→SubNamespace/File、类外定义文件根、类内成员非文件子节点 |
   | `TestLinkerCppImplLinkDirection` | ImplLink 方向定义→声明 |
   | `TestLinkerCppVariableImplLink` | extern 全局变量声明/定义建 ImplLink（定义 .cpp → 声明 .h） |
+  | `TestLinkerCppVariableImplLinkElaborated` | 变量 ImplLink 签名归一化 elaborated-type：声明 `extern struct ElabNode v;` 与定义 `ElabNode v;` 仍配对 |
   | `TestResolverCall` | 自由函数/成员/指针成员/静态/命名空间限定调用 |
   | `TestResolverCreate` | `new` 表达式 + 构造器 CALL |
   | `TestResolverUse` / `TestResolverAssign` | 变量/字段/枚举常量读写 |

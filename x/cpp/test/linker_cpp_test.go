@@ -69,3 +69,18 @@ func TestLinkerCppVariableImplLink(t *testing.T) {
 			r.Target.Path == "collector/cpp/decl_def/decl_def.h"
 	})
 }
+
+// TestLinkerCppVariableImplLinkElaborated 变量 ImplLink 签名归一化 elaborated-type 关键字：
+// 声明侧 `extern struct ElabNode elab_shared;`、定义侧 `ElabNode elab_shared;` 仍能配对。
+func TestLinkerCppVariableImplLinkElaborated(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/decl_def/elab", "*.h", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			r.Source.QualifiedName == "elab_shared" && r.Source.Kind == model.Variable &&
+			r.Source.Path == "collector/cpp/decl_def/elab/elab.cpp" &&
+			r.Target.QualifiedName == "elab_shared" && r.Target.Kind == model.Variable &&
+			r.Target.Path == "collector/cpp/decl_def/elab/elab.h"
+	})
+}
