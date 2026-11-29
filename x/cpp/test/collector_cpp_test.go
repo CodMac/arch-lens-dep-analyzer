@@ -933,9 +933,10 @@ func TestCollectorCppSignature(t *testing.T) {
 func TestCollectorCppLambda(t *testing.T) {
 	gc := collectCpp(t, "lambda")
 
-	// Lambda 作字段初始值：挂字段所属类下
+	// Lambda 作字段初始值：挂字段所属类下，字段记录关联 Lambda QN
 	AssertDef(t, gc, "Holder::lambda$1", model.Lambda)
 	AssertDef(t, gc, "Holder::lambda$1::x", model.Variable)
+	AssertMores(t, gc, "Holder::fn_field", constants.FieldLambdaQN, "Holder::lambda$1")
 
 	// 变量初始化 lambda：每个变量都关联到对应 Lambda 元素
 	want := map[string]string{
@@ -956,9 +957,23 @@ func TestCollectorCppLambda(t *testing.T) {
 		AssertDef(t, gc, lambdaQN, model.Lambda)
 	}
 
+	// 捕获方式
+	AssertMores(t, gc, "lambda_user()::lambda$2", constants.LambdaCaptures, []string{"outer"})
+	AssertMores(t, gc, "lambda_user()::lambda$3", constants.LambdaCaptures, []string{"&outer"})
+	AssertMores(t, gc, "lambda_user()::lambda$4", constants.LambdaCaptureDefault, "value")
+	AssertMores(t, gc, "lambda_user()::lambda$5", constants.LambdaCaptureDefault, "reference")
+	AssertMores(t, gc, "lambda_user()::lambda$6", constants.LambdaCaptures, []string{"outer"})
+	AssertMores(t, gc, "lambda_user()::lambda$6", constants.LambdaIsMutable, true)
+
 	// generic lambda 的形参
 	AssertDef(t, gc, "lambda_user()::lambda$7::a", model.Variable)
 	AssertDef(t, gc, "lambda_user()::lambda$7::b", model.Variable)
+	AssertMores(t, gc, "lambda_user()::lambda$7", constants.LambdaIsGeneric, true)
+
+	// 可变参数泛型 lambda：参数包形参收集为 Variable
+	AssertMores(t, gc, "lambda_user()::lambda$8", constants.LambdaIsGeneric, true)
+	AssertMores(t, gc, "lambda_user()::lambda$8", constants.LambdaIsVariadic, true)
+	AssertDef(t, gc, "lambda_user()::lambda$8::xs", model.Variable)
 
 	// 嵌套 lambda：内层挂在外层 Lambda 下
 	AssertDef(t, gc, "lambda_user()::lambda$9::lambda$1", model.Lambda)

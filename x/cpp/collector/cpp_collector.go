@@ -974,7 +974,7 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		elem.GetMores()[constants.MacroIsFunctionLike] = node.Kind() == "preproc_function_def"
 		return []identified{{elem: elem}}, model.Macro
 
-	case "parameter_declaration", "optional_parameter_declaration":
+	case "parameter_declaration", "optional_parameter_declaration", "variadic_parameter_declaration":
 		name := paramName(node, src)
 		if name == "" {
 			return nil, ""
@@ -1301,7 +1301,8 @@ func innerDeclarator(decl coreast.Node) coreast.Node {
 		case "function_declarator", "pointer_declarator", "reference_declarator",
 			"array_declarator", "parenthesized_declarator", "qualified_identifier",
 			"identifier", "type_identifier", "field_identifier", "operator_name",
-			"destructor_name", "template_function", "attributed_declarator":
+			"destructor_name", "template_function", "attributed_declarator",
+			"variadic_declarator":
 			return ch
 		}
 	}
@@ -1316,7 +1317,7 @@ func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
 	}
 	switch decl.Kind() {
 	case "pointer_declarator", "reference_declarator", "init_declarator",
-		"array_declarator", "attributed_declarator":
+		"array_declarator", "attributed_declarator", "variadic_declarator":
 		return declaratorFullName(innerDeclarator(decl), src)
 	case "function_declarator":
 		return declaratorFullName(innerDeclarator(decl), src)
@@ -1870,7 +1871,12 @@ func normalizeParamType(s string) string {
 
 // paramName 提取参数名。
 func paramName(p coreast.Node, src []byte) string {
-	if p == nil || (p.Kind() != "parameter_declaration" && p.Kind() != "optional_parameter_declaration") {
+	if p == nil {
+		return ""
+	}
+	switch p.Kind() {
+	case "parameter_declaration", "optional_parameter_declaration", "variadic_parameter_declaration":
+	default:
 		return ""
 	}
 	name, _ := declaratorFullName(p.ChildByFieldName("declarator"), src)
@@ -1912,6 +1918,9 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 			c.linkLambdaInitializer(elem, entry, fCtx, src)
 		case model.Field:
 			c.enrichField(elem, node, src)
+			c.linkLambdaInitializer(elem, entry, fCtx, src)
+		case model.Lambda:
+			c.enrichLambda(elem, node, src)
 		case model.Struct:
 			c.enrichStruct(elem, node, src)
 		case model.Class:
@@ -2437,37 +2446,154 @@ func hasVirtualSpecifier(node coreast.Node, src []byte, want string) bool {
 	return false
 }
 
+// enrichLambda 记录 lambda 的捕获方式、mutable / generic / variadic 形态。
+func (c *Collector) enrichLambda(elem *model.CodeElement, node coreast.Node, src []byte) {
+	mores := elem.GetMores()
+	// 捕获列表：取 [ ... ] 内原文按逗号切分。
+	for i := 0; i < node.NamedChildCount(); i++ {
+		ch := node.NamedChild(i)
+		if ch.Kind() != "lambda_capture_specifier" {
+			continue
+		}
+		inner := strings.TrimSpace(helper.GetNodeContent(ch, src))
+		inner = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(inner, "["), "]"))
+		var caps []string
+		for _, part := range strings.Split(inner, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				caps = append(caps, p)
+			}
+		}
+		if len(caps) > 0 {
+			mores[constants.LambdaCaptures] = caps
+			for _, p := range caps {
+				switch p {
+				case "=":
+					mores[constants.LambdaCaptureDefault] = "value"
+				case "&":
+					mores[constants.LambdaCaptureDefault] = "reference"
+				}
+			}
+		}
+		break
+	}
+
+	fd := findLambdaDeclarator(node)
+	if hasChildKindText(node, "type_qualifier", "mutable", src) ||
+		hasChildKindText(fd, "type_qualifier", "mutable", src) {
+		mores[constants.LambdaIsMutable] = true
+	}
+	if fd == nil {
+		return
+	}
+	pNode := fd.ChildByFieldName("parameters")
+	if pNode == nil {
+		return
+	}
+	generic, variadic := false, hasVariadicToken(pNode)
+	for i := 0; i < pNode.NamedChildCount(); i++ {
+		p := pNode.NamedChild(i)
+		if p.Kind() == "variadic_parameter_declaration" {
+			variadic = true
+		}
+		if strings.HasPrefix(paramTypeText(p, src, false), "auto") {
+			generic = true
+		}
+	}
+	if generic {
+		mores[constants.LambdaIsGeneric] = true
+	}
+	if variadic {
+		mores[constants.LambdaIsVariadic] = true
+	}
+}
+
+// findLambdaDeclarator 返回 lambda 的函数声明符（abstract_function_declarator 或 function_declarator）。
+func findLambdaDeclarator(node coreast.Node) coreast.Node {
+	if node == nil {
+		return nil
+	}
+	for i := 0; i < node.NamedChildCount(); i++ {
+		switch ch := node.NamedChild(i); ch.Kind() {
+		case "abstract_function_declarator", "function_declarator":
+			return ch
+		}
+	}
+	return nil
+}
+
+// hasChildKindText 判定节点的直接子节点中是否存在指定 kind 且文本匹配的节点。
+func hasChildKindText(node coreast.Node, kind, want string, src []byte) bool {
+	if node == nil {
+		return false
+	}
+	for i := 0; i < node.ChildCount(); i++ {
+		ch := node.Child(i)
+		if ch.Kind() == kind && strings.TrimSpace(helper.GetNodeContent(ch, src)) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // linkLambdaInitializer 记录「变量初始化为 lambda」的关联 Lambda QN，
 // 使 `auto f = [](){...}; f();` 的调用能解析到 Lambda 元素。
 func (c *Collector) linkLambdaInitializer(elem *model.CodeElement, entry *core.DefinitionEntry, fCtx core.FileContext, src []byte) {
 	node := entry.Node
-	if node == nil || node.Kind() != "declaration" {
+	if node == nil {
 		return
 	}
-	// 定位该变量对应的声明器，取其 value 是否为 lambda_expression。
-	for _, d := range collectDeclarators(node) {
-		name, _ := declaratorFullName(d, src)
-		if name != elem.Name {
-			continue
-		}
-		if d.Kind() != "init_declarator" {
-			return
-		}
-		v := d.ChildByFieldName("value")
-		if v == nil || v.Kind() != "lambda_expression" {
-			return
-		}
-		// 在已收集定义中找位置匹配的 Lambda 元素。
-		for _, def := range fCtx.Definitions() {
-			if def.Element.Kind != model.Lambda || def.Node == nil {
+	var lam coreast.Node
+	switch node.Kind() {
+	case "declaration":
+		// 定位该变量对应的声明器，取其 value 是否为 lambda_expression。
+		for _, d := range collectDeclarators(node) {
+			name, _ := declaratorFullName(d, src)
+			if name != elem.Name {
 				continue
 			}
-			if def.Node.StartByte() == v.StartByte() && def.Node.EndByte() == v.EndByte() {
-				elem.GetMores()[constants.VariableLambdaQN] = def.Element.QualifiedName
-				return
+			if d.Kind() == "init_declarator" {
+				if v := d.ChildByFieldName("value"); v != nil && v.Kind() == "lambda_expression" {
+					lam = v
+				}
 			}
+			break
 		}
+	case "field_declaration":
+		for _, d := range collectDeclarators(node) {
+			name, _ := declaratorFullName(d, src)
+			if name != elem.Name {
+				continue
+			}
+			if v := node.ChildByFieldName("default_value"); v != nil && v.Kind() == "lambda_expression" {
+				lam = v
+			}
+			if lam == nil {
+				for i := 0; i < node.NamedChildCount(); i++ {
+					if ch := node.NamedChild(i); ch.Kind() == "lambda_expression" {
+						lam = ch
+						break
+					}
+				}
+			}
+			break
+		}
+	}
+	if lam == nil {
 		return
+	}
+	key := constants.VariableLambdaQN
+	if elem.Kind == model.Field {
+		key = constants.FieldLambdaQN
+	}
+	// 在已收集定义中找位置匹配的 Lambda 元素。
+	for _, def := range fCtx.Definitions() {
+		if def.Element.Kind != model.Lambda || def.Node == nil {
+			continue
+		}
+		if def.Node.StartByte() == lam.StartByte() && def.Node.EndByte() == lam.EndByte() {
+			elem.GetMores()[key] = def.Element.QualifiedName
+			return
+		}
 	}
 }
 

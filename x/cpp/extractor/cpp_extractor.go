@@ -1254,7 +1254,7 @@ func isCompositeUsePosition(node coreast.Node) bool {
 			return false
 		}
 	case "declaration", "field_declaration", "parameter_declaration",
-		"optional_parameter_declaration",
+		"optional_parameter_declaration", "variadic_parameter_declaration", "variadic_declarator",
 		"type_definition", "alias_declaration", "qualified_identifier",
 		"call_expression", "field_expression", "template_argument_list",
 		"base_class_clause", "namespace_definition", "using_declaration":
@@ -1281,7 +1281,8 @@ func isUsePosition(node coreast.Node) bool {
 	}
 	switch p.Kind() {
 	case "declaration", "field_declaration", "parameter_declaration",
-		"optional_parameter_declaration", "function_declarator",
+		"optional_parameter_declaration", "variadic_parameter_declaration",
+		"variadic_declarator", "function_declarator",
 		"pointer_declarator", "reference_declarator", "array_declarator",
 		"type_definition", "alias_declaration", "preproc_def", "preproc_function_def",
 		"qualified_identifier", "namespace_definition", "template_parameter_list",

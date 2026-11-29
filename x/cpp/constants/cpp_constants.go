@@ -72,6 +72,19 @@ const (
 	FieldIsStatic = "cpp.field.is_static"
 	// FieldIsConst 字段是否为 const -> bool
 	FieldIsConst = "cpp.field.is_const"
+	// FieldLambdaQN 字段初始化为 lambda 时，对应 Lambda 元素的 QN -> string
+	FieldLambdaQN = "cpp.field.lambda_qn"
+
+	// LambdaCaptureDefault 默认捕获方式（[=] -> "value"，[&] -> "reference"）-> string
+	LambdaCaptureDefault = "cpp.lambda.capture_default"
+	// LambdaCaptures 捕获列表原文（按逗号分隔，如 ["outer"] / ["&outer"] / ["="]）-> []string
+	LambdaCaptures = "cpp.lambda.captures"
+	// LambdaIsMutable 是否为 mutable lambda -> bool
+	LambdaIsMutable = "cpp.lambda.is_mutable"
+	// LambdaIsGeneric 是否为泛型 lambda（形参含 auto）-> bool
+	LambdaIsGeneric = "cpp.lambda.is_generic"
+	// LambdaIsVariadic 是否为可变参数 lambda（形参含 ...）-> bool
+	LambdaIsVariadic = "cpp.lambda.is_variadic"
 
 	// StructIsUnion 是否为 union -> bool
 	StructIsUnion = "cpp.struct.is_union"

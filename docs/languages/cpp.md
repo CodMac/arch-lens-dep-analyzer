@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、实现边界与已知限制。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5368 行 = 1979 元素 + 3389 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5373 行 = 1981 元素 + 3392 关系，LevelBalanced）锚定。
 
 ## 1. 总体状态
 
@@ -595,6 +595,15 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | **类级 final 丢失** | `struct D final : B` 的 `final` 无任何记录（仅方法级 `final` 进 Modifiers） | 新增 `cpp.class.is_final` |
 | **override/final 仅有文本** | 方法 `override`/`final` 只进 `Extra.Modifiers`，无布尔键，与 `is_virtual`/`is_pure_virtual` 等不一致 | 新增 `cpp.function.is_override` / `cpp.function.is_final`（`is_*` 仍为修饰符存在性谓词，`override` 不置 `is_virtual`） |
 
+### 7.8 Lambda 场景审计修复（2026-11-29）
+
+| 项 | 修复前 | 现在 |
+|---|---|---|
+| **命名参数包形参丢失** | `[](auto&&... xs)` / `template <typename... Ts> f(Ts... args)` 的 `variadic_parameter_declaration` 不产 Variable，`sizeof...(xs)` 无 USE | Collector 识别 `variadic_parameter_declaration`，`declaratorFullName`/`innerDeclarator` 穿透 `variadic_declarator`；Extractor 将其列为声明点，参数包使用正常产 USE |
+| **Lambda 捕获信息缺失** | 捕获列表、默认捕获方式均无元数据（仅 CAPTURE 关系） | 新增 `cpp.lambda.captures`（原文列表）与 `cpp.lambda.capture_default`（value/reference） |
+| **Lambda 形态缺失** | `mutable`/泛型/可变参数无记录 | 新增 `cpp.lambda.is_mutable` / `is_generic` / `is_variadic` |
+| **字段 lambda 无关联** | `int (*f)(int) = [](int){};` 的字段与 Lambda 元素无链接（变量有 `cpp.variable.lambda_qn`） | 新增 `cpp.field.lambda_qn`，字段初始化 lambda 时记录对应 Lambda QN |
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
@@ -614,9 +623,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1979 元素 + 3389 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 132 / NAMESPACE 100 / CLASS 34 / STRUCT 170 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 58 / FIELD 238 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 548 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2193 / USE 401 / ASSIGN 197 / TYPE_ARG 148 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1981 元素 + 3392 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 132 / NAMESPACE 100 / CLASS 34 / STRUCT 170 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 58 / FIELD 238 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 550 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2195 / USE 402 / ASSIGN 197 / TYPE_ARG 148 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -651,7 +660,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppVariable` | 全局/static/const/constexpr/thread_local/extern/alignas、auto、引用/右值引用、指针、数组、结构化绑定、多声明器 |
   | `TestCollectorCppFunction` | 自由函数、可变参数、noexcept、constexpr、尾置返回（语义返回类型取 `->` 后类型，非 `auto`）、默认实参（形参仍收集为 Variable）、重载组、static/inline、extern "C" |
   | `TestCollectorCppParam` | 值/指针/多级指针/左值引用/右值引用/const/数组/函数指针/默认值/可变参数/无名参数 |
-  | `TestCollectorCppLambda` | 无捕获/值捕获/引用捕获/全捕获、generic、mutable、嵌套、作字段/实参/返回值 |
+  | `TestCollectorCppLambda` | 无捕获/值捕获/引用捕获/全捕获、generic、mutable、嵌套、作字段/实参/返回值；断言 `cpp.lambda.captures`/`capture_default`/`is_mutable`/`is_generic`/`is_variadic`、`cpp.field.lambda_qn`；参数包形参 `auto&&... xs` 收集为 Variable |
   | `TestCollectorCppScope` | 裸 block / if / else / for / range-for / while / do / switch case / try-catch / 嵌套 block / 块内重名 / 局部类型 |
   | `TestCollectorCppMacro` | 对象宏/函数式宏/可变参数宏/多行宏/空宏/字符串化/连接/条件分支同名宏/#undef |
   | `TestCollectorCppConditional` | `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/嵌套取最内层/`#pragma` |
