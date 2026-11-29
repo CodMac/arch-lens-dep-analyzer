@@ -2069,9 +2069,11 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 	// 修饰符：storage_class_specifier / type_qualifier / virtual
 	var mods []string
 	isVirtual := false
-	scanModifiers(node, src, &mods, &isVirtual)
+	// 声明节点上的 const/volatile 属于返回类型（如 `const int& f() const`），
+	// 不是函数修饰符；函数修饰符的 const/volatile 只在函数声明符上。
+	scanModifiers(node, src, &mods, &isVirtual, true)
 	if fd != nil {
-		scanModifiers(fd, src, &mods, &isVirtual)
+		scanModifiers(fd, src, &mods, &isVirtual, false)
 	}
 	if len(mods) > 0 {
 		if elem.Extra == nil {
@@ -2142,15 +2144,21 @@ func hasChildKind(node coreast.Node, kind string) bool {
 	return false
 }
 
-func scanModifiers(node coreast.Node, src []byte, mods *[]string, isVirtual *bool) {
+func scanModifiers(node coreast.Node, src []byte, mods *[]string, isVirtual *bool, skipCV bool) {
 	if node == nil {
 		return
 	}
 	for i := 0; i < node.ChildCount(); i++ {
 		ch := node.Child(i)
 		switch ch.Kind() {
-		case "storage_class_specifier", "type_qualifier", "virtual_specifier":
+		case "storage_class_specifier", "virtual_specifier":
 			*mods = append(*mods, helper.GetNodeContent(ch, src))
+		case "type_qualifier":
+			text := helper.GetNodeContent(ch, src)
+			if skipCV && (text == "const" || text == "volatile") {
+				continue
+			}
+			*mods = append(*mods, text)
 		case "virtual":
 			*isVirtual = true
 			*mods = append(*mods, "virtual")

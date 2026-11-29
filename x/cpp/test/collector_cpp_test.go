@@ -423,6 +423,16 @@ func TestCollectorCppOperator(t *testing.T) {
 	// 仅靠 const 区分的两个 operator[] 是不同重载，QN 带限定符后不再被合并。
 	AssertDef(t, gc, "Num::operator[](int)", model.MethodDecl)
 	AssertDef(t, gc, "Num::operator[](int) const", model.MethodDecl)
+	// 返回类型上的 const（`const int&`）不属于函数修饰符，只有尾置 const 计入。
+	if elem := FindDef(t, gc, "Num::operator[](int) const"); elem != nil {
+		if elem.Extra == nil || len(elem.Extra.Modifiers) != 1 || elem.Extra.Modifiers[0] != "const" {
+			var got []string
+			if elem.Extra != nil {
+				got = elem.Extra.Modifiers
+			}
+			t.Errorf("operator[](int) const modifiers = %v, want [const]", got)
+		}
+	}
 	AssertDef(t, gc, "Num::operator()()", model.MethodDecl)
 	AssertDef(t, gc, "Num::operator()(int,int)", model.MethodDecl)
 
