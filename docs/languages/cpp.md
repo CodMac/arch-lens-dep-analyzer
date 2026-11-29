@@ -61,6 +61,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 - 保留指针/引用/const 语义：`const char* s` → `const char*`；`int& x` → `int&`。
 - 数组退化为 `[]`：`int arr[10]` → `int[]`。
 - 函数指针参数记 `(*)`：`int (*cb)(int)` → `int (*)`（保留类型与 `(*)` 之间的空格）。
+- 成员函数指针参数同记 `(*)`，被声明实体名取 `*` 后的标识符：`int (Svc::*pm)(void)` → QN 参数 `int (*)`、形参名 `pm`（不把 `Svc::*` 当作限定作用域）；完整声明类型 `cpp.variable.decl_type` 记 `int (Svc::*)(void)`。
 - 可变参数记 `...`。
 - `f(void)` 等价无参 → `f()`。
 - 模板实参**从 QN 中剥离**（`Box<int>::run` → `Box::run`），模板参数原文记 `cpp.template.params`。
@@ -450,7 +451,7 @@ type expr struct {
 | 4 | **模板实例化** | 不建模具体实例化（`Box<int>` 与 `Box<double>` 共用 `Box` 元素）；QN 中剥离模板实参 |
 | 5 | **模板特化** | 显式特化（`template<> class X<int>`）与偏特化不单独建模：QN 剥离实参后与主模板同 QN，成员并入主模板元素（不产 `X$2`）；特化自身的模板实参与成员归属无法区分 |
 | 6 | **`= default` / `= delete`** | 无函数体，Kind 保持定义语义（Method），额外记 `cpp.is_declaration=true`；并分别记 `cpp.function.is_defaulted=true` / `cpp.function.is_deleted=true` 以区分两者 |
-| 7 | **函数指针变量** | `int (*fp)(int)` 识别为变量（非函数声明）；作为参数类型记 `(*)` |
+| 7 | **函数指针变量** | `int (*fp)(int)` 识别为变量（非函数声明）；作为参数类型记 `(*)`。成员函数指针 `int (Svc::*pm)(void)` 同样识别为变量，名取 `pm`，`decl_type` 记 `int (Svc::*)(void)` |
 | 8 | **预处理指令位置** | `#include` 出现在任意位置（含条件分支内）均被收集为文件级 Import，不区分包含位置 |
 | 9 | **多继承** | `base_class_clause` 的多个基类各产一条 EXTEND；`cpp.class.superclass` 只存基类名供解析，继承方式（`virtual`/`public`/`private`/`protected`）另存 `cpp.class.base_specs` 原文（如 `"virtual public BaseA"`）。EXTEND 关系本身不区分 virtual 继承语义 |
 | 10 | **匿名 namespace** | 记名 `$anon`，不与外部链接语义区分；同文件重开归一为 `$anon`，跨文件各 TU 共享 QN 的解析歧义见 §2.3.2 |
@@ -530,6 +531,7 @@ type expr struct {
 | **typedef/using 底层类型无依赖** | `using Alias = Base;` 无任何类型关系 | `extractTypeArgRels` 增加 `model.Type` 分支（跳过 concept 与匿名 struct 承载、自引用） |
 | **栈对象构造不产 CALL** | `T x(args)` / `T x{args}` 只有 ASSIGN | `handleInit` 对 `argument_list`/`initializer_list` 按实参个数解析构造器并产 CALL |
 | **指定初始化无字段 ASSIGN** | `P p{.x=1}` 只产变量 ASSIGN | 新增 `handleDesignatedInit`：`initializer_pair` 的 `field_designator` 解析为字段并产 ASSIGN |
+| **指针/引用/数组变量初始化无 ASSIGN** | `TypeX *n = ...` / `int &r = ...` / `int a[3] = ...` 的 init_declarator.declarator 是 pointer/reference/array_declarator，名称退化为 `*n` 等，解析不到变量 | Resolver `normalize` 展开声明器链（pointer/reference/array/function/parenthesized/attributed_declarator）取内层标识符 |
 | **using 声明 / 命名空间别名无关系** | `using ns::f;` / `using Base::m;` / `namespace na = ns;` 均无产出 | 新增 `handleUsingDecl` / `handleNamespaceAlias`：按所属作用域（含 File 回退）产 USE |
 | **调用表达式模板实参无 TypeArg** | `make_shared<Foo>()` 不产 `TYPE_ARG Foo` | `handleCall` 解析 `template_function` 的 `template_argument_list` 产 TYPE_ARG |
 | **O(defs) 线性扫描** | `sourceOf` / 声明作用域每个动作节点扫全部定义；`findFileByInclude` 每个 include 扫全部定义 | 预构建按 Start 排序的区间索引 + basename 分桶 include 索引 |
@@ -577,7 +579,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | R-8 | ~~P3~~ 已修复 | **typeOf(formMember) 用成员名查类型** | **修复**：`formMember` 接收者类型未知时不再回退 `lookupType(成员名)`（`zz.field.run()` 不再把 `field` 当类型，`TestResolverCppMemberTypeFallback`） |
 | R-9 | ~~P3~~ 已修复 | **lookupMember 的 want 参数未使用** | **修复**：删除死参数 `want` |
 | R-10 | ~~P3~~ 已修复 | **全局短名回退 O(defs) 且取首个** | **修复**：文件/全局短名回退按 QN 排序消除注册顺序依赖，函数回退按实参个数挑选重载（`TestResolverCppGlobalFallbackArgCount`） |
-| R-11 | ~~边界~~ 已修复 | 函数指针/成员函数指针/delete/虚派发 | **修复**：`ERROR` 节点（tree-sitter 无法解析的 `(s->*pm)`）与 `->*`/`.*` 二元表达式不再退化为裸标识符，消除畸形外部 CALL `s->*`；`fp(1)` 无 CALL、`delete p` 不产动作关系、虚函数按静态类型解析均为既定约定（`TestResolverCppBoundaryForms`） |
+| R-11 | ~~边界~~ 已修复 | 函数指针/成员函数指针/delete/虚派发 | **修复**：`ERROR` 节点（tree-sitter 无法解析的 `(s->*pm)`）与 `->*`/`.*` 二元表达式不再退化为裸标识符，消除畸形外部 CALL `s->*`；成员函数指针形参名取 `pm`（不再误取限定名 `Svc::*pm`），`(s->*pm)()` 正确产 USE `pm`；`fp(1)` 无 CALL、`delete p` 不产动作关系、虚函数按静态类型解析均为既定约定（`TestResolverCppBoundaryForms`） |
 | R-12 | ~~P3~~ 已修复 | Resolver 专用测试缺上述边界 | **修复**：新增 scoped_type / this_ptr / unknown_recv / ret_external / using_alias / member_type_fallback / global_fallback / boundary 八组专用测试，覆盖本轮全部修复点 |
 
 ### 7.6 函数场景审计修复（2026-11-29）

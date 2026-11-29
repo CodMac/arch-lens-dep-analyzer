@@ -325,6 +325,18 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 	case "subscript_expression":
 		return r.normalize(node.ChildByFieldName("argument"), src)
 
+	case "pointer_declarator", "reference_declarator", "array_declarator",
+		"function_declarator", "parenthesized_declarator", "attributed_declarator":
+		// 声明器链：`TypeX *n = ...` 的 init_declarator.declarator 是 pointer_declarator，
+		// 需取内层标识符，否则名称退化为 "*n" 导致初始化 ASSIGN 解析不到变量本身。
+		if inner := node.ChildByFieldName("declarator"); inner != nil {
+			return r.normalize(inner, src)
+		}
+		if node.NamedChildCount() > 0 {
+			return r.normalize(node.NamedChild(0), src)
+		}
+		return nil
+
 	case "binary_expression":
 		// 成员函数指针调用 (s->*pm)(...) / (s.*pm)(...)：不建模为普通 CALL，
 		// 否则会退化为畸形外部符号（s->*）。

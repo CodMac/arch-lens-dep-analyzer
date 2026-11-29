@@ -13,7 +13,7 @@ struct CastB {
 };
 
 struct CastPoly {
-    virtual ~Poly() {}
+    virtual ~CastPoly() {}
 };
 
 struct CastPolyD : public CastPoly {

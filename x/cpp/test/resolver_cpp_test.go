@@ -8,6 +8,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 )
 
 // =============================================================================
@@ -175,6 +176,35 @@ func TestResolverCppForms(t *testing.T) {
 		"frm::TypeX", model.Struct, false)
 	cppAssertResolve(t, gc, fc, cppFindNode(t, root, content, "static_cast<TypeX *>(p)"), model.Cast,
 		"frm::TypeX", model.Struct, false)
+
+	// 流水线级：指针/引用变量初始化的 ASSIGN 必须解析到变量本身（非 "*n" 退化）。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/forms", "*.cpp", "*.h"), core.LevelRaw)
+	for _, v := range []string{"local", "a", "b", "c", "d", "e", "f", "n", "g", "h"} {
+		qn := "frm::forms_user(TypeX*)::" + v
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Assign && r.Source.QualifiedName == "frm::forms_user(TypeX*)" &&
+				r.Target.QualifiedName == qn
+		})
+	}
+	// 四种调用形态（成员/静态/自由/命名空间限定）+ new + 两种强转。
+	for _, target := range []string{"frm::TypeX::method()", "frm::TypeX::static_method()",
+		"frm::free_func(int)", "frm::sub::sub_func()"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == "frm::forms_user(TypeX*)" &&
+				r.Target.QualifiedName == target
+		})
+	}
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Create && r.Source.QualifiedName == "frm::forms_user(TypeX*)" &&
+			r.Target.QualifiedName == "frm::TypeX"
+	})
+	// 声明/定义配对。
+	for _, qn := range []string{"frm::TypeX::method()", "frm::TypeX::static_method()",
+		"frm::free_func(int)", "frm::sub::sub_func()"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink && r.Source.QualifiedName == qn && r.Target.QualifiedName == qn
+		})
+	}
 }
 
 // TestResolverCppOverload 覆盖按实参个数挑选重载（自由函数 + 成员方法）。
@@ -288,6 +318,33 @@ func TestResolverCppExternal(t *testing.T) {
 	if ext != nil && ext.NamespaceQN != "std" {
 		t.Errorf("ResolveType(std::string) NamespaceQN = %q, want std", ext.NamespaceQN)
 	}
+
+	// ELE：模板参数原文保留，变量类型剥离模板实参，外部引用形参记 const。
+	AssertMores(t, gc, "ext::identity(T)", constants.TemplateParams, "<typename T>")
+	AssertMores(t, gc, "ext::external_user()::vec", constants.VariableDeclType, "std::vector<int>")
+	AssertMores(t, gc, "ext::external_user()::vec", constants.VariableTypeWithQN, "std::vector")
+	AssertMores(t, gc, "ext::use_external(const std::string&)::s", constants.VariableIsConst, true)
+
+	// 流水线级：外部方法按接收者类型归属；模板参数 T 不产类型依赖；声明/定义配对。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/external", "*.cpp", "*.h"), core.LevelRaw)
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "ext::external_user()" &&
+			r.Target.QualifiedName == "std::vector::push_back" && r.Target.IsFormExternal
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "ext::template_user()" &&
+			r.Target.QualifiedName == "ext::identity(T)" && !r.Target.IsFormExternal
+	})
+	for _, r := range ec.Relations {
+		if r.Type == model.TypeArg && r.Source.QualifiedName == "ext::identity(T)::v" {
+			t.Errorf("template param T should not produce TYPE_ARG, got -> %s", r.Target.QualifiedName)
+		}
+	}
+	for _, qn := range []string{"ext::identity(T)", "ext::make_string()", "ext::use_external(const std::string&)"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink && r.Source.QualifiedName == qn && r.Target.QualifiedName == qn
+		})
+	}
 }
 
 // TestResolverCppLambdaVar 覆盖 lambda 变量调用与立即调用 lambda。
@@ -325,6 +382,39 @@ func TestResolverCppCast(t *testing.T) {
 	if voidCast == nil || voidCast.QualifiedName != "void" {
 		t.Errorf("(void)c_style cast = %v, want void", voidCast)
 	}
+
+	// 头文件元素：多态基类析构 QN 与继承边。
+	AssertDef(t, gc, "cst::CastPoly::~CastPoly()", model.Method)
+	AssertMores(t, gc, "cst::CastPoly::~CastPoly()", constants.FunctionIsDestructor, true)
+	AssertMores(t, gc, "cst::CastPoly::~CastPoly()", constants.FunctionIsVirtual, true)
+
+	// 流水线级：5 条 CAST（C 风格 + static/dynamic/const/reinterpret），(void) 抑制不产 CAST。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/cast", "*.cpp", "*.h"), core.LevelRaw)
+	wantCasts := map[int]string{7: "cst::CastA", 8: "cst::CastA", 9: "cst::CastPolyD", 10: "cst::CastA", 11: "cst::CastB"}
+	gotCasts := 0
+	for _, r := range ec.Relations {
+		if r.Type != model.Cast {
+			continue
+		}
+		gotCasts++
+		line := 0
+		if r.Location != nil {
+			line = r.Location.StartLine
+		}
+		if want, ok := wantCasts[line]; !ok || r.Target.QualifiedName != want {
+			t.Errorf("unexpected CAST at line %d -> %s", line, r.Target.QualifiedName)
+		}
+		if r.Target.QualifiedName == "void" {
+			t.Errorf("(void) suppression should not produce CAST to void at line %d", line)
+		}
+	}
+	if gotCasts != len(wantCasts) {
+		t.Errorf("CAST count = %d, want %d", gotCasts, len(wantCasts))
+	}
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Extend && r.Source.QualifiedName == "cst::CastPolyD" &&
+			r.Target.QualifiedName == "cst::CastPoly"
+	})
 }
 
 // TestResolverCppThrow 覆盖 throw new T / throw T(...) / throw var。
@@ -719,7 +809,7 @@ func TestResolverCppBoundaryForms(t *testing.T) {
 			continue
 		}
 		switch r.Source.QualifiedName {
-		case "callFuncPtr(int (*)(int))", "callMemberPtr(Svc*,int (*)(void))":
+		case "callFuncPtr(int (*))", "callMemberPtr(Svc*,int (*))":
 			t.Errorf("unexpected CALL from %s -> %s", r.Source.QualifiedName, r.Target.QualifiedName)
 		}
 		if strings.Contains(r.Target.QualifiedName, "->*") || strings.Contains(r.Target.QualifiedName, ".*") {
@@ -750,10 +840,24 @@ func TestResolverCppBoundaryForms(t *testing.T) {
 			r.Target.QualifiedName == "std::unique_ptr::run" && r.Target.IsFormExternal
 	})
 
-	// auto 不推导：s.run() 退化为外部方法 s::run。
+	// auto 不推导：s.run() 退化为外部方法 s::run（LevelRaw 可见）。
 	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "autoVar()" &&
 			r.Target.QualifiedName == "makeSvc()"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "autoVar()" &&
+			r.Target.QualifiedName == "s::run" && r.Target.IsFormExternal
+	})
+
+	// 成员函数指针形参名是 pm（非 Svc::*pm），(s->*pm)() 使用该变量。
+	AssertDef(t, ec.GC, "callMemberPtr(Svc*,int (*))::pm", model.Variable)
+	AssertMores(t, ec.GC, "callMemberPtr(Svc*,int (*))::pm", constants.VariableDeclType, "int (Svc::*)(void)")
+	AssertMores(t, ec.GC, "callMemberPtr(Svc*,int (*))", constants.FunctionParameters,
+		[]string{"Svc* s", "int (*) pm"})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "callMemberPtr(Svc*,int (*))" &&
+			r.Target.QualifiedName == "callMemberPtr(Svc*,int (*))::pm"
 	})
 }
 

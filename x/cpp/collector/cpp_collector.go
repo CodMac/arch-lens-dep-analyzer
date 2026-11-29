@@ -1380,7 +1380,8 @@ func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
 	}
 	switch decl.Kind() {
 	case "pointer_declarator", "reference_declarator", "init_declarator",
-		"array_declarator", "attributed_declarator", "variadic_declarator":
+		"array_declarator", "attributed_declarator", "variadic_declarator",
+		"pointer_type_declarator":
 		return declaratorFullName(innerDeclarator(decl), src)
 	case "function_declarator":
 		return declaratorFullName(innerDeclarator(decl), src)
@@ -1408,6 +1409,12 @@ func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
 				return s + helper.QNSep + n, true
 			}
 			return n, true
+		}
+		// 成员函数指针（int (Svc::*pm)(void)）的 qualified_identifier 形态为
+		// `Svc::*pm`：scope=Svc、name=pointer_type_declarator(*pm)。`*` 是指针语义
+		// 而非作用域分隔，被声明实体名是 `pm`，需递归取内层名称，不能整体当限定名。
+		if name := decl.ChildByFieldName("name"); name != nil && name.Kind() == "pointer_type_declarator" {
+			return declaratorFullName(name, src)
 		}
 		return normalizeQualified(decl.Utf8Text(src)), true
 	case "template_function":
@@ -2433,14 +2440,14 @@ func findDeclaratorByName(node coreast.Node, name string, src []byte) coreast.No
 func declaratorNameNode(d coreast.Node) coreast.Node {
 	for d != nil {
 		switch d.Kind() {
-		case "identifier", "field_identifier", "operator_name", "destructor_name":
+		case "identifier", "field_identifier", "operator_name", "destructor_name", "type_identifier":
 			return d
 		case "qualified_identifier":
 			d = d.ChildByFieldName("name")
 		case "function_declarator":
 			d = d.ChildByFieldName("declarator")
 		case "pointer_declarator", "reference_declarator", "init_declarator",
-			"array_declarator", "attributed_declarator":
+			"array_declarator", "attributed_declarator", "pointer_type_declarator":
 			d = innerDeclarator(d)
 		case "parenthesized_declarator":
 			if d.NamedChildCount() == 0 {
