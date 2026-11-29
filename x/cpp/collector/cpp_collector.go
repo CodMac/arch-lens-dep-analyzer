@@ -170,6 +170,9 @@ func (c *Collector) fillDisplayFields(fCtx core.FileContext) {
 		elem.EnclosingQN = displayEnclosingQN(fCtx, entry)
 		elem.NamespaceQN = nearestNamespace(fCtx, entry, nsSet, displayQN)
 		elem.TypeQN = outermostType(fCtx, entry, nsSet, elem.NamespaceQN, displayQN)
+		// cpp.namespace 与展示层 NamespaceQN 同源：最近外层 namespace 全 QN（无则空），
+		// 不是直接父容器（类/函数内的成员其 namespace 仍为空或外层 namespace）。
+		elem.GetMores()[constants.NamespaceName] = elem.NamespaceQN
 	}
 }
 
@@ -1884,11 +1887,9 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 		}
 		mores := elem.GetMores()
 
-		// 通用：命名空间 / 可见性
-		// （条件编译分支在 collectBasicDefinitions 注册时记录，此时条件栈已全部弹出）
-		if elem.Kind != model.File {
-			mores[constants.NamespaceName] = helper.PkgOf(elem.QualifiedName)
-		}
+		// 通用：可见性
+		// （命名空间在 fillDisplayFields 阶段按展示层 NamespaceQN 写入；
+		//  条件编译分支在 collectBasicDefinitions 注册时记录，此时条件栈已全部弹出）
 		if vis := visibilityOf(node, src); vis != "" {
 			mores[constants.Visibility] = vis
 		}

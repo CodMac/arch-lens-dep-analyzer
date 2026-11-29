@@ -89,26 +89,10 @@ func isOutOfLineDefinition(node coreast.Node) bool {
 	return true
 }
 
-// linkNamespaces 构建 Namespace → SubNamespace、Namespace → 元素、Namespace → File 关系。
+// linkNamespaces 构建 Namespace → File 关系。
+// Namespace → SubNamespace / 直接子元素统一由 Extractor 的 Contain 产出（按 ParentQN），
+// 此处不重复生成，避免同一 (Source, Target) 出现两条 CONTAIN。
 func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
-	for _, def := range gc.Definitions() {
-		if def.Element.Kind != model.Namespace {
-			continue
-		}
-		qn := def.Element.QualifiedName
-		parent := helper.PkgOf(qn)
-		if parent == "" {
-			continue
-		}
-		// 父级必须是真实存在的 namespace 元素；否则（QN 异常导致的伪父级）
-		// 会产出指向不存在元素的悬空 CONTAIN。
-		if p, ok := gc.FindByQualifiedName(parent); !ok || p.Element.Kind != model.Namespace {
-			continue
-		}
-		l.addRel(relMap, model.Namespace, parent, model.Namespace, qn, def.Element.Path)
-	}
-
-	// Namespace → 直接子元素由 Extractor 的 Contain 产出（按 ParentQN），此处不重复生成。
 
 	// Namespace → File（文件内出现该 namespace 即建边）。
 	for _, fCtx := range gc.FileContexts() {

@@ -5,7 +5,6 @@ import (
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
-	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 )
 
 func fileCtx(path string, defs ...*model.CodeElement) core.FileContext {
@@ -16,15 +15,14 @@ func fileCtx(path string, defs ...*model.CodeElement) core.FileContext {
 	return fc
 }
 
-func typeElem(name, path, namespace string) *model.CodeElement {
-	e := &model.CodeElement{
+func typeElem(name, path, enclosing string) *model.CodeElement {
+	return &model.CodeElement{
 		Name:          name,
 		QualifiedName: name,
 		Kind:          model.Struct,
 		Path:          path,
+		EnclosingQN:   enclosing,
 	}
-	e.GetMores()[constants.NamespaceName] = namespace
-	return e
 }
 
 // TestCppVisibleDefinitions C/C++ 可见性视图：本文件 + include 可达文件 + 全局作用域定义；

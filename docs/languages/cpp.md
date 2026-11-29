@@ -161,6 +161,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E4 | 单段限定定义的宿主歧义 | `GlobalCls::method(int)` 这类单段前缀无法区分「全局类型」与「namespace」，按类型处理（`NamespaceQN` 留空） |
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
 | E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。两者并存，不要用 `decl_type` 做类型解析 |
+| E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |
 
 ## 3. 关系覆盖（DependencyRelation）
 
@@ -446,7 +447,7 @@ type expr struct {
 | 2 | **宏不展开** | `#define` 只收集宏名+宏体，不参与符号解析；宏调用的语义无法追踪 |
 | 3 | **条件编译** | 不做宏环境求解（不展开宏、不判定条件真假）；元素按「投影树 + 原始树 + 回补树」合并覆盖全部分支，动作关系遍历全部树并按字节坐标去重（见 §5.0–§5.6） |
 | 4 | **模板实例化** | 不建模具体实例化（`Box<int>` 与 `Box<double>` 共用 `Box` 元素）；QN 中剥离模板实参 |
-| 5 | **模板特化** | 显式特化（`template<> class X<int>`）与偏特化不单独建模，与主模板同 QN 时按重名 `$N` 处理 |
+| 5 | **模板特化** | 显式特化（`template<> class X<int>`）与偏特化不单独建模：QN 剥离实参后与主模板同 QN，成员并入主模板元素（不产 `X$2`）；特化自身的模板实参与成员归属无法区分 |
 | 6 | **`= default` / `= delete`** | 无函数体，Kind 保持定义语义（Method），额外记 `cpp.is_declaration=true`；并分别记 `cpp.function.is_defaulted=true` / `cpp.function.is_deleted=true` 以区分两者 |
 | 7 | **函数指针变量** | `int (*fp)(int)` 识别为变量（非函数声明）；作为参数类型记 `(*)` |
 | 8 | **预处理指令位置** | `#include` 出现在任意位置（含条件分支内）均被收集为文件级 Import，不区分包含位置 |
@@ -495,7 +496,7 @@ type expr struct {
 | **行首可见性宏与返回类型粘连** | `GTEST_NO_INLINE_ GTEST_NO_TAIL_CALL_ std::string\nGetCurrent...(...)` 未置空，被解析成带 ERROR 的 qualified_identifier，QN 混入 `\r`（httplib 3 条） | `preproc.blankLeadingObjectMacros`：行首连续对象式宏后紧跟内置类型或 `X::` 限定类型时全部置空；宏定义在被包含的头文件（本文件无 `#define`）时按「全大写且含下划线」的宏名形态识别 |
 | **限定符后的函数式返回类型宏** | `static GTEST_ADD_REF_(GTEST_TUPLE_ELEMENT_(0, Tuple))` 的内层宏实参被当参数列表，产出 `(0,,Tuple)` 空参数（caffe 10 条） | `preproc.blankQualifiedFunctionMacro`：`static/inline/...` 后的函数式宏连同平衡括号实参一并置空 |
 | **整行函数式宏调用破坏类体** | 类体内 `GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)` 未展开被当错误声明，类体大括号失配，后续成员被吞进类内（httplib `gtest-printers.h` 的 `PrintToString` 变 VARIABLE） | `preproc.blankStandaloneFunctionMacro`：整行只有一个函数式宏调用且**不带分号**时置空宏名与实参；带分号的语句宏保持原样以保留调用关系 |
-| **伪 namespace 悬空 CONTAIN** | 异常 QN 的父级 namespace 不存在 | Linker 仅当父级是真实 Namespace 元素时才建层级 CONTAIN |
+| **伪 namespace 悬空 CONTAIN** | 异常 QN 的父级 namespace 不存在 | Extractor 按 `ParentQN` 建 CONTAIN，父级必须在本文件或全局索引中真实存在；Linker 不再重复产 Namespace→SubNamespace |
 | **跨文件同 QN+Kind 丢元素** | 全局索引键为 `QN\|Kind`，`static` 函数、多个示例 `main`、合并副本（protobuf php/ruby upb）跨文件同名时只留第一个；cJSON 29 个 main 只注册 3 个，protobuf 195 个文件只剩 FILE | `core.qnKey` 加入文件路径：`QN\|Kind\|Path`。同文件同 QN+Kind 仍幂等去重；声明/定义（不同 Kind）与跨文件同名定义共存 |
 | **CRLF 把 `\r` 写进 QN** | `normalizeQualified` 只剥空格/`\t`/`\n`，CRLF 源文件跨行限定名残留 `\r`（protobuf 3078 个元素/71 文件） | `normalizeQualified` 增加剥 `\r` |
 | **前导全局 `::` 进 QN** | 生成代码 `::ns::Type` 产出空首段（protobuf 37 个元素） | `normalizeQualified` 剥前导 `::` |
@@ -516,6 +517,7 @@ type expr struct {
 | **C++20 module/import 产伪 VARIABLE** | `export module foo;` / `import bar;` 被 tree-sitter 当普通 declaration，产出 `module`/`bar` 伪 VARIABLE，且无 IMPORT | Collector 按源码文本拦截顶层 module/import：不产元素；模块名记 File 的 `cpp.module.name`；`import` 合成文件级 Import（`cpp.rel.import.is_module`，`export import` 另记 `is_export`） |
 | **原始字符串内条件指令被误投影** | `R"(...#if 0...#endif...)"` 的内容被置空 | `scanGroups` 与 `blankUnselected` 都跟踪原始字符串状态（含自定义分隔符），其内行首 `#` 不再识别为指令（B2） |
 | **缺少链接规范 / inline namespace 元数据** | `extern "C"` 与 `inline namespace` 无任何标记 | `enrichMetadata` 沿父链记录 `cpp.linkage="C"`；namespace 记 `cpp.namespace.is_inline=true` |
+| **`cpp.namespace` 实为直接父容器** | `CStruct::a` 记 `cpp.namespace="CStruct"`、`c_func()::local` 记 `"c_func()"`，与「所属命名空间」语义不符（纯 C 文件所有元素都带非空值） | 改由 `fillDisplayFields` 写入，值与展示层 `NamespaceQN` 同源（最近外层 namespace，无则空）；跨 TU 可见性改用 `EnclosingQN==""` 判定全局作用域 |
 | **单大写字母真实类型被当模板变量** | `struct T` 的 `T` 参数/继承/返回全丢（`IsTypeVariable` 提前短路） | `ResolveType` 先查**本文件**真实类型，未命中才按模板变量返回 nil；Binder 单字母不做全局短名扫描；`lookupTypeQN` 校验元素 Path 属当前文件 |
 | **命名参数把 `类型 名` 整体当 QN** | `void f(AA x)` 的 `parameters_with_qn=["YY x"]` 查不到 → 回退外层 `O::AA` | Extractor 参数查找用 `paramTypeOnly` 剥离参数名后再查 |
 | **`case` 标签枚举常量不产 USE** | `case RED:` 无 USE（仅 `Color::GREEN` 有） | `isUsePosition` 不再排除 `case_statement` |
@@ -553,6 +555,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | L-2 | 链接规范不参与签名 | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 |
 | L-3 | 无 OVERRIDE 关系 | `model.OVERRIDE` 全项目未产出；C++ 虚函数覆盖需 Collector 建模 `virtual`/`override`，非 Linker 单层可解 |
 | L-4 | ImplLink 无 Location | 仅记签名，定位由 Source/Target 元素承载 |
+| L-5 | ~~Namespace→SubNamespace 重复产出~~ | **已修复（2026-11-28）**：Extractor 已按 `ParentQN` 产出全部 Namespace→子元素 CONTAIN，Linker 的 `linkNamespaces` 曾再产一条同 `(Source, Target)` 的边，导致 raw 层重复（快照去重后不可见）。现 Linker 只产 Namespace→File，层级边单一归属 Extractor |
 
 ### 7.5 Resolver 阶段的已知 Gap（2026-11-25 审计，待修复）
 

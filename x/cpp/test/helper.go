@@ -14,6 +14,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/engine"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	_ "github.com/CodMac/arch-lens-dep-analyzer/x/cpp" // 注册 C/C++ 实现
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 )
 
 // TestDataDir 指向测试样例目录。
@@ -390,5 +391,9 @@ func AssertDisplayFields(t *testing.T, gc core.GlobalContext, qn, wantNS, wantEn
 	}
 	if elem.TypeQN != wantType {
 		t.Errorf("%s TypeQN = %q, want %q", qn, elem.TypeQN, wantType)
+	}
+	// cpp.namespace 与 NamespaceQN 同源：最近外层 namespace，而非直接父容器。
+	if got, _ := elem.GetMores()[constants.NamespaceName].(string); got != wantNS {
+		t.Errorf("%s Mores[%s] = %q, want %q", qn, constants.NamespaceName, got, wantNS)
 	}
 }

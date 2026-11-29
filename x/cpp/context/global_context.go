@@ -6,7 +6,6 @@ import (
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
-	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 )
 
 // GlobalContext 是 C/C++ 的全局符号上下文。
@@ -70,7 +69,7 @@ func (gc *GlobalContext) VisibleDefinitions(fromFile string) []*core.DefinitionE
 		if seen[def.Element.Path] {
 			continue
 		}
-		if isGlobalNamespace(def.Element) {
+		if isGlobalScope(def.Element) {
 			out = append(out, def)
 		}
 	}
@@ -98,11 +97,12 @@ func resolveInclude(files map[string]core.FileContext, raw string) []string {
 	return matches
 }
 
-// isGlobalNamespace 判断元素是否位于全局作用域（无 namespace）。
-func isGlobalNamespace(elem *model.CodeElement) bool {
-	if elem == nil || elem.Extra == nil {
+// isGlobalScope 判断元素是否位于全局作用域（无任何词法外层：既不在 namespace，
+// 也不是类/函数/块的成员）。用 EnclosingQN 而非 namespace 判定：类/函数内的成员
+// 即使 namespace 为空也不属于全局作用域，不应跨翻译单元可见。
+func isGlobalScope(elem *model.CodeElement) bool {
+	if elem == nil {
 		return true
 	}
-	ns, _ := elem.Extra.Mores[constants.NamespaceName].(string)
-	return ns == ""
+	return elem.EnclosingQN == ""
 }
