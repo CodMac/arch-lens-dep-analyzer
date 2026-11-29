@@ -146,6 +146,8 @@ const (
     FieldRawType         = "cpp.field.raw_type"             // 字段基类型文本（不含 cv/指针/引用/数组）
     FieldDeclType        = "cpp.field.decl_type"            // 字段完整声明类型（含 cv/指针/引用/数组/函数指针）
     ClassSuperClass      = "cpp.class.superclass"           // 基类列表
+    EnumUnderlying       = "cpp.enum.underlying"            // 枚举底层类型（enum E : int）
+    EnumConstantValue    = "cpp.enum_constant.value"        // 枚举常量显式值表达式原文
     TypeUnderlying       = "cpp.type.underlying"            // typedef/using 底层类型
     MacroBody            = "cpp.macro.body"                 // 宏体原文
     Condition            = "cpp.condition"                  // 条件编译分支标签

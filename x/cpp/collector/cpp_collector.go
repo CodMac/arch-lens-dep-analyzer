@@ -974,7 +974,7 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		elem.GetMores()[constants.MacroIsFunctionLike] = node.Kind() == "preproc_function_def"
 		return []identified{{elem: elem}}, model.Macro
 
-	case "parameter_declaration":
+	case "parameter_declaration", "optional_parameter_declaration":
 		name := paramName(node, src)
 		if name == "" {
 			return nil, ""
@@ -1918,6 +1918,10 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 			c.enrichClass(elem, node, src)
 		case model.Enum:
 			c.enrichEnum(elem, node, src)
+		case model.EnumConstant:
+			if v := enumConstantValue(node, src); v != "" {
+				mores[constants.EnumConstantValue] = v
+			}
 		case model.Type:
 			c.enrichType(elem, node, src)
 		case model.Namespace:
@@ -1935,6 +1939,10 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 	// 返回类型
 	if t := node.ChildByFieldName("type"); t != nil {
 		mores[constants.FunctionReturnType] = normalizeTypeText(helper.GetNodeContent(t, src))
+	}
+	// 尾置返回类型（auto f() -> T）：语义返回类型取 `->` 后的类型，覆盖占位符 auto。
+	if tr := trailingReturnTypeText(decl, src); tr != "" {
+		mores[constants.FunctionReturnType] = tr
 	}
 	// 转换运算符 `operator T()`：语法上无返回类型，转换目标 T 由 operator_cast
 	// 的 type 字段给出，作为返回类型建模（下游据此产 RETURN 关系）。
@@ -1976,7 +1984,8 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 			if variadic && (len(params) == 0 || params[len(params)-1] != "...") {
 				params = append(params, "...")
 			}
-			if !(len(params) == 1 && params[0] == "void") {
+			// 无参函数（`f()` 与 `f(void)`）不写空参数键，保持两种写法口径一致。
+			if len(params) > 0 && !(len(params) == 1 && params[0] == "void") {
 				mores[constants.FunctionParameters] = params
 			}
 			if variadic {
@@ -2142,6 +2151,10 @@ func returnDeclTypeText(node coreast.Node, src []byte) string {
 		return ""
 	}
 	decl := node.ChildByFieldName("declarator")
+	// 尾置返回类型（auto f() -> T）：语义返回类型是 `->` 后的类型，而非占位符 auto。
+	if tr := trailingReturnTypeText(decl, src); tr != "" {
+		return tr
+	}
 	if oc := findOperatorCast(decl); oc != nil {
 		base := ""
 		if t := oc.ChildByFieldName("type"); t != nil {
@@ -2150,6 +2163,30 @@ func returnDeclTypeText(node coreast.Node, src []byte) string {
 		return joinReturnQualifiers(base, oc, src)
 	}
 	return joinReturnQualifiers(declaredBaseType(node, src), decl, src)
+}
+
+// trailingReturnTypeText 提取尾置返回类型（`auto f() -> T` 中的 T）。
+// 无尾置返回类型时返回空串。
+func trailingReturnTypeText(decl coreast.Node, src []byte) string {
+	fd := findFunctionDeclarator(decl)
+	if fd == nil {
+		return ""
+	}
+	for i := 0; i < fd.NamedChildCount(); i++ {
+		ch := fd.NamedChild(i)
+		if ch.Kind() != "trailing_return_type" {
+			continue
+		}
+		if td := ch.ChildByFieldName("type"); td != nil {
+			return normalizeTypeText(helper.GetNodeContent(td, src))
+		}
+		for j := 0; j < ch.NamedChildCount(); j++ {
+			if td := ch.NamedChild(j); td.Kind() == "type_descriptor" {
+				return normalizeTypeText(helper.GetNodeContent(td, src))
+			}
+		}
+	}
+	return ""
 }
 
 // joinReturnQualifiers 沿声明器链收集位于函数声明器之外的指针/引用限定符文本。
@@ -2211,15 +2248,28 @@ func declaredBaseType(node coreast.Node, src []byte) string {
 	var quals []string
 	for i := 0; i < node.ChildCount(); i++ {
 		if ch := node.Child(i); ch.Kind() == "type_qualifier" {
-			if q := strings.TrimSpace(ch.Utf8Text(src)); q != "" {
-				quals = append(quals, q)
+			q := strings.TrimSpace(ch.Utf8Text(src))
+			// constexpr/consteval/constinit 是声明说明符而非类型限定符，
+			// tree-sitter 将其归入 type_qualifier，不能进入类型文本。
+			if q == "" || isNonTypeQualifier(q) {
+				continue
 			}
+			quals = append(quals, q)
 		}
 	}
 	if len(quals) > 0 {
 		base = strings.Join(quals, " ") + " " + base
 	}
 	return strings.TrimSpace(base)
+}
+
+// isNonTypeQualifier 判定 tree-sitter 归入 type_qualifier 但语义上不属于类型的说明符。
+func isNonTypeQualifier(q string) bool {
+	switch q {
+	case "constexpr", "consteval", "constinit":
+		return true
+	}
+	return false
 }
 
 // findDeclaratorByName 在声明节点中查找名称匹配的声明器（多声明器场景）。
@@ -2418,11 +2468,53 @@ func (c *Collector) enrichEnum(elem *model.CodeElement, node coreast.Node, src [
 	if strings.Contains(text, "enum class") || strings.Contains(text, "enum struct") {
 		elem.GetMores()[constants.EnumIsScoped] = true
 	}
+	// 底层类型（enum E : int）：`:` 之后的类型说明符。
+	if u := enumUnderlyingType(node, src); u != "" {
+		elem.GetMores()[constants.EnumUnderlying] = u
+	}
 	// 前向声明（enum Tagged;）无 body，无枚举常量。
 	if node.ChildByFieldName("body") == nil {
 		elem.GetMores()[constants.IsDeclaration] = true
 		elem.GetMores()[constants.EnumIsDeclaration] = true
 	}
+}
+
+// enumUnderlyingType 提取 enum_specifier 中 `:` 之后的底层类型文本（无则空）。
+func enumUnderlyingType(node coreast.Node, src []byte) string {
+	seenColon := false
+	for i := 0; i < node.ChildCount(); i++ {
+		ch := node.Child(i)
+		if ch.Kind() == ":" {
+			seenColon = true
+			continue
+		}
+		if !seenColon {
+			continue
+		}
+		switch ch.Kind() {
+		case "sized_type_specifier", "primitive_type", "type_identifier", "qualified_identifier":
+			return normalizeTypeText(helper.GetNodeContent(ch, src))
+		case "enumerator_list":
+			return ""
+		}
+	}
+	return ""
+}
+
+// enumConstantValue 提取枚举常量的显式值表达式原文（`=` 之后，无则空）。
+func enumConstantValue(node coreast.Node, src []byte) string {
+	for i := 0; i < node.ChildCount(); i++ {
+		ch := node.Child(i)
+		if ch.Kind() != "=" {
+			continue
+		}
+		start, end := ch.EndByte(), node.EndByte()
+		if start < 0 || end > len(src) || start >= end {
+			return ""
+		}
+		return strings.TrimSpace(string(src[start:end]))
+	}
+	return ""
 }
 
 // countEffectiveLOC 计算有效代码行数（排除空行与纯注释行）。

@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、实现边界与已知限制。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5302 行 = 1954 元素 + 3348 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5368 行 = 1979 元素 + 3389 关系，LevelBalanced）锚定。
 
 ## 1. 总体状态
 
@@ -41,7 +41,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 | File | `相对路径`（正斜杠） | 头文件与源文件各自是独立 File 元素 |
 | Namespace | `ns1` / `ns1::ns2` | 嵌套 namespace 逐级拆分，每级独立元素；匿名 namespace 记 `$anon`；**可重开**，同文件同名重开归一为同一 QN（不参与 `$N`） |
 | Struct / Class | `ns::类型名` | `struct`/`union` 均产 STRUCT（union 记 `cpp.struct.is_union`）；类内嵌套类型 `Outer::Inner` |
-| Enum / EnumConstant | `ns::枚举名` / `ns::枚举名::常量` | `enum class` 记 `cpp.enum.is_scoped=true`；前向声明（`enum E : int;`）记 `cpp.enum.is_declaration=true` |
+| Enum / EnumConstant | `ns::枚举名` / `ns::枚举名::常量` | `enum class` 记 `cpp.enum.is_scoped=true`；前向声明（`enum E : int;`）记 `cpp.enum.is_declaration=true`；底层类型记 `cpp.enum.underlying`（如 `"unsigned char"`）；常量显式值表达式原文记 `cpp.enum_constant.value`（如 `"1 << 0"`、`"F_READ \| F_WRITE"`） |
 | Function（定义） | `[ns::]函数名(参数类型列表)` | 有函数体 |
 | FunctionDecl（声明） | 同上 | 头文件原型 / 无函数体 declaration |
 | Method（定义） | `ns::类名::方法名(参数类型列表)` | 类内定义或类外 `ns::Class::method` 定义 |
@@ -162,7 +162,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
 | E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。两者并存，不要用 `decl_type` 做类型解析 |
 | E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |
-| E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
+| E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。尾置返回类型 `auto f() -> T` 两者均取 `T`（非占位符 `auto`）。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
 
 ## 3. 关系覆盖（DependencyRelation）
 
@@ -578,6 +578,15 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | R-11 | ~~边界~~ 已修复 | 函数指针/成员函数指针/delete/虚派发 | **修复**：`ERROR` 节点（tree-sitter 无法解析的 `(s->*pm)`）与 `->*`/`.*` 二元表达式不再退化为裸标识符，消除畸形外部 CALL `s->*`；`fp(1)` 无 CALL、`delete p` 不产动作关系、虚函数按静态类型解析均为既定约定（`TestResolverCppBoundaryForms`） |
 | R-12 | ~~P3~~ 已修复 | Resolver 专用测试缺上述边界 | **修复**：新增 scoped_type / this_ptr / unknown_recv / ret_external / using_alias / member_type_fallback / global_fallback / boundary 八组专用测试，覆盖本轮全部修复点 |
 
+### 7.6 函数场景审计修复（2026-11-29）
+
+| 缺陷 | 修复前 | 修复方式 |
+|---|---|---|
+| **带默认实参的形参未收集** | `int f(int a, int b = 2, int c = 3)` 只产 `f::a`，`b`/`c` 无 Variable 元素；函数体内的 `b`/`c` 回退全局短名，误命中其它函数的同名形参（`f -> overloaded(int,int)::b`） | Collector 的 `identifyElements` 同时识别 `optional_parameter_declaration`；Extractor 的 `isUsePosition`/`isCompositeUsePosition` 将其列为声明点，不再把形参名当使用 |
+| **尾置返回类型未解析** | `auto f() -> int` 的 `return_type`/`return_decl_type` 取占位符 `auto`，`RETURN` 关系指向外部 `auto` | `trailingReturnTypeText` 提取 `function_declarator` 下 `trailing_return_type` 的 `type_descriptor`，覆盖 `auto`；`return_type`/`return_decl_type`/`RETURN` 均为真实类型 `int` |
+| **constexpr 混入类型文本** | `constexpr int f()` 的 `return_decl_type` 为 `"constexpr int"`，`constexpr int x` 的 `decl_type` 为 `"constexpr int"` | `declaredBaseType` 跳过 tree-sitter 归入 `type_qualifier` 的 `constexpr`/`consteval`/`constinit` 说明符；`const` 等真实 cv 限定符保留 |
+| **无参函数参数键口径不一致** | `f()` 记 `cpp.function.parameters=null`，`f(void)` 不记该键 | 空参数列表与 `(void)` 均不写 `cpp.function.parameters` |
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
@@ -597,9 +606,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1975 元素 + 3386 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 132 / NAMESPACE 100 / CLASS 34 / STRUCT 170 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 58 / FIELD 238 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 544 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2189 / USE 402 / ASSIGN 197 / TYPE_ARG 148 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1979 元素 + 3389 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 132 / NAMESPACE 100 / CLASS 34 / STRUCT 170 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 58 / FIELD 238 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 548 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2193 / USE 401 / ASSIGN 197 / TYPE_ARG 148 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -629,10 +638,10 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
   | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参）、别名模板、concept |
   | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final |
-  | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值 |
+  | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值；断言 `cpp.enum.underlying`（unsigned char / short / int）与 `cpp.enum_constant.value`（0 / 255 / -1 / `1 << 0` / `F_READ \| F_WRITE`） |
   | `TestCollectorCppTypedefUsing` | typedef 基础/指针/引用/数组/函数指针/多声明器/链式、using、别名模板、匿名 struct 承载、具名 tag 与 typedef 同名共存 |
   | `TestCollectorCppVariable` | 全局/static/const/constexpr/thread_local/extern/alignas、auto、引用/右值引用、指针、数组、结构化绑定、多声明器 |
-  | `TestCollectorCppFunction` | 自由函数、可变参数、noexcept、constexpr、尾置返回、默认实参、重载组、static/inline、extern "C" |
+  | `TestCollectorCppFunction` | 自由函数、可变参数、noexcept、constexpr、尾置返回（语义返回类型取 `->` 后类型，非 `auto`）、默认实参（形参仍收集为 Variable）、重载组、static/inline、extern "C" |
   | `TestCollectorCppParam` | 值/指针/多级指针/左值引用/右值引用/const/数组/函数指针/默认值/可变参数/无名参数 |
   | `TestCollectorCppLambda` | 无捕获/值捕获/引用捕获/全捕获、generic、mutable、嵌套、作字段/实参/返回值 |
   | `TestCollectorCppScope` | 裸 block / if / else / for / range-for / while / do / switch case / try-catch / 嵌套 block / 块内重名 / 局部类型 |

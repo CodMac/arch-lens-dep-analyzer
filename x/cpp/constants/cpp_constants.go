@@ -87,6 +87,10 @@ const (
 	EnumIsScoped = "cpp.enum.is_scoped"
 	// EnumIsDeclaration 是否为枚举前向声明 (enum E : int;) -> bool
 	EnumIsDeclaration = "cpp.enum.is_declaration"
+	// EnumUnderlying 枚举底层类型文本 (enum E : unsigned char -> "unsigned char") -> string
+	EnumUnderlying = "cpp.enum.underlying"
+	// EnumConstantValue 枚举常量显式值表达式原文 (MIN = 0 -> "0") -> string
+	EnumConstantValue = "cpp.enum_constant.value"
 
 	// TypeUnderlying typedef/using 别名指向的底层类型文本 -> string
 	TypeUnderlying = "cpp.type.underlying"

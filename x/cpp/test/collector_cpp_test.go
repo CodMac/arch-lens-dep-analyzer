@@ -558,11 +558,18 @@ func TestCollectorCppEnum(t *testing.T) {
 	// 指定底层类型
 	AssertDef(t, gc, "Small", model.Enum)
 	AssertMores(t, gc, "Small", constants.EnumIsScoped, true)
+	AssertMores(t, gc, "Small", constants.EnumUnderlying, "unsigned char")
 	AssertDef(t, gc, "Small::MIN", model.EnumConstant)
+	AssertMores(t, gc, "Small::MIN", constants.EnumConstantValue, "0")
 	AssertDef(t, gc, "Small::MAX", model.EnumConstant)
+	AssertMores(t, gc, "Small::MAX", constants.EnumConstantValue, "255")
 	AssertDef(t, gc, "Tiny", model.Enum)
 	AssertNoMores(t, gc, "Tiny", constants.EnumIsScoped)
+	AssertMores(t, gc, "Tiny", constants.EnumUnderlying, "short")
 	AssertDef(t, gc, "Tiny::T_NEG", model.EnumConstant)
+	AssertMores(t, gc, "Tiny::T_NEG", constants.EnumConstantValue, "-1")
+	// 未指定底层类型的枚举不产 underlying。
+	AssertNoMores(t, gc, "Color", constants.EnumUnderlying)
 
 	// 前向声明 + 定义：定义覆盖，不产生 $2
 	AssertDef(t, gc, "FwdEnum", model.Enum)
@@ -587,6 +594,14 @@ func TestCollectorCppEnum(t *testing.T) {
 	for _, c := range []string{"F_NONE", "F_READ", "F_WRITE", "F_ALL"} {
 		AssertDef(t, gc, "Flags::"+c, model.EnumConstant)
 	}
+	AssertMores(t, gc, "Flags::F_NONE", constants.EnumConstantValue, "0")
+	AssertMores(t, gc, "Flags::F_READ", constants.EnumConstantValue, "1 << 0")
+	AssertMores(t, gc, "Flags::F_WRITE", constants.EnumConstantValue, "1 << 1")
+	AssertMores(t, gc, "Flags::F_ALL", constants.EnumConstantValue, "F_READ | F_WRITE")
+	// 无显式值的常量不产 value。
+	AssertNoMores(t, gc, "Color::RED", constants.EnumConstantValue)
+	// 前向声明 + 定义的底层类型。
+	AssertMores(t, gc, "FwdEnum", constants.EnumUnderlying, "int")
 
 	// 枚举类型变量
 	AssertDef(t, gc, "current_color", model.Variable)
@@ -764,6 +779,7 @@ func TestCollectorCppFunction(t *testing.T) {
 	// 无参 / void 参数：QN 均为 ()
 	AssertDef(t, gc, "no_args()", model.Function)
 	AssertDef(t, gc, "void_args()", model.Function)
+	AssertNoMores(t, gc, "no_args()", constants.FunctionParameters)
 	AssertNoMores(t, gc, "void_args()", constants.FunctionParameters)
 
 	// 可变参数
@@ -775,17 +791,22 @@ func TestCollectorCppFunction(t *testing.T) {
 	AssertDef(t, gc, "noex()", model.Function)
 	AssertDef(t, gc, "noex_cond()", model.Function)
 
-	// constexpr
+	// constexpr：说明符不进入返回类型文本
 	AssertDef(t, gc, "cx(int)", model.Function)
 	AssertMores(t, gc, "cx(int)", constants.FunctionReturnType, "int")
+	AssertMores(t, gc, "cx(int)", constants.FunctionReturnDeclType, "int")
 
-	// 尾置返回类型：返回类型取 auto（不解析 -> int）
+	// 尾置返回类型：语义返回类型取 `->` 后的类型，而非占位符 auto
 	AssertDef(t, gc, "trailing(int)", model.Function)
-	AssertMores(t, gc, "trailing(int)", constants.FunctionReturnType, "auto")
+	AssertMores(t, gc, "trailing(int)", constants.FunctionReturnType, "int")
+	AssertMores(t, gc, "trailing(int)", constants.FunctionReturnDeclType, "int")
 
-	// 默认实参不进入 QN 签名
+	// 默认实参不进入 QN 签名；带默认值的形参仍是函数作用域内的 Variable
 	AssertDef(t, gc, "with_defaults(int,int,int)", model.Function)
 	AssertMores(t, gc, "with_defaults(int,int,int)", constants.FunctionParameters, []string{"int a", "int b", "int c"})
+	AssertDef(t, gc, "with_defaults(int,int,int)::a", model.Variable)
+	AssertDef(t, gc, "with_defaults(int,int,int)::b", model.Variable)
+	AssertDef(t, gc, "with_defaults(int,int,int)::c", model.Variable)
 
 	// 重载组：按参数类型区分 QN
 	AssertDef(t, gc, "overloaded(int)", model.Function)
