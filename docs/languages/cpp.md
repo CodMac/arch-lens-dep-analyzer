@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、实现边界与已知限制。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5320 行 = 1933 元素 + 3387 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5243 行 = 1933 元素 + 3310 关系，LevelBalanced）锚定。
 
 ## 1. 总体状态
 
@@ -41,7 +41,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 | File | `相对路径`（正斜杠） | 头文件与源文件各自是独立 File 元素 |
 | Namespace | `ns1` / `ns1::ns2` | 嵌套 namespace 逐级拆分，每级独立元素；匿名 namespace 记 `$anon`；**可重开**，同文件同名重开归一为同一 QN（不参与 `$N`） |
 | Struct / Class | `ns::类型名` | `struct`/`union` 均产 STRUCT（union 记 `cpp.struct.is_union`）；类内嵌套类型 `Outer::Inner` |
-| Enum / EnumConstant | `ns::枚举名` / `ns::枚举名::常量` | `enum class` 记 `cpp.enum.is_scoped=true` |
+| Enum / EnumConstant | `ns::枚举名` / `ns::枚举名::常量` | `enum class` 记 `cpp.enum.is_scoped=true`；前向声明（`enum E : int;`）记 `cpp.enum.is_declaration=true` |
 | Function（定义） | `[ns::]函数名(参数类型列表)` | 有函数体 |
 | FunctionDecl（声明） | 同上 | 头文件原型 / 无函数体 declaration |
 | Method（定义） | `ns::类名::方法名(参数类型列表)` | 类内定义或类外 `ns::Class::method` 定义 |
@@ -228,6 +228,8 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | `static` 成员函数（类内声明 + 类外定义） | **参与配对**（外部链接） |
 | 同一函数在多个头文件声明 | 定义与**全部**声明分别建链 |
 | 只声明无定义（`extern int extFunc()`） | 声明照常产出，**不建 ImplLink** |
+| 全局变量 `extern` 声明 + 定义（`extern int g;` ↔ `int g = 0;`） | 按 `QN + 原始类型` 配对，建 ImplLink（`cpp.is_declaration=true` 端为声明） |
+| `extern int g = 0;`（带初始化器的 extern） | 是**定义**，不标声明，不作为 ImplLink 声明端 |
 
 ### 4.2 签名格式
 
@@ -241,10 +243,11 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - 参数类型以 Binder 的 `cpp.function.parameters_with_qn` 为基（已展开 typedef/using、剥离 `struct/class/union/enum` tag、数组/指针退化），再从原始文本补回 `const`/指针/引用限定，保证 `f(S)` 与 `f(const S&)` 不误并。
 - 基本类型等价拼写归一：`unsigned`→`unsigned int`、`signed`→`int`、`long int`→`long`、`unsigned long int`→`unsigned long`、`short int`→`short`。
 - 签名写入关系 Mores `cpp.rel.impl_link.signature`。
+- 变量签名 = `<变量 QN>|<原始类型>`（如 `extern_var|int`），避免同名不同类型误配。
 
 ### 4.3 方向
 
-`ImplLink: Source = 定义（Function/Method）→ Target = 声明（FunctionDecl/MethodDecl）`。
+`ImplLink: Source = 定义（Function/Method/Variable）→ Target = 声明（FunctionDecl/MethodDecl/Variable）`。
 
 ## 5. 条件编译策略
 
@@ -544,7 +547,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 | # | 边界 | 说明 |
 |---|---|---|
-| L-1 | const/ref 限定符重载坍缩 | QN 不含 `const`/`&` 限定符，`int q() const;` 与 `int q();` 同 QN+Kind+Path 被全局索引去重，只保留一个元素/一条 ImplLink。属 Collector/QN 层问题（声明路径不做消歧、类外定义走限定名早返回），修复需改 QN 契约，记录待后续 |
+| L-1 | ~~const/ref 限定符重载坍缩~~ | **已修复（2026-11-27）**：QN 签名纳入 cv/ref 限定符（`q() const` / `f() &`），仅靠 const 区分的重载不再被 `QN|Kind|Path` 去重合并；ImplLink 签名同步保留限定符 |
 | L-2 | 链接规范不参与签名 | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 |
 | L-3 | 无 OVERRIDE 关系 | `model.OVERRIDE` 全项目未产出；C++ 虚函数覆盖需 Collector 建模 `virtual`/`override`，非 Linker 单层可解 |
 | L-4 | ImplLink 无 Location | 仅记签名，定位由 Source/Target 元素承载 |
@@ -585,9 +588,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1933 元素 + 3387 关系，LevelBalanced）。元素与关系条目均含 `Path`，去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1933 元素 + 3310 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
 - 元素覆盖（基线实测）：FILE 126 / NAMESPACE 96 / CLASS 32 / STRUCT 166 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 57 / FIELD 232 / FUNCTION 192 / FUNCTION_DECL 75 / METHOD 89 / METHOD_DECL 102 / VARIABLE 528 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2183 / USE 421 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 90 / PARAMETER 77 / IMPORT 46 / RETURN 40 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- 关系覆盖（基线实测）：CONTAIN 2129 / USE 397 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 92 / PARAMETER 77 / IMPORT 46 / RETURN 39 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -609,7 +612,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppNamespace` | 嵌套 namespace / C++17 `a::b` / inline / 匿名 `$anon` / alias / using / 重开归一（`reopen_ns` 无 `$2`） |
   | `TestCollectorCppModule` | C++20 `export module` 记 File Mores、`import` 不产伪 VARIABLE |
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
-  | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻 |
+  | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
@@ -655,6 +658,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestExtractorCppConversionOperator` | 转换运算符目标类型产 RETURN（源码类型/外部基本类型）；类外定义与类内声明共享带 cv 限定符 QN 并 ImplLink 配对 |
   | `TestLinkerCppTopology` | 文件/命名空间拓扑：File→顶层元素、Namespace→SubNamespace/File、类外定义文件根、类内成员非文件子节点 |
   | `TestLinkerCppImplLinkDirection` | ImplLink 方向定义→声明 |
+  | `TestLinkerCppVariableImplLink` | extern 全局变量声明/定义建 ImplLink（定义 .cpp → 声明 .h） |
   | `TestResolverCall` | 自由函数/成员/指针成员/静态/命名空间限定调用 |
   | `TestResolverCreate` | `new` 表达式 + 构造器 CALL |
   | `TestResolverUse` / `TestResolverAssign` | 变量/字段/枚举常量读写 |

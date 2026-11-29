@@ -232,6 +232,8 @@ func TestE2EGolden(t *testing.T) {
 
 **换行归一化**：解析器读入源码后统一把 CRLF 归一化为 LF（`core.NormalizeEOL`），AST 文本与 Mores 中的源码原文（`raw_text` / `value_expression` 等）不再随检出环境的换行风格变化，同一份代码在 Windows/Linux 下产出相同快照。
 
+**关系层去重**：元素按 `QN|Kind|Path` 去重；关系在渲染快照时去除**序列化后完全相同**的行。同一 QN 的声明/定义会产生 Source/Target 相同、无 Location 的结构关系（如类内声明 + 类外定义各一条 CONTAIN），去重后只保留一条；动作关系因 `Location` 不同不会被误删，多位置使用/赋值仍逐处保留。
+
 ## 6. 测试命令
 
 ```bash

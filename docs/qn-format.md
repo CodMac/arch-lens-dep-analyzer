@@ -462,6 +462,7 @@ add(int,int)  | FUNCTION        ← basic.c 定义
 - `FindByQualifiedName("add(int,int)")` 返回**定义**（`FUNCTION`）。
 - 声明需按 Kind 或按文件上下文查找。
 - 两者由 `ImplLink` 关系连接（Source=定义 → Target=声明）。
+- 全局变量同理：`extern int g;`（`VARIABLE` + `cpp.is_declaration=true`）与 `int g = 0;`（`VARIABLE`）同 QN，由 ImplLink 连接；`extern int g = 0;` 是定义，不标声明。
 
 ### 8.4 匿名 struct / union 的字段归属
 

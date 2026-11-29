@@ -77,6 +77,8 @@ const (
 
 	// EnumIsScoped 是否为 C++ enum class -> bool
 	EnumIsScoped = "cpp.enum.is_scoped"
+	// EnumIsDeclaration 是否为枚举前向声明 (enum E : int;) -> bool
+	EnumIsDeclaration = "cpp.enum.is_declaration"
 
 	// TypeUnderlying typedef/using 别名指向的底层类型文本 -> string
 	TypeUnderlying = "cpp.type.underlying"

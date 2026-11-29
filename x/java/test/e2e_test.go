@@ -104,10 +104,18 @@ func (s *e2eSnapshot) sortAndRender() string {
 		}
 		return a.Mores < b.Mores
 	})
+	// 关系层去重：同一 QN 的声明/定义会产生序列化后完全一致的关系行，
+	// 逐行跳过完全重复项；动作关系因 Location 不同不会被误删。
 	var out []string
+	seen := make(map[string]bool, len(s.entries))
 	for _, e := range s.entries {
 		b, _ := json.Marshal(e)
-		out = append(out, string(b))
+		line := string(b)
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
 }

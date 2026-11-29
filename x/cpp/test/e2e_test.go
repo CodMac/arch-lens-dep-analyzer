@@ -114,10 +114,20 @@ func (s *e2eSnapshot) sortAndRender() string {
 		}
 		return a.Mores < b.Mores
 	})
+	// 关系层去重：元素已按 QN|Kind|Path 去重，但同一 QN 的声明/定义会产生
+	// Source/Target 相同、序列化后完全一致的关系行（如类内声明 + 类外定义各一条
+	// CONTAIN）。排序后相同行相邻，逐行跳过完全重复项；动作关系因 Location 不同
+	// 不会被视为重复，多位置使用/赋值仍逐处保留。
 	var out []string
+	seen := make(map[string]bool, len(s.entries))
 	for _, e := range s.entries {
 		b, _ := json.Marshal(e)
-		out = append(out, string(b))
+		line := string(b)
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
 }

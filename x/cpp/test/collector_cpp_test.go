@@ -194,6 +194,9 @@ func TestCollectorCppDeclDef(t *testing.T) {
 	AssertNoDef(t, gc, "FwdEnum$2")
 	AssertDef(t, gc, "FwdEnum::FE_A", model.EnumConstant)
 	AssertDef(t, gc, "FwdEnum::FE_B", model.EnumConstant)
+	// 头文件中的前向声明带 enum 专属声明键。
+	AssertMoresInFile(t, gc, "collector/cpp/decl_def/decl_def.h", "FwdEnum", model.Enum,
+		constants.EnumIsDeclaration, true)
 
 	// 类内声明 + 类外定义
 	AssertDef(t, gc, "DeclaredClass", model.Class)
@@ -205,6 +208,9 @@ func TestCollectorCppDeclDef(t *testing.T) {
 	AssertDef(t, gc, "extern_var", model.Variable)
 	AssertMores(t, gc, "extern_var", constants.VariableIsGlobal, true)
 	AssertNoMores(t, gc, "extern_var", constants.VariableIsExtern)
+	// 头文件中的 extern 声明标记为声明（供 ImplLink 配对）。
+	AssertMoresInFile(t, gc, "collector/cpp/decl_def/decl_def.h", "extern_var", model.Variable,
+		constants.IsDeclaration, true)
 
 	// 只声明不定义
 	AssertDef(t, gc, "never_defined(int)", model.FunctionDecl)

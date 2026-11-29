@@ -55,3 +55,17 @@ func TestLinkerCppImplLinkDirection(t *testing.T) {
 			r.Source.Kind == model.Function && r.Target.Kind == model.FunctionDecl
 	})
 }
+
+// TestLinkerCppVariableImplLink extern 全局变量的声明/定义建 ImplLink（定义 → 声明）。
+func TestLinkerCppVariableImplLink(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/decl_def", "*.h", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			r.Source.QualifiedName == "extern_var" && r.Source.Kind == model.Variable &&
+			r.Source.Path == "collector/cpp/decl_def/decl_def.cpp" &&
+			r.Target.QualifiedName == "extern_var" && r.Target.Kind == model.Variable &&
+			r.Target.Path == "collector/cpp/decl_def/decl_def.h"
+	})
+}

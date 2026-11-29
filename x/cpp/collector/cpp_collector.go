@@ -2072,7 +2072,11 @@ func (c *Collector) enrichVariable(elem *model.CodeElement, node coreast.Node, s
 	}
 	if extern {
 		mores[constants.VariableIsExtern] = true
-		mores[constants.IsDeclaration] = true
+		// `extern int x;` 是声明；`extern int x = 0;` 是定义（带初始化器），
+		// 不能标成声明，否则 ImplLink 会把定义误当作声明端。
+		if !hasInitializer(node) {
+			mores[constants.IsDeclaration] = true
+		}
 	}
 	if isConst {
 		mores[constants.VariableIsConst] = true
@@ -2080,6 +2084,16 @@ func (c *Collector) enrichVariable(elem *model.CodeElement, node coreast.Node, s
 	if isGlobalDeclaration(node) {
 		mores[constants.VariableIsGlobal] = true
 	}
+}
+
+// hasInitializer 判断声明节点是否含初始化器（`int x = 0;`）。
+func hasInitializer(node coreast.Node) bool {
+	for _, d := range collectDeclarators(node) {
+		if d.Kind() == "init_declarator" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Collector) enrichField(elem *model.CodeElement, node coreast.Node, src []byte) {
@@ -2227,6 +2241,7 @@ func (c *Collector) enrichEnum(elem *model.CodeElement, node coreast.Node, src [
 	// 前向声明（enum Tagged;）无 body，无枚举常量。
 	if node.ChildByFieldName("body") == nil {
 		elem.GetMores()[constants.IsDeclaration] = true
+		elem.GetMores()[constants.EnumIsDeclaration] = true
 	}
 }
 

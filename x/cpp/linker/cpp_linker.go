@@ -42,6 +42,7 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 
 	// --- 3. ImplLink（定义 → 声明） ---
 	l.linkImpl(gc, relMap)
+	l.linkImplVariables(gc, relMap)
 
 	result := make([]*model.DependencyRelation, 0, len(relMap))
 	for _, rel := range relMap {
@@ -177,6 +178,65 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 			}
 		}
 	}
+}
+
+// linkImplVariables 配对全局变量的 extern 声明与定义，产出 ImplLink（定义 → 声明）。
+// 签名 = QN + 原始类型，避免同名不同类型的变量误配；只声明无定义不建链。
+// 局部变量没有声明项（extern 局部声明极少且无对应定义），自然不参与配对。
+func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
+	type varInfo struct {
+		defs  []*model.CodeElement
+		decls []*model.CodeElement
+	}
+	index := make(map[string]*varInfo)
+
+	for _, def := range gc.Definitions() {
+		elem := def.Element
+		if elem.Kind != model.Variable || elem.Extra == nil {
+			continue
+		}
+		raw, _ := elem.Extra.Mores[constants.VariableRawType].(string)
+		sig := elem.QualifiedName + "|" + raw
+		info := index[sig]
+		if info == nil {
+			info = &varInfo{}
+			index[sig] = info
+		}
+		if isDeclarationElem(elem) {
+			info.decls = append(info.decls, elem)
+		} else {
+			info.defs = append(info.defs, elem)
+		}
+	}
+
+	for sig, info := range index {
+		if len(info.defs) == 0 || len(info.decls) == 0 {
+			continue
+		}
+		for _, def := range info.defs {
+			for _, decl := range info.decls {
+				key := string(model.ImplLink) + ":" + def.QualifiedName + "->" + decl.QualifiedName + "@" + decl.Path
+				if _, exists := relMap[key]; exists {
+					continue
+				}
+				relMap[key] = &model.DependencyRelation{
+					Type:   model.ImplLink,
+					Source: def,
+					Target: decl,
+					Mores:  map[string]interface{}{constants.RelImplLinkSignature: sig},
+				}
+			}
+		}
+	}
+}
+
+// isDeclarationElem 判断元素是否标记为声明（extern 变量 / 前向声明等）。
+func isDeclarationElem(elem *model.CodeElement) bool {
+	if elem.Extra == nil {
+		return false
+	}
+	v, _ := elem.Extra.Mores[constants.IsDeclaration].(bool)
+	return v
 }
 
 // implSignature 构造 ImplLink 配对签名：函数名 QN（去尾部参数列表）+ 规范化参数类型列表。
