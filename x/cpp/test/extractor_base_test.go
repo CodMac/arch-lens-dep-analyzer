@@ -111,9 +111,9 @@ func TestExtractorActions(t *testing.T) {
 			r.Target.QualifiedName == "add(int,int)::local"
 	})
 
-	// --- Use：成员字段读取（m_val） ---
+	// --- Assign：成员字段赋值（m_val = 1） ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
-		return r.Type == model.Use && r.Source.QualifiedName == "app::core::Base::helper()" &&
+		return r.Type == model.Assign && r.Source.QualifiedName == "app::core::Base::helper()" &&
 			r.Target.QualifiedName == "app::core::Base::m_val"
 	})
 

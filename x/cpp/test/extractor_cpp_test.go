@@ -339,6 +339,21 @@ func TestExtractorCppActions(t *testing.T) {
 		t.Errorf("initializer flag not recorded")
 	}
 
+	// 赋值左值只产 ASSIGN，不产指向自身的 USE（避免重复）。
+	if HasRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::assigner(Target*,int)" &&
+			r.Target.QualifiedName == "act::assigner(Target*,int)::local" &&
+			r.Location != nil && r.Location.StartLine == 71
+	}) {
+		t.Errorf("assignment LHS local should not produce USE")
+	}
+	if HasRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::Target::set(int)" &&
+			r.Target.QualifiedName == "act::Target::field"
+	}) {
+		t.Errorf("assignment LHS field should not produce USE")
+	}
+
 	// --- Use：字段 / 变量 ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Use && r.Source.QualifiedName == "act::user(Target*,int)" &&

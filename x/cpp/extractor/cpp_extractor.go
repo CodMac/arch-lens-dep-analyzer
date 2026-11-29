@@ -1293,6 +1293,12 @@ func isUsePosition(node coreast.Node) bool {
 	if name := p.ChildByFieldName("name"); name != nil && name.Equal(node) {
 		return false
 	}
+	// assignment_expression 的左侧由 handleAssign 处理，避免重复产 USE。
+	if p.Kind() == "assignment_expression" {
+		if l := p.ChildByFieldName("left"); l != nil && l.Equal(node) {
+			return false
+		}
+	}
 	// init_declarator 的 declarator 是声明点，value 是初始化表达式（使用）。
 	if p.Kind() == "init_declarator" {
 		if d := p.ChildByFieldName("declarator"); d != nil && d.Equal(node) {

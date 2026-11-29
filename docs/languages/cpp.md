@@ -609,6 +609,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | **字段 lambda 无关联** | `int (*f)(int) = [](int){};` 的字段与 Lambda 元素无链接（变量有 `cpp.variable.lambda_qn`） | 新增 `cpp.field.lambda_qn`，字段初始化 lambda 时记录对应 Lambda QN |
 | **变量存储说明符缺失** | `constexpr` / `thread_local` / `alignas` 无任何元数据（`constexpr` 还被 `decl_type` 剥离） | 新增 `cpp.variable.is_constexpr` / `cpp.variable.is_thread_local` / `cpp.variable.alignas`（对齐表达式原文） |
 | **结构化绑定声明名产伪 USE** | `auto [a, b] = xs;` 的 `a`/`b` 直接挂在 `structured_binding_declarator` 下，`isUsePosition` 未排除，声明点也产指向自身的 USE | `isUsePosition` 将 `structured_binding_declarator` 列为声明点；仅初始化表达式中的引用产 USE |
+| **赋值左值产伪 USE** | `local = n + 1;` / `field = v;` 的左侧标识符也产指向自身的 USE，与 `t->field = v`（复合左值已排除）不一致，且违背 USE=读取语义 | `isUsePosition` 对 `assignment_expression` 的 `left` 字段返回 false；左值只产 ASSIGN，复合赋值运算符由 ASSIGN 的 `cpp.rel.assign_operator` 记录 |
 
 ### 7.9 宏场景元数据补齐（2026-11-29）
 
