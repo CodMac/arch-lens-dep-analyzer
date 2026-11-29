@@ -863,3 +863,21 @@ func TestExtractorCppConversionOperator(t *testing.T) {
 			r.Target.QualifiedName == "cv::Holder::operator Target() const"
 	})
 }
+
+// TestExtractorCppNamespaceAliasType 命名空间别名前缀参与类型解析：
+// alias_ns::inner::Deep → outer::middle::inner::Deep（TYPE_ARG 与成员 USE）。
+func TestExtractorCppNamespaceAliasType(t *testing.T) {
+	paths := ResolveTree(t, "collector/cpp/namespace")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg &&
+			r.Source.QualifiedName == "use_all()::e" &&
+			r.Target.QualifiedName == "outer::middle::inner::Deep" && !r.Target.IsFormExternal
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use &&
+			r.Source.QualifiedName == "use_all()" &&
+			r.Target.QualifiedName == "outer::middle::inner::Deep::d"
+	})
+}

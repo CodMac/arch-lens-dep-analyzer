@@ -140,6 +140,19 @@ func TestCollectorCppNamespace(t *testing.T) {
 	AssertNoDef(t, gc, "alias_ns")
 	AssertNoDef(t, gc, "using")
 
+	// namespace alias 目标（含嵌套限定名）登记到 FileContext
+	fcAlias, ok := gc.FileContext("collector/cpp/namespace/ns.cpp")
+	if !ok {
+		t.Fatal("file context not found")
+	}
+	if ua, ok := fcAlias.(cppctx.UsingAware); ok {
+		if target, found := ua.NamespaceAlias("alias_ns"); !found || target != "outer::middle" {
+			t.Errorf("NamespaceAlias(alias_ns) = %q, %v; want outer::middle, true", target, found)
+		}
+	} else {
+		t.Fatal("file context should implement UsingAware")
+	}
+
 	// 命名空间列表（NamespaceAware）
 	fc, ok := gc.FileContext("collector/cpp/namespace/ns.cpp")
 	if !ok {

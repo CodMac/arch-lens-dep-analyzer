@@ -667,6 +667,19 @@ func usingTarget(fc core.FileContext, name string) string {
 	return ""
 }
 
+// expandNamespaceAlias 若限定名的首段是命名空间别名，替换为目标命名空间。
+// 例：alias_ns::inner::Deep → outer::middle::inner::Deep。
+func expandNamespaceAlias(fc core.FileContext, qn string) string {
+	if !strings.Contains(qn, helper.QNSep) {
+		return qn
+	}
+	parts := strings.SplitN(qn, helper.QNSep, 2)
+	if target := namespaceAliasTarget(fc, parts[0]); target != "" {
+		return target + helper.QNSep + parts[1]
+	}
+	return qn
+}
+
 // namespaceAliasTarget 返回命名空间别名对应的目标命名空间名。
 func namespaceAliasTarget(fc core.FileContext, name string) string {
 	if ua, ok := fc.(cppctx.UsingAware); ok {
@@ -709,6 +722,8 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 
 // lookupType 按限定名/短名查找类型元素。
 func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, name string) *model.CodeElement {
+	// 命名空间别名前缀展开：alias_ns::inner::Deep → outer::middle::inner::Deep。
+	name = expandNamespaceAlias(fc, name)
 	// 非限定名：本文件内同作用域（全局）定义优先，避免跨文件同名类型互相污染。
 	// 仅取 QN 恰为 name 的条目，排除本文件里 namespace 内的同名类型。
 	if !strings.Contains(name, helper.QNSep) {

@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、实现边界与已知限制。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5373 行 = 1981 元素 + 3392 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5375 行 = 1981 元素 + 3394 关系，LevelBalanced）锚定。
 
 ## 1. 总体状态
 
@@ -619,6 +619,13 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 |---|---|---|
 | **全局/私有模块片段无记录** | `module;` 与 `module :private;` 被识别并跳过（不产伪元素），但 File 元素无任何标记 | 新增 `cpp.module.has_global_fragment` / `cpp.module.has_private_fragment` |
 
+### 7.11 命名空间别名类型解析修复（2026-11-29）
+
+| 缺陷 | 修复前 | 修复方式 |
+|---|---|---|
+| **嵌套目标别名未登记** | `namespace alias_ns = outer::middle;` 的目标是 `nested_namespace_specifier`，`collectNamespaceAlias` 只取直接 `namespace_identifier` 子节点，别名未登记 | 按 `name` 字段取别名，递归收集目标节点内各 `namespace_identifier` 段并以 `::` 拼接 |
+| **别名前缀不参与类型解析** | `alias_ns::inner::Deep e;` 的 TYPE_ARG 目标退化为外部 `alias_ns::inner::Deep`，`e.d` 无 USE | `lookupType` 入口用 `expandNamespaceAlias` 展开首段别名（`alias_ns::inner::Deep` → `outer::middle::inner::Deep`） |
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
@@ -638,9 +645,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1981 元素 + 3392 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1981 元素 + 3394 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
 - 元素覆盖（基线实测）：FILE 132 / NAMESPACE 100 / CLASS 34 / STRUCT 170 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 58 / FIELD 238 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 550 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2195 / USE 402 / ASSIGN 197 / TYPE_ARG 148 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- 关系覆盖（基线实测）：CONTAIN 2195 / USE 403 / ASSIGN 197 / TYPE_ARG 149 / CALL 102 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 47 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -659,7 +666,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCEdge` | 类型引用负例/块内重名/重载式命名/无名指针参数/嵌套结构体 |
   | `TestCollectorCpp` | namespace/class/继承/模板/纯虚/访问级别/enum class/类外定义 |
   | `TestCollectorCppBase` | 基准元素：16 种 ElementKind 冒烟（File/Namespace/Class/Struct/Enum/EnumConstant/Function/FunctionDecl/Method/MethodDecl/Field/Type/Variable/Macro/Lambda/ScopeBlock） |
-  | `TestCollectorCppNamespace` | 嵌套 namespace / C++17 `a::b` / inline / 匿名 `$anon` / alias / using / 重开归一（`reopen_ns` 无 `$2`） |
+  | `TestCollectorCppNamespace` | 嵌套 namespace / C++17 `a::b` / inline / 匿名 `$anon` / alias（含嵌套目标 `alias_ns = outer::middle`）/ using / 重开归一（`reopen_ns` 无 `$2`） |
   | `TestCollectorCppModule` | C++20 `export module` 记 File Mores（模块名/export/全局片段/私有片段）、`import` 不产伪 VARIABLE |
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
@@ -697,6 +704,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestExtractorCppImplLink` | 1 头多源、签名、类外定义、static 不配对、只声明不配对、类内 inline 不配对 |
   | `TestExtractorCppFriend` | `friend class` / `friend` 函数 → FRIEND 关系（宿主类 → 友元类型/函数） |
   | `TestExtractorCppModule` | C++20 模块导入合成 IMPORT（`cpp.rel.import.is_module` / `is_export`） |
+  | `TestExtractorCppNamespaceAliasType` | 命名空间别名前缀参与类型解析（`alias_ns::inner::Deep` → `outer::middle::inner::Deep`，TYPE_ARG + 成员 USE） |
   | `TestExtractorCppStackCtorCall` | 栈对象构造 `T x(args)` / `T x{args}` → 构造器 CALL（按实参个数选重载） |
   | `TestExtractorCppDesignatedInit` | 指定初始化 `P p{.x=1}` → 字段 ASSIGN |
   | `TestExtractorCppUsingDecl` | `using ns::f;` / `using Base::m;` / `namespace na = ns;` → USE |

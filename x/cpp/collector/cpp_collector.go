@@ -685,18 +685,52 @@ func (c *Collector) collectNamespaceAlias(node coreast.Node, fCtx core.FileConte
 		return
 	}
 	src := *fCtx.SourceBytes()
-	var ids []string
-	for i := 0; i < node.NamedChildCount(); i++ {
-		ch := node.NamedChild(i)
-		if ch == nil || ch.Kind() != "namespace_identifier" {
-			continue
-		}
-		ids = append(ids, strings.TrimSpace(ch.Utf8Text(src)))
-	}
-	if len(ids) < 2 || ids[0] == "" || ids[1] == "" {
+	nameNode := node.ChildByFieldName("name")
+	if nameNode == nil {
 		return
 	}
-	ua.AddNamespaceAlias(ids[0], ids[1])
+	alias := strings.TrimSpace(nameNode.Utf8Text(src))
+	if alias == "" {
+		return
+	}
+	// 目标可能是单个 namespace_identifier，也可能是 nested_namespace_specifier
+	// （namespace na = outer::middle;），递归收集各段并以 :: 拼接。
+	var target coreast.Node
+	for i := 0; i < node.NamedChildCount(); i++ {
+		ch := node.NamedChild(i)
+		if ch == nil || ch.Equal(nameNode) {
+			continue
+		}
+		switch ch.Kind() {
+		case "namespace_identifier", "nested_namespace_specifier":
+			target = ch
+		}
+	}
+	if target == nil {
+		return
+	}
+	var segs []string
+	collectNamespaceSegments(target, src, &segs)
+	if len(segs) == 0 {
+		return
+	}
+	ua.AddNamespaceAlias(alias, strings.Join(segs, helper.QNSep))
+}
+
+// collectNamespaceSegments 递归收集 namespace_identifier 文本（支持嵌套限定名）。
+func collectNamespaceSegments(node coreast.Node, src []byte, out *[]string) {
+	if node == nil {
+		return
+	}
+	if node.Kind() == "namespace_identifier" {
+		if s := strings.TrimSpace(node.Utf8Text(src)); s != "" {
+			*out = append(*out, s)
+		}
+		return
+	}
+	for i := 0; i < node.NamedChildCount(); i++ {
+		collectNamespaceSegments(node.NamedChild(i), src, out)
+	}
 }
 
 // anonymousStructCarriers 判定节点是否为「匿名 struct/union 的承载声明」，
