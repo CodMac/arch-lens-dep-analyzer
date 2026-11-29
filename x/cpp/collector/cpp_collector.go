@@ -48,6 +48,45 @@ func New(resolver core.SymbolResolver) *Collector {
 	}
 }
 
+// NormalizeDefinitions 实现 core.PostCollectNormalizer。
+//
+// 单文件收集时，类外/跨文件定义 `int ns::f(...)` 的声明器限定名含 `::`，
+// isMethodContext 无法区分「namespace 限定」与「类限定」，一律暂判为
+// Method/MethodDecl。全量定义可见后，若该函数的直接父级是 namespace
+// （而非类型），则归正为 Function/FunctionDecl。
+//
+// 判定优先级：父级同时存在类型与同名 namespace 时按类型处理（保守，避免把
+// 真正的类方法误判为自由函数）；父级未知时保持原 Kind。
+func (c *Collector) NormalizeDefinitions(defs []*core.DefinitionEntry) {
+	typeQNs := make(map[string]bool)
+	nsQNs := make(map[string]bool)
+	for _, d := range defs {
+		switch d.Element.Kind {
+		case model.Struct, model.Class, model.Enum:
+			typeQNs[d.Element.QualifiedName] = true
+		case model.Namespace:
+			nsQNs[d.Element.QualifiedName] = true
+		}
+	}
+	for _, d := range defs {
+		elem := d.Element
+		var want model.ElementKind
+		switch elem.Kind {
+		case model.Method:
+			want = model.Function
+		case model.MethodDecl:
+			want = model.FunctionDecl
+		default:
+			continue
+		}
+		parent := d.ParentQN
+		if parent == "" || typeQNs[parent] || !nsQNs[parent] {
+			continue
+		}
+		elem.Kind = want
+	}
+}
+
 // identified 描述一个待注册的元素及其声明器节点（QN 计算用）。
 type identified struct {
 	elem     *model.CodeElement

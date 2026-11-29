@@ -425,7 +425,7 @@ C/C++ 的 QN 分隔符为 **`::`**（`x/cpp/symbol_builder`），其余拼接语
 | 元素 | 格式 | 示例 |
 |---|---|---|
 | File | `相对路径`（正斜杠） | `collector/base/basic.h` |
-| Namespace | `ns1` / `ns1::ns2` | `app`、`app::core`（逐级独立元素） |
+| Namespace | `ns1` / `ns1::ns2`；匿名 namespace 记 `$anon` | `app`、`app::core`（逐级独立元素）、`$anon`、`$anon::T` |
 | Struct / Class | `ns::类型名` | `Node`、`app::core::Base`、`app::Box` |
 | Enum / EnumConstant | `ns::枚举名` / `ns::枚举名::常量` | `Color`、`Color::RED`、`app::Scoped::A` |
 | Function（定义） | `[ns::]名(参数类型列表)` | `add(int,int)`、`internal_helper(int)` |
@@ -440,6 +440,10 @@ C/C++ 的 QN 分隔符为 **`::`**（`x/cpp/symbol_builder`），其余拼接语
 | ScopeBlock | `容器QN::block$N` | `total(...)::block$1` |
 
 **namespace 可重开**：同文件多次 `namespace ns {}` 是同一实体，不参与 `$N` 消歧，均产出 `ns`，其下子元素前缀保持 `ns::...`。
+
+**匿名 namespace**：记名 `$anon`，其下子元素前缀为 `$anon::...`；跨文件各 TU 共享同一 QN（同 `QN|Kind|Path` 索引可共存）。
+
+**`$N` 消歧**：C/C++ 与 Java 一致，同容器内同名同 Kind 元素从第 2 个起追加 `$N`（如重复宏 `FEATURE_VAL$2`）；`lambda$N`/`block$N` 为固定名序号，不参与普通重名计数。
 
 ### 8.2 参数签名规则
 

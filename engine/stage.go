@@ -76,6 +76,17 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 
 	// 按相对路径排序后串行注册，保证全局索引与定义顺序可复现。
 	sort.Slice(pending, func(i, j int) bool { return pending[i].relPath < pending[j].relPath })
+
+	// 注册前基于全量定义做一次跨文件归一化（语言可选能力）。
+	// 必须在注册前完成，索引键才会按归一化后的 Kind 建立。
+	if norm, ok := ec.Impl.Collector.(core.PostCollectNormalizer); ok {
+		var all []*core.DefinitionEntry
+		for _, c := range pending {
+			all = append(all, c.fc.Definitions()...)
+		}
+		norm.NormalizeDefinitions(all)
+	}
+
 	for _, c := range pending {
 		ec.GC.RegisterFileContext(c.fc)
 	}

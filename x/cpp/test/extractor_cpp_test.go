@@ -843,6 +843,25 @@ func TestExtractorCppOutOfLineFileRoot(t *testing.T) {
 				r.Source.QualifiedName == file && r.Target.QualifiedName == want
 		})
 	}
+
+	// Kind 归正：namespace 限定的自由函数定义是 FUNCTION，类外方法定义仍是 METHOD。
+	kinds := map[string]model.ElementKind{}
+	for _, d := range ec.GC.FindAllByQualifiedName("ol::freef(int)") {
+		if d.Element.Path == file {
+			kinds["freef"] = d.Element.Kind
+		}
+	}
+	if kinds["freef"] != model.Function {
+		t.Errorf("ol::freef(int) kind = %s, want FUNCTION", kinds["freef"])
+	}
+	for _, d := range ec.GC.FindAllByQualifiedName("ol::Svc::m()") {
+		if d.Element.Path == file {
+			kinds["m"] = d.Element.Kind
+		}
+	}
+	if kinds["m"] != model.Method {
+		t.Errorf("ol::Svc::m() kind = %s, want METHOD", kinds["m"])
+	}
 }
 
 // TestExtractorCppRecursionCall 递归调用（fact 调 fact）是真实控制流边，

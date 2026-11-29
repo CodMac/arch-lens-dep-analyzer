@@ -633,6 +633,12 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | **嵌套目标别名未登记** | `namespace alias_ns = outer::middle;` 的目标是 `nested_namespace_specifier`，`collectNamespaceAlias` 只取直接 `namespace_identifier` 子节点，别名未登记 | 按 `name` 字段取别名，递归收集目标节点内各 `namespace_identifier` 段并以 `::` 拼接 |
 | **别名前缀不参与类型解析** | `alias_ns::inner::Deep e;` 的 TYPE_ARG 目标退化为外部 `alias_ns::inner::Deep`，`e.d` 无 USE | `lookupType` 入口用 `expandNamespaceAlias` 展开首段别名（`alias_ns::inner::Deep` → `outer::middle::inner::Deep`） |
 
+### 7.12 命名空间限定自由函数的 Kind 归正（2026-11-29）
+
+| 缺陷 | 修复前 | 修复方式 |
+|---|---|---|
+| **namespace 限定自由函数误判为方法** | 类外定义 `int ol::freef(int x)` 的声明器限定名含 `::`，`isMethodContext` 无法区分 namespace 与类，单文件收集时归为 `METHOD`（声明侧为 `FUNCTION_DECL`），同一 QN 出现 Kind 不一致 | 新增可选能力 `core.PostCollectNormalizer`：全部文件收集完成、注册全局索引**之前**，由 C++ Collector 基于全量定义归正——若方法的直接父级 `ParentQN` 是 NAMESPACE 而非类型，则 `METHOD→FUNCTION`、`METHOD_DECL→FUNCTION_DECL`；父级同时存在类型时按类型保守处理，未知则保持原 Kind。类外方法 `ol::Svc::m()` 的父级是 CLASS，不受影响 |
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
