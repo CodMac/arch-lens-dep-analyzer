@@ -160,6 +160,29 @@ func TestExtractorCppInitUse(t *testing.T) {
 	}
 }
 
+// TestExtractorCppRangeForDeclNotUse range-for 循环变量声明点不产 USE，
+// 循环体中对它的引用才产 USE。
+func TestExtractorCppRangeForDeclNotUse(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/scope", "scp.cpp")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	// 声明点（line 25 `for (int v : arr)`）不应有 USE。
+	for _, r := range rels {
+		if r.Type == model.Use && r.Target != nil &&
+			r.Target.QualifiedName == "scope_user(int)::block$5::v" &&
+			r.Location != nil && r.Location.StartLine == 25 {
+			t.Errorf("range-for 循环变量声明不应产 USE: %s:%d",
+				r.Location.FilePath, r.Location.StartLine)
+		}
+	}
+	// 循环体（line 26 `int in_range = v;`）的引用应产 USE。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Target != nil &&
+			r.Target.QualifiedName == "scope_user(int)::block$5::v" &&
+			r.Location != nil && r.Location.StartLine == 26
+	})
+}
+
 // TestExtractorCppCrossFileContain 跨文件同 QN 类型的 CONTAIN 归属各自文件：
 // 各文件的 Outer 只包含本文件成员，不把其它文件同名类型的成员挂过来。
 func TestExtractorCppCrossFileContain(t *testing.T) {

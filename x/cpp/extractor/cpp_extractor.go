@@ -1279,6 +1279,12 @@ func isUsePosition(node coreast.Node) bool {
 			return false
 		}
 	}
+	// range-for 的循环变量（`for (int v : xs)` 的 v）是声明点，不是使用。
+	if p.Kind() == "for_range_loop" {
+		if d := p.ChildByFieldName("declarator"); d != nil && d.Equal(node) {
+			return false
+		}
+	}
 	switch p.Kind() {
 	case "declaration", "field_declaration", "parameter_declaration",
 		"optional_parameter_declaration", "variadic_parameter_declaration",
