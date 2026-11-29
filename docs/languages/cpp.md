@@ -162,6 +162,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
 | E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。两者并存，不要用 `decl_type` 做类型解析 |
 | E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |
+| E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
 
 ## 3. 关系覆盖（DependencyRelation）
 
@@ -518,6 +519,8 @@ type expr struct {
 | **原始字符串内条件指令被误投影** | `R"(...#if 0...#endif...)"` 的内容被置空 | `scanGroups` 与 `blankUnselected` 都跟踪原始字符串状态（含自定义分隔符），其内行首 `#` 不再识别为指令（B2） |
 | **缺少链接规范 / inline namespace 元数据** | `extern "C"` 与 `inline namespace` 无任何标记 | `enrichMetadata` 沿父链记录 `cpp.linkage="C"`；namespace 记 `cpp.namespace.is_inline=true` |
 | **`cpp.namespace` 实为直接父容器** | `CStruct::a` 记 `cpp.namespace="CStruct"`、`c_func()::local` 记 `"c_func()"`，与「所属命名空间」语义不符（纯 C 文件所有元素都带非空值） | 改由 `fillDisplayFields` 写入，值与展示层 `NamespaceQN` 同源（最近外层 namespace，无则空）；跨 TU 可见性改用 `EnclosingQN==""` 判定全局作用域 |
+| **`extern "C"` 内全局变量漏 `is_global`** | `extern "C" { int v; }` 的 `v` 父链经 `declaration_list → linkage_specification`，旧逻辑只认 `declaration_list → namespace_definition`，误判为非全局 | `isGlobalDeclaration` 把 `declaration_list` 与 `linkage_specification` 都视为透明层继续上溯，命中 `translation_unit`/`namespace_definition` 即为全局 |
+| **转换运算符目标类型丢失指针/引用** | `operator S&()` 与 `operator S*()` 的 QN 都只取 `operator_cast.type` 文本，均为 `operator S()`，被 `QN\|Kind\|Path` 去重合并，后者丢失 | `declaratorFullName` 的 `operator_cast` 分支拼接 abstract 声明器中的 `*`/`&`，QN 变为 `operator S&()` / `operator S*()`；完整目标类型同时记入 `cpp.function.return_decl_type` |
 | **单大写字母真实类型被当模板变量** | `struct T` 的 `T` 参数/继承/返回全丢（`IsTypeVariable` 提前短路） | `ResolveType` 先查**本文件**真实类型，未命中才按模板变量返回 nil；Binder 单字母不做全局短名扫描；`lookupTypeQN` 校验元素 Path 属当前文件 |
 | **命名参数把 `类型 名` 整体当 QN** | `void f(AA x)` 的 `parameters_with_qn=["YY x"]` 查不到 → 回退外层 `O::AA` | Extractor 参数查找用 `paramTypeOnly` 剥离参数名后再查 |
 | **`case` 标签枚举常量不产 USE** | `case RED:` 无 USE（仅 `Color::GREEN` 有） | `isUsePosition` 不再排除 `case_statement` |
@@ -593,9 +596,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1954 元素 + 3348 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 126 / NAMESPACE 96 / CLASS 32 / STRUCT 166 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 57 / FIELD 232 / FUNCTION 192 / FUNCTION_DECL 75 / METHOD 89 / METHOD_DECL 102 / VARIABLE 528 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2162 / USE 402 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 92 / PARAMETER 77 / IMPORT 46 / RETURN 39 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1968 元素 + 3377 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 130 / NAMESPACE 100 / CLASS 34 / STRUCT 169 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 57 / FIELD 237 / FUNCTION 194 / FUNCTION_DECL 81 / METHOD 90 / METHOD_DECL 108 / VARIABLE 542 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2184 / USE 402 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 92 / PARAMETER 78 / IMPORT 46 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -619,6 +622,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
   | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；`raw_type` 仍为基类型 |
+  | `TestCollectorCppReturnDeclType` | 完整返回类型 `return_decl_type`：`int*` / `const char*` / `S&` / `S&&` / `const S&` / 转换运算符 `operator S&`、`operator S*` / `operator=`；`return_type` 仍为基类型 |
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |

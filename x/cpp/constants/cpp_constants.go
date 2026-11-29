@@ -6,8 +6,12 @@ package constants
 // =============================================================================
 
 const (
-	// FunctionReturnType 函数/方法的返回类型原始文本 -> string
+	// FunctionReturnType 函数/方法的返回类型基类型文本（取自声明 type 字段，
+	// 不含声明器中的 * / & / 数组；如 `Operated& operator+=` 记为 "Operated"）-> string
 	FunctionReturnType = "cpp.function.return_type"
+	// FunctionReturnDeclType 函数/方法的完整返回类型（含声明器中的 * / & / const，
+	// 如 `Operated& operator+=` 记为 "Operated&"、`const char* f()` 记为 "const char*"）-> string
+	FunctionReturnDeclType = "cpp.function.return_decl_type"
 	// FunctionReturnTypeWithQN 函数/方法的返回类型 QN -> string
 	FunctionReturnTypeWithQN = "cpp.function.return_type_with_qn"
 	// FunctionParameters 函数/方法的参数列表 (原始类型文本 + 名称) -> []string

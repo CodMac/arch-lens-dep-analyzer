@@ -1370,6 +1370,8 @@ func TestCollectorCppLinkage(t *testing.T) {
 	AssertDef(t, gc, "v1::inline_fn()", model.FunctionDecl)
 	AssertMores(t, gc, "c_func(int)", constants.Linkage, "C")
 	AssertMores(t, gc, "c_var", constants.Linkage, "C")
+	// extern "C" 不改变作用域：块内变量仍是全局变量。
+	AssertMores(t, gc, "c_var", constants.VariableIsGlobal, true)
 	AssertMores(t, gc, "CStruct", constants.Linkage, "C")
 	AssertMores(t, gc, "c_direct()", constants.Linkage, "C")
 
@@ -1414,5 +1416,27 @@ func TestCollectorCppDeclType(t *testing.T) {
 	for _, c := range fieldCases {
 		AssertMores(t, gc, c.qn, constants.FieldDeclType, c.decl)
 		AssertMores(t, gc, c.qn, constants.FieldRawType, c.raw)
+	}
+}
+
+// TestCollectorCppReturnDeclType 完整返回类型 return_decl_type：保留声明器中的 * / & / const；
+// return_type 仍为基类型（不含声明器限定符）。
+func TestCollectorCppReturnDeclType(t *testing.T) {
+	gc := collectCpp(t, "decl_type")
+
+	cases := []struct{ qn, decl, base string }{
+		{"rt::plain()", "int", "int"},
+		{"rt::ptr()", "int*", "int"},
+		{"rt::cptr()", "const char*", "char"},
+		{"rt::ref()", "S&", "S"},
+		{"rt::rref()", "S&&", "S"},
+		{"rt::cref()", "const S&", "S"},
+		{"rt::T::operator S&()", "S&", "S"},
+		{"rt::T::operator S*()", "S*", "S"},
+		{"rt::T::operator=(const S&)", "S&", "S"},
+	}
+	for _, c := range cases {
+		AssertMores(t, gc, c.qn, constants.FunctionReturnDeclType, c.decl)
+		AssertMores(t, gc, c.qn, constants.FunctionReturnType, c.base)
 	}
 }

@@ -1353,10 +1353,13 @@ func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
 	case "operator_cast":
 		// 转换运算符（operator bool / operator int）：名称由 operator + 目标类型组成。
 		// 目标类型若是模板（operator ParamGenerator<T>），按 QN 契约剥离实参。
+		// 目标类型后的指针/引用限定符（operator S& / operator S*）也属于运算符身份，
+		// 否则二者 QN 相同会被 QN|Kind|Path 去重合并。
 		t := ""
 		if tn := decl.ChildByFieldName("type"); tn != nil {
 			t = normalizeParamType(helper.GetNodeContent(tn, src))
 		}
+		t = joinReturnQualifiers(t, decl, src)
 		return normalizeTypeText("operator " + t), false
 	case "destructor_name", "operator_name", "field_identifier", "identifier", "type_identifier":
 		return strings.TrimSpace(decl.Utf8Text(src)), false
@@ -1940,6 +1943,10 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 			mores[constants.FunctionReturnType] = normalizeTypeText(helper.GetNodeContent(t, src))
 		}
 	}
+	// 完整返回类型：基类型 + 声明器中位于函数名之外的指针/引用限定符（含 cv）。
+	if rt := returnDeclTypeText(node, src); rt != "" {
+		mores[constants.FunctionReturnDeclType] = rt
+	}
 
 	// 参数列表
 	fd := findFunctionDeclarator(decl)
@@ -2124,6 +2131,72 @@ func declTypeText(node coreast.Node, name string, src []byte) string {
 		return strings.TrimSpace(base + " " + cleaned)
 	}
 	return strings.TrimSpace(base + cleaned)
+}
+
+// returnDeclTypeText 构造函数/方法的完整返回类型：基类型 + 声明器中位于函数名之外的
+// 指针/引用限定符（含 cv）。例：`Operated& operator+=` -> "Operated&"、
+// `const char* f()` -> "const char*"、`S&& f()` -> "S&&"。
+// 转换运算符无 type 字段，目标类型与限定符在 operator_cast 内。
+func returnDeclTypeText(node coreast.Node, src []byte) string {
+	if node == nil {
+		return ""
+	}
+	decl := node.ChildByFieldName("declarator")
+	if oc := findOperatorCast(decl); oc != nil {
+		base := ""
+		if t := oc.ChildByFieldName("type"); t != nil {
+			base = normalizeTypeText(helper.GetNodeContent(t, src))
+		}
+		return joinReturnQualifiers(base, oc, src)
+	}
+	return joinReturnQualifiers(declaredBaseType(node, src), decl, src)
+}
+
+// joinReturnQualifiers 沿声明器链收集位于函数声明器之外的指针/引用限定符文本。
+func joinReturnQualifiers(base string, decl coreast.Node, src []byte) string {
+	var prefix strings.Builder
+	for cur := decl; cur != nil; {
+		switch cur.Kind() {
+		case "function_declarator", "abstract_function_declarator":
+			cur = nil
+		case "pointer_declarator", "reference_declarator",
+			"abstract_pointer_declarator", "abstract_reference_declarator":
+			inner := returnDeclaratorInner(cur)
+			if inner == nil {
+				cur = nil
+				continue
+			}
+			prefix.WriteString(string(src[cur.StartByte():inner.StartByte()]))
+			cur = inner
+		case "operator_cast":
+			cur = returnDeclaratorInner(cur)
+		case "attributed_declarator", "init_declarator":
+			cur = innerDeclarator(cur)
+		default:
+			cur = nil
+		}
+	}
+	return normalizeTypeText(base + prefix.String())
+}
+
+// returnDeclaratorInner 取声明器的内层声明器，兼容 abstract_*_declarator 与 operator_cast。
+func returnDeclaratorInner(d coreast.Node) coreast.Node {
+	if d == nil {
+		return nil
+	}
+	if x := d.ChildByFieldName("declarator"); x != nil {
+		return x
+	}
+	for i := 0; i < d.NamedChildCount(); i++ {
+		switch ch := d.NamedChild(i); ch.Kind() {
+		case "function_declarator", "abstract_function_declarator",
+			"pointer_declarator", "reference_declarator",
+			"abstract_pointer_declarator", "abstract_reference_declarator",
+			"parenthesized_declarator", "array_declarator", "attributed_declarator":
+			return ch
+		}
+	}
+	return nil
 }
 
 // declaredBaseType 返回声明节点的类型说明符文本，前置 cv 限定符（const/volatile）。
@@ -2404,20 +2477,14 @@ func scanStorage(node coreast.Node, src []byte) (static, extern, isConst bool) {
 }
 
 // isGlobalDeclaration 判定 declaration 是否为全局变量（顶层或 namespace 内）。
+// declaration_list（namespace/extern "C" 的体）与 linkage_specification 不改变作用域，
+// 需继续上溯；否则 `extern "C" { int v; }` 内的全局变量会被误判为非全局。
 func isGlobalDeclaration(node coreast.Node) bool {
-	curr := node.Parent()
-	for curr != nil {
+	for curr := node.Parent(); curr != nil; curr = curr.Parent() {
 		switch curr.Kind() {
-		case "translation_unit":
+		case "translation_unit", "namespace_definition":
 			return true
-		case "declaration_list":
-			p := curr.Parent()
-			if p != nil && p.Kind() == "namespace_definition" {
-				return true
-			}
-			return false
-		case "linkage_specification":
-			curr = curr.Parent()
+		case "declaration_list", "linkage_specification":
 			continue
 		default:
 			return false

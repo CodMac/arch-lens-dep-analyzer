@@ -134,7 +134,8 @@ const (
 ```go
 // x/cpp/constants/cpp_constants.go
 const (
-    FunctionReturnType   = "cpp.function.return_type"       // 返回类型原始文本
+    FunctionReturnType   = "cpp.function.return_type"       // 返回类型基类型文本（不含声明器中的 * / &）
+    FunctionReturnDeclType = "cpp.function.return_decl_type" // 完整返回类型（含 * / & / const）
     FunctionParameters   = "cpp.function.parameters"        // 参数列表（类型+名称）
     FunctionIsDeclaration = "cpp.function.is_declaration"   // 是否为声明（无函数体）
     FunctionIsPureVirtual = "cpp.function.is_pure_virtual"  // 纯虚函数（= 0）
