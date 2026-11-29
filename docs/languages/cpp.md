@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、实现边界与已知限制。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5243 行 = 1933 元素 + 3310 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5302 行 = 1954 元素 + 3348 关系，LevelBalanced）锚定。
 
 ## 1. 总体状态
 
@@ -48,7 +48,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 | MethodDecl（声明） | 同上 | 类内成员声明 |
 | Field | `类QN::字段名` | 含 static / const 字段 |
 | Type（typedef / using / concept） | `[ns::]别名` | typedef/using 的底层类型记 `cpp.type.underlying`；与同名 struct tag 以同 QN 不同 Kind 共存。C++20 `concept X = 约束;` 同样归 Type，`cpp.type.underlying` 记约束表达式原文，`cpp.is_declaration=false` + `cpp.type.is_concept=true`（不参与别名展开） |
-| Variable | `所在作用域QN::变量名` | 局部变量挂函数/块/Lambda；全局变量挂文件（`cpp.variable.is_global=true`）；控制流语句头部的声明挂语句体块（§2.2.1） |
+| Variable | `所在作用域QN::变量名` | 局部变量挂函数/块/Lambda；全局变量挂文件（`cpp.variable.is_global=true`）；控制流语句头部的声明挂语句体块（§2.2.1）。类型：`raw_type` 基类型 + `decl_type` 完整声明类型（E6） |
 | Macro | `宏名` | `#define`；函数式宏记 `cpp.macro.is_function_like=true`，宏体原文入 `cpp.macro.body` |
 | Lambda | `容器QN::lambda$N` | 形参/局部变量挂其下 |
 | ScopeBlock | `容器QN::block$N` | 非函数体/Lambda 体的 `compound_statement`（if/for/switch/catch 体等）；控制流语句头部的声明挂对应语句体块（§2.2.1） |
@@ -160,6 +160,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E3 | 跨文件嵌套类型 | 类外定义且本文件不可见父类型链时，`TypeQN` 只能取 QN 结构可判定的层级 |
 | E4 | 单段限定定义的宿主歧义 | `GlobalCls::method(int)` 这类单段前缀无法区分「全局类型」与「namespace」，按类型处理（`NamespaceQN` 留空） |
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
+| E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。两者并存，不要用 `decl_type` 做类型解析 |
 
 ## 3. 关系覆盖（DependencyRelation）
 
@@ -589,9 +590,9 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1933 元素 + 3310 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（1954 元素 + 3348 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
 - 元素覆盖（基线实测）：FILE 126 / NAMESPACE 96 / CLASS 32 / STRUCT 166 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 57 / FIELD 232 / FUNCTION 192 / FUNCTION_DECL 75 / METHOD 89 / METHOD_DECL 102 / VARIABLE 528 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2129 / USE 397 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 92 / PARAMETER 77 / IMPORT 46 / RETURN 39 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
+- 关系覆盖（基线实测）：CONTAIN 2162 / USE 402 / ASSIGN 197 / TYPE_ARG 146 / CALL 102 / IMPL_LINK 92 / PARAMETER 77 / IMPORT 46 / RETURN 39 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -614,6 +615,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppModule` | C++20 `export module` 记 File Mores、`import` 不产伪 VARIABLE |
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
+  | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；`raw_type` 仍为基类型 |
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |

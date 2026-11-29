@@ -2066,6 +2066,9 @@ func (c *Collector) enrichVariable(elem *model.CodeElement, node coreast.Node, s
 	if t := node.ChildByFieldName("type"); t != nil {
 		mores[constants.VariableRawType] = normalizeTypeText(helper.GetNodeContent(t, src))
 	}
+	if dt := declTypeText(node, elem.Name, src); dt != "" {
+		mores[constants.VariableDeclType] = dt
+	}
 	static, extern, isConst := scanStorage(node, src)
 	if static {
 		mores[constants.VariableIsStatic] = true
@@ -2086,6 +2089,106 @@ func (c *Collector) enrichVariable(elem *model.CodeElement, node coreast.Node, s
 	}
 }
 
+// declTypeText 构造变量的完整声明类型：基类型（含 cv 限定符）+ 声明器限定符。
+// 例：`int *p` → `int*`、`const Foo& r` → `const Foo&`、`int arr[4]` → `int[4]`、
+// `void (*fp)(int)` → `void (*)(int)`。raw_type 仍只保留基类型（供解析/依赖）。
+func declTypeText(node coreast.Node, name string, src []byte) string {
+	base := declaredBaseType(node, src)
+	d := findDeclaratorByName(node, name, src)
+	if d == nil {
+		return base
+	}
+	// 带初始化器的声明器（int x = 0）文本含 "= 0"，只取真正的声明器部分。
+	if d.Kind() == "init_declarator" {
+		if inner := d.ChildByFieldName("declarator"); inner != nil {
+			d = inner
+		}
+	}
+	nn := declaratorNameNode(d)
+	if nn == nil {
+		return base
+	}
+	start, end := d.StartByte(), d.EndByte()
+	ns, ne := nn.StartByte(), nn.EndByte()
+	if ns < start || ne > end {
+		return base
+	}
+	// 去掉声明器中的变量名，保留指针/引用/数组/参数列表等限定符。
+	cleaned := strings.TrimSpace(string(src[start:ns]) + string(src[ne:end]))
+	if cleaned == "" {
+		return base
+	}
+	if strings.HasPrefix(cleaned, "(") {
+		// 函数指针：`void` + `(*)(int)`。
+		return strings.TrimSpace(base + " " + cleaned)
+	}
+	return strings.TrimSpace(base + cleaned)
+}
+
+// declaredBaseType 返回声明节点的类型说明符文本，前置 cv 限定符（const/volatile）。
+func declaredBaseType(node coreast.Node, src []byte) string {
+	if node == nil {
+		return ""
+	}
+	base := ""
+	if t := node.ChildByFieldName("type"); t != nil {
+		base = normalizeTypeText(helper.GetNodeContent(t, src))
+	}
+	var quals []string
+	for i := 0; i < node.ChildCount(); i++ {
+		if ch := node.Child(i); ch.Kind() == "type_qualifier" {
+			if q := strings.TrimSpace(ch.Utf8Text(src)); q != "" {
+				quals = append(quals, q)
+			}
+		}
+	}
+	if len(quals) > 0 {
+		base = strings.Join(quals, " ") + " " + base
+	}
+	return strings.TrimSpace(base)
+}
+
+// findDeclaratorByName 在声明节点中查找名称匹配的声明器（多声明器场景）。
+func findDeclaratorByName(node coreast.Node, name string, src []byte) coreast.Node {
+	for _, d := range collectDeclarators(node) {
+		if nn := declaratorNameNode(d); nn != nil &&
+			strings.TrimSpace(nn.Utf8Text(src)) == name {
+			return d
+		}
+	}
+	return nil
+}
+
+// declaratorNameNode 沿声明器链找到被声明实体自身的名称节点。
+func declaratorNameNode(d coreast.Node) coreast.Node {
+	for d != nil {
+		switch d.Kind() {
+		case "identifier", "field_identifier", "operator_name", "destructor_name":
+			return d
+		case "qualified_identifier":
+			d = d.ChildByFieldName("name")
+		case "function_declarator":
+			d = d.ChildByFieldName("declarator")
+		case "pointer_declarator", "reference_declarator", "init_declarator",
+			"array_declarator", "attributed_declarator":
+			d = innerDeclarator(d)
+		case "parenthesized_declarator":
+			if d.NamedChildCount() == 0 {
+				return nil
+			}
+			d = d.NamedChild(0)
+		case "variadic_declarator":
+			if d.NamedChildCount() == 0 {
+				return nil
+			}
+			d = d.NamedChild(0)
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 // hasInitializer 判断声明节点是否含初始化器（`int x = 0;`）。
 func hasInitializer(node coreast.Node) bool {
 	for _, d := range collectDeclarators(node) {
@@ -2100,6 +2203,9 @@ func (c *Collector) enrichField(elem *model.CodeElement, node coreast.Node, src 
 	mores := elem.GetMores()
 	if t := node.ChildByFieldName("type"); t != nil {
 		mores[constants.FieldRawType] = normalizeTypeText(helper.GetNodeContent(t, src))
+	}
+	if dt := declTypeText(node, elem.Name, src); dt != "" {
+		mores[constants.FieldDeclType] = dt
 	}
 	static, _, isConst := scanStorage(node, src)
 	if static {

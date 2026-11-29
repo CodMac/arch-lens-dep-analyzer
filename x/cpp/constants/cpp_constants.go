@@ -37,8 +37,10 @@ const (
 	// FunctionIsDeleted 是否为 `= delete`（显式删除）-> bool
 	FunctionIsDeleted = "cpp.function.is_deleted"
 
-	// VariableRawType 局部变量/全局变量的类型文本 -> string
+	// VariableRawType 局部变量/全局变量的基类型文本（保留模板实参，剥离 cv/指针/引用/数组）-> string
 	VariableRawType = "cpp.variable.raw_type"
+	// VariableDeclType 局部变量/全局变量的完整声明类型（含 cv/指针/引用/数组/函数指针）-> string
+	VariableDeclType = "cpp.variable.decl_type"
 	// VariableTypeWithQN 局部变量/全局变量的类型 QN -> string
 	VariableTypeWithQN = "cpp.variable.type_with_qn"
 	// VariableIsStatic 变量是否为 static 存储类 -> bool
@@ -52,8 +54,10 @@ const (
 	// VariableLambdaQN 变量初始化为 lambda 时，对应 Lambda 元素的 QN -> string
 	VariableLambdaQN = "cpp.variable.lambda_qn"
 
-	// FieldRawType 成员字段的类型文本 -> string
+	// FieldRawType 成员字段的基类型文本（保留模板实参，剥离 cv/指针/引用/数组）-> string
 	FieldRawType = "cpp.field.raw_type"
+	// FieldDeclType 成员字段的完整声明类型（含 cv/指针/引用/数组/函数指针）-> string
+	FieldDeclType = "cpp.field.decl_type"
 	// FieldTypeWithQN 成员字段的类型 QN -> string
 	FieldTypeWithQN = "cpp.field.type_with_qn"
 	// FieldIsStatic 字段是否为 static -> bool

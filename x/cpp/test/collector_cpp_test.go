@@ -1379,3 +1379,40 @@ func TestCollectorCppLinkage(t *testing.T) {
 		t.Errorf("v1::inline_fn should not have linkage")
 	}
 }
+
+// TestCollectorCppDeclType 完整声明类型 decl_type：保留 cv/指针/引用/数组/函数指针；
+// raw_type 仍只保留基类型（供依赖解析）。
+func TestCollectorCppDeclType(t *testing.T) {
+	gc := collectCpp(t, "decl_type")
+
+	cases := []struct{ qn, decl, raw string }{
+		{"dt::plain", "int", "int"},
+		{"dt::ptr", "int*", "int"},
+		{"dt::cint", "const int", "int"},
+		{"dt::cptr", "int* const", "int"},
+		{"dt::ref", "int&", "int"},
+		{"dt::arr", "int[4]", "int"},
+		{"dt::fp", "void (*)(int)", "void"},
+		{"dt::multi_a", "int", "int"},
+		{"dt::multi_b", "int*", "int"},
+		{"dt::multi_c", "int[2]", "int"},
+		{"dt::use(int*,const int&,int[])::p", "int*", "int"},
+		{"dt::use(int*,const int&,int[])::r", "const int&", "int"},
+		{"dt::use(int*,const int&,int[])::arr", "int[]", "int"},
+		{"dt::use(int*,const int&,int[])::lp", "int*", "int"},
+	}
+	for _, c := range cases {
+		AssertMores(t, gc, c.qn, constants.VariableDeclType, c.decl)
+		AssertMores(t, gc, c.qn, constants.VariableRawType, c.raw)
+	}
+	// 字段使用 Field 专属键。
+	fieldCases := []struct{ qn, decl, raw string }{
+		{"dt::Holder::p", "int*", "int"},
+		{"dt::Holder::r", "const int&", "int"},
+		{"dt::Holder::arr", "int[3]", "int"},
+	}
+	for _, c := range fieldCases {
+		AssertMores(t, gc, c.qn, constants.FieldDeclType, c.decl)
+		AssertMores(t, gc, c.qn, constants.FieldRawType, c.raw)
+	}
+}
