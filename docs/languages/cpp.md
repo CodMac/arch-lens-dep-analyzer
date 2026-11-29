@@ -49,7 +49,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 | Field | `类QN::字段名` | 含 static / const 字段 |
 | Type（typedef / using / concept） | `[ns::]别名` | typedef/using 的底层类型记 `cpp.type.underlying`；与同名 struct tag 以同 QN 不同 Kind 共存。C++20 `concept X = 约束;` 同样归 Type，`cpp.type.underlying` 记约束表达式原文，`cpp.is_declaration=false` + `cpp.type.is_concept=true`（不参与别名展开） |
 | Variable | `所在作用域QN::变量名` | 局部变量挂函数/块/Lambda；全局变量挂文件（`cpp.variable.is_global=true`）；控制流语句头部的声明挂语句体块（§2.2.1）。类型：`raw_type` 基类型 + `decl_type` 完整声明类型（E6） |
-| Macro | `宏名` | `#define`；函数式宏记 `cpp.macro.is_function_like=true`，宏体原文入 `cpp.macro.body` |
+| Macro | `宏名` | `#define`；函数式宏记 `cpp.macro.is_function_like=true`，宏体原文入 `cpp.macro.body`，形参名入 `cpp.macro.parameters`，可变参数记 `cpp.macro.is_variadic=true` |
 | Lambda | `容器QN::lambda$N` | 形参/局部变量挂其下 |
 | ScopeBlock | `容器QN::block$N` | 非函数体/Lambda 体的 `compound_statement`（if/for/switch/catch 体等）；控制流语句头部的声明挂对应语句体块（§2.2.1） |
 
@@ -445,7 +445,7 @@ type expr struct {
 | # | 边界 | 说明 |
 |---|---|---|
 | 1 | **运算符重载** | `a + b` 不建模为 `operator+` 调用（已确认的已知限制）。`operator=`/`operator==` 等**成员声明**仍作为 Method/MethodDecl 元素收集。转换运算符 `operator T()` 的转换目标类型记为返回类型（`cpp.function.return_type`），并产 `RETURN → T` |
-| 2 | **宏不展开** | `#define` 只收集宏名+宏体，不参与符号解析；宏调用的语义无法追踪 |
+| 2 | **宏不展开** | `#define` 只收集宏名+宏体+形参名（`cpp.macro.parameters`）+可变参数标记，不参与符号解析；宏调用被解析为普通调用/标识符，不链接到 MACRO 元素，宏调用的语义无法追踪 |
 | 3 | **条件编译** | 不做宏环境求解（不展开宏、不判定条件真假）；元素按「投影树 + 原始树 + 回补树」合并覆盖全部分支，动作关系遍历全部树并按字节坐标去重（见 §5.0–§5.6） |
 | 4 | **模板实例化** | 不建模具体实例化（`Box<int>` 与 `Box<double>` 共用 `Box` 元素）；QN 中剥离模板实参 |
 | 5 | **模板特化** | 显式特化（`template<> class X<int>`）与偏特化不单独建模：QN 剥离实参后与主模板同 QN，成员并入主模板元素（不产 `X$2`）；特化自身的模板实参与成员归属无法区分 |
@@ -604,6 +604,15 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 | **Lambda 形态缺失** | `mutable`/泛型/可变参数无记录 | 新增 `cpp.lambda.is_mutable` / `is_generic` / `is_variadic` |
 | **字段 lambda 无关联** | `int (*f)(int) = [](int){};` 的字段与 Lambda 元素无链接（变量有 `cpp.variable.lambda_qn`） | 新增 `cpp.field.lambda_qn`，字段初始化 lambda 时记录对应 Lambda QN |
 
+### 7.9 宏场景元数据补齐（2026-11-29）
+
+| 项 | 修复前 | 现在 |
+|---|---|---|
+| **函数式宏形参缺失** | `#define F(x)` 只记宏名/宏体/是否函数式，形参名不落元数据 | 新增 `cpp.macro.parameters`（`["x"]` / `["a","b"]` / `["fmt"]`） |
+| **可变参数宏无标记** | `#define F(fmt, ...)` 与普通函数式宏无法区分 | 新增 `cpp.macro.is_variadic` |
+
+**仍保留的边界**：宏不展开、不参与符号解析；宏调用（`FUNC_MACRO(v)`）被解析为普通 `call_expression`，目标为外部函数并被 LevelBalanced 过滤，不链接到 MACRO 元素（见 §7.1 #2）。
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
@@ -662,7 +671,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCppParam` | 值/指针/多级指针/左值引用/右值引用/const/数组/函数指针/默认值/可变参数/无名参数 |
   | `TestCollectorCppLambda` | 无捕获/值捕获/引用捕获/全捕获、generic、mutable、嵌套、作字段/实参/返回值；断言 `cpp.lambda.captures`/`capture_default`/`is_mutable`/`is_generic`/`is_variadic`、`cpp.field.lambda_qn`；参数包形参 `auto&&... xs` 收集为 Variable |
   | `TestCollectorCppScope` | 裸 block / if / else / for / range-for / while / do / switch case / try-catch / 嵌套 block / 块内重名 / 局部类型 |
-  | `TestCollectorCppMacro` | 对象宏/函数式宏/可变参数宏/多行宏/空宏/字符串化/连接/条件分支同名宏/#undef |
+  | `TestCollectorCppMacro` | 对象宏/函数式宏/可变参数宏/多行宏/空宏/字符串化/连接/条件分支同名宏/#undef；断言 `cpp.macro.parameters`（x / a,b / fmt）与 `cpp.macro.is_variadic` |
   | `TestCollectorCppConditional` | `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/嵌套取最内层/`#pragma` |
   | `TestConditionalNestedActions` | 嵌套 4 组合分支：4 个函数各产 1 条 CALL（原始树补齐） |
   | `TestConditionalNestedConditions` | 嵌套 4 组合的 `cpp.condition` 标签（`#ifdef INNER` / `#else`） |

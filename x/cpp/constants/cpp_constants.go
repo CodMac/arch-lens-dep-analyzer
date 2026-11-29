@@ -126,6 +126,10 @@ const (
 	MacroBody = "cpp.macro.body"
 	// MacroIsFunctionLike 是否为函数式宏 #define F(x) -> bool
 	MacroIsFunctionLike = "cpp.macro.is_function_like"
+	// MacroParameters 函数式宏的形参名列表（不含 ...）-> []string
+	MacroParameters = "cpp.macro.parameters"
+	// MacroIsVariadic 是否为可变参数宏 #define F(fmt, ...) -> bool
+	MacroIsVariadic = "cpp.macro.is_variadic"
 
 	// NamespaceName 元素所属最近外层 namespace 全 QN（全局/顶层为空）-> string
 	// 与展示层 NamespaceQN 同源；不是直接父容器（类/函数内的成员取其所在 namespace）。

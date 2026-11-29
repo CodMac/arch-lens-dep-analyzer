@@ -160,6 +160,8 @@ const (
     EnumConstantValue    = "cpp.enum_constant.value"        // 枚举常量显式值表达式原文
     TypeUnderlying       = "cpp.type.underlying"            // typedef/using 底层类型
     MacroBody            = "cpp.macro.body"                 // 宏体原文
+    MacroParameters      = "cpp.macro.parameters"           // 函数式宏形参名列表
+    MacroIsVariadic      = "cpp.macro.is_variadic"          // 可变参数宏
     Condition            = "cpp.condition"                  // 条件编译分支标签
     Visibility           = "cpp.visibility"                 // public/private/protected
     IsDeclaration        = "cpp.is_declaration"             // 通用声明标记

@@ -972,6 +972,27 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			elem.GetMores()[constants.MacroBody] = helper.GetNodeContent(v, src)
 		}
 		elem.GetMores()[constants.MacroIsFunctionLike] = node.Kind() == "preproc_function_def"
+		if p := node.ChildByFieldName("parameters"); p != nil {
+			var params []string
+			variadic := false
+			for i := 0; i < p.NamedChildCount(); i++ {
+				ch := p.NamedChild(i)
+				if ch.Kind() == "identifier" {
+					params = append(params, helper.GetNodeContent(ch, src))
+				}
+			}
+			for i := 0; i < p.ChildCount(); i++ {
+				if p.Child(i).Kind() == "..." {
+					variadic = true
+				}
+			}
+			if len(params) > 0 {
+				elem.GetMores()[constants.MacroParameters] = params
+			}
+			if variadic {
+				elem.GetMores()[constants.MacroIsVariadic] = true
+			}
+		}
 		return []identified{{elem: elem}}, model.Macro
 
 	case "parameter_declaration", "optional_parameter_declaration", "variadic_parameter_declaration":

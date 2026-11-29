@@ -1074,10 +1074,15 @@ func TestCollectorCppMacro(t *testing.T) {
 	// 函数式宏（单参 / 多参 / 可变参数）
 	AssertDef(t, gc, "FUNC_MACRO", model.Macro)
 	AssertMores(t, gc, "FUNC_MACRO", constants.MacroIsFunctionLike, true)
+	AssertMores(t, gc, "FUNC_MACRO", constants.MacroParameters, []string{"x"})
 	AssertDef(t, gc, "ADD_MACRO", model.Macro)
 	AssertMores(t, gc, "ADD_MACRO", constants.MacroIsFunctionLike, true)
+	AssertMores(t, gc, "ADD_MACRO", constants.MacroParameters, []string{"a", "b"})
 	AssertDef(t, gc, "VAR_MACRO", model.Macro)
 	AssertMores(t, gc, "VAR_MACRO", constants.MacroIsFunctionLike, true)
+	AssertMores(t, gc, "VAR_MACRO", constants.MacroParameters, []string{"fmt"})
+	AssertMores(t, gc, "VAR_MACRO", constants.MacroIsVariadic, true)
+	AssertNoMores(t, gc, "FUNC_MACRO", constants.MacroIsVariadic)
 
 	// 多行宏
 	AssertDef(t, gc, "MULTI_LINE", model.Macro)
