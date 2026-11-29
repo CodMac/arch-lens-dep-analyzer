@@ -60,7 +60,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 - 仅保留**类型**，不含参数名：`add(int a, int b)` → `add(int,int)`。
 - 保留指针/引用/const 语义：`const char* s` → `const char*`；`int& x` → `int&`。
 - 数组退化为 `[]`：`int arr[10]` → `int[]`。
-- 函数指针参数记 `(*)`：`int (*cb)(int)` → `int(*)`。
+- 函数指针参数记 `(*)`：`int (*cb)(int)` → `int (*)`（保留类型与 `(*)` 之间的空格）。
 - 可变参数记 `...`。
 - `f(void)` 等价无参 → `f()`。
 - 模板实参**从 QN 中剥离**（`Box<int>::run` → `Box::run`），模板参数原文记 `cpp.template.params`。

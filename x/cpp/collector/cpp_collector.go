@@ -1694,6 +1694,11 @@ func paramSignature(decl coreast.Node, src []byte) string {
 		}
 		types = append(types, t)
 	}
+	// C++ grammar 把可变参数的 `...` 作为匿名 token（非具名子节点），
+	// 需单独补入签名；C grammar 的 variadic_parameter 已是具名节点。
+	if hasVariadicToken(pNode) && (len(types) == 0 || types[len(types)-1] != "...") {
+		types = append(types, "...")
+	}
 	// f(void) 等价于无参。
 	if len(types) == 1 && types[0] == "void" {
 		types = nil

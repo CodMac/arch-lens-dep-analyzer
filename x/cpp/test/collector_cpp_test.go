@@ -819,9 +819,9 @@ func TestCollectorCppFunction(t *testing.T) {
 	AssertNoMores(t, gc, "void_args()", constants.FunctionParameters)
 
 	// 可变参数
-	AssertDef(t, gc, "varargs(const char*)", model.Function)
-	AssertMores(t, gc, "varargs(const char*)", constants.FunctionIsVariadic, true)
-	AssertMores(t, gc, "varargs(const char*)", constants.FunctionParameters, []string{"const char* fmt", "..."})
+	AssertDef(t, gc, "varargs(const char*,...)", model.Function)
+	AssertMores(t, gc, "varargs(const char*,...)", constants.FunctionIsVariadic, true)
+	AssertMores(t, gc, "varargs(const char*,...)", constants.FunctionParameters, []string{"const char* fmt", "..."})
 
 	// noexcept（无对应 Mores 键，仅断言元素存在）
 	AssertDef(t, gc, "noex()", model.Function)
@@ -904,10 +904,10 @@ func TestCollectorCppParam(t *testing.T) {
 	AssertDef(t, gc, "by_default(int,int,const char*)", model.Function)
 	AssertSignature(t, gc, "by_default(int,int,const char*)", []string{"int a", "int b", "const char* s"})
 
-	// 可变参数
-	AssertDef(t, gc, "by_variadic(int)", model.Function)
-	AssertMores(t, gc, "by_variadic(int)", constants.FunctionIsVariadic, true)
-	AssertSignature(t, gc, "by_variadic(int)", []string{"int first", "..."})
+	// 可变参数：`...` 是签名的一部分（区分 by_variadic(int) 与 by_variadic(int,...)）
+	AssertDef(t, gc, "by_variadic(int,...)", model.Function)
+	AssertMores(t, gc, "by_variadic(int,...)", constants.FunctionIsVariadic, true)
+	AssertSignature(t, gc, "by_variadic(int,...)", []string{"int first", "..."})
 
 	// 无名参数：保留类型
 	AssertDef(t, gc, "by_unnamed(int,double,int*)", model.Function)
