@@ -224,6 +224,47 @@ func TestResolverCppOverload(t *testing.T) {
 	for _, c := range cases {
 		cppAssertResolve(t, gc, fc, cppFindCall(t, root, content, c.call), model.Call, c.want, "", false)
 	}
+
+	// ELE：同文件声明（DECL）与定义（FUNCTION/METHOD）共存（QN 相同、Kind 不同）。
+	hdr := "resolver/cpp/overload/overload.h"
+	for _, qn := range []string{"ov::pick()", "ov::pick(int)", "ov::pick(int,int)"} {
+		AssertMoresInFile(t, gc, hdr, qn, model.FunctionDecl, constants.FunctionIsDeclaration, true)
+		AssertDef(t, gc, qn, model.Function)
+	}
+	for _, qn := range []string{"ov::Svc::call()", "ov::Svc::call(int)", "ov::Svc::call(int,int)"} {
+		AssertMoresInFile(t, gc, hdr, qn, model.MethodDecl, constants.FunctionIsDeclaration, true)
+		AssertDef(t, gc, qn, model.Method)
+	}
+
+	// 流水线级：6 条 CALL 按实参个数挑选 + 6 组声明/定义配对。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/overload", "*.cpp", "*.h"), core.LevelRaw)
+	wantCalls := map[int]string{
+		15: "ov::pick(int)", 16: "ov::pick(int,int)", 17: "ov::pick()",
+		18: "ov::Svc::call(int)", 19: "ov::Svc::call(int,int)", 20: "ov::Svc::call()",
+	}
+	gotCalls := 0
+	for _, r := range ec.Relations {
+		if r.Type != model.Call || r.Source.QualifiedName != "ov::overload_user(Svc*)" {
+			continue
+		}
+		gotCalls++
+		line := 0
+		if r.Location != nil {
+			line = r.Location.StartLine
+		}
+		if want, ok := wantCalls[line]; !ok || r.Target.QualifiedName != want {
+			t.Errorf("CALL at line %d -> %s, want %s", line, r.Target.QualifiedName, want)
+		}
+	}
+	if gotCalls != len(wantCalls) {
+		t.Errorf("CALL count = %d, want %d", gotCalls, len(wantCalls))
+	}
+	for _, qn := range []string{"ov::pick()", "ov::pick(int)", "ov::pick(int,int)",
+		"ov::Svc::call()", "ov::Svc::call(int)", "ov::Svc::call(int,int)"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink && r.Source.QualifiedName == qn && r.Target.QualifiedName == qn
+		})
+	}
 }
 
 // TestResolverCppInherit 覆盖继承链成员查找：一级/二级基类、多继承、覆盖。
@@ -255,6 +296,34 @@ func TestResolverCppInherit(t *testing.T) {
 	for _, c := range cases {
 		cppAssertResolve(t, gc, fc, cppFindNode(t, root, content, c.expr), c.relTyp, c.wantQN, c.wantKind, false)
 	}
+
+	// ELE：多继承元数据。
+	AssertMores(t, gc, "inh::Leaf", constants.ClassSuperClass, []string{"MidA", "MidB"})
+	AssertMores(t, gc, "inh::Leaf", constants.ClassBaseSpec, []string{"public MidA", "public MidB"})
+
+	// 流水线级：EXTEND 拓扑（菱形 5 条边）+ 菱形/覆盖成员查找 + 声明定义配对。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/inherit", "*.cpp", "*.h"), core.LevelRaw)
+	for _, e := range [][2]string{
+		{"inh::Leaf", "inh::MidA"}, {"inh::Leaf", "inh::MidB"},
+		{"inh::MidA", "inh::Root"}, {"inh::MidB", "inh::Root"}, {"inh::Overrider", "inh::Root"},
+	} {
+		src, tgt := e[0], e[1]
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Extend && r.Source.QualifiedName == src && r.Target.QualifiedName == tgt
+		})
+	}
+	for _, target := range []string{"inh::Root::root_method()", "inh::Overrider::root_method()"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == "inh::inherit_user(Leaf*,Overrider*)" &&
+				r.Target.QualifiedName == target
+		})
+	}
+	for _, qn := range []string{"inh::Leaf::leaf_method()", "inh::MidA::mid_a_method()",
+		"inh::MidB::mid_b_method()", "inh::Overrider::root_method()", "inh::Root::root_method()"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink && r.Source.QualifiedName == qn && r.Target.QualifiedName == qn
+		})
+	}
 }
 
 // TestResolverCppScope 覆盖作用域链：相对限定名补全、嵌套类、块内遮蔽。
@@ -281,6 +350,43 @@ func TestResolverCppScope(t *testing.T) {
 	// 块外读取 v（第 4 个 v）解析为函数参数 v。
 	cppAssertResolve(t, gc, fc, cppFindNodeOccurrence(t, root, content, "v", 4), model.Use,
 		"outer::shadowing(int)::v", model.Variable, false)
+
+	// ELE：嵌套类、块作用域容器与两个同名 v 共存。
+	AssertDef(t, gc, "outer::OuterType::NestedType", model.Struct)
+	AssertDef(t, gc, "outer::shadowing(int)::block$1", model.ScopeBlock)
+	AssertDef(t, gc, "outer::shadowing(int)::v", model.Variable)
+	AssertDef(t, gc, "outer::shadowing(int)::block$1::v", model.Variable)
+
+	// 流水线级：相对限定名/短名上溯、嵌套类成员、块内遮蔽的动作归属。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/scope", "*.cpp", "*.h"), core.LevelRaw)
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "outer::use_scoped()" &&
+			r.Target.QualifiedName == "outer::inner::scoped_func()"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "outer::use_scoped()" &&
+			r.Target.QualifiedName == "outer::outer_func()"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "outer::use_nested(OuterType::NestedType*)" &&
+			r.Target.QualifiedName == "outer::OuterType::NestedType::nested_method()"
+	})
+	// 块内 result = v：Source 为 block$1，v 解析到内层 block$1::v。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "outer::shadowing(int)::block$1" &&
+			r.Target.QualifiedName == "outer::shadowing(int)::block$1::v"
+	})
+	// 块外 result += v：Source 为函数，v 解析到参数 v（行 33）。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "outer::shadowing(int)" &&
+			r.Target.QualifiedName == "outer::shadowing(int)::v" &&
+			r.Location != nil && r.Location.StartLine == 33
+	})
+	// 嵌套类型字段 TYPE_ARG。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "outer::OuterType::nested" &&
+			r.Target.QualifiedName == "outer::OuterType::NestedType"
+	})
 }
 
 // TestResolverCppExternal 覆盖外部符号兜底：外部类型/方法、模板变量不产依赖。
@@ -359,6 +465,41 @@ func TestResolverCppLambdaVar(t *testing.T) {
 	// 立即调用 lambda：[](int v){...}(3) → 该 Lambda 元素
 	cppAssertResolve(t, gc, fc, cppFindCall(t, root, content, "[](int v) { return v * 2; }(3)"), model.Call,
 		"lam::lambda_caller(int)::lambda$2", model.Lambda, false)
+
+	// ELE：lambda 变量关联 + 捕获列表。
+	AssertMores(t, gc, "lam::lambda_caller(int)::f", constants.VariableLambdaQN,
+		"lam::lambda_caller(int)::lambda$1")
+	AssertMores(t, gc, "lam::lambda_caller(int)::lambda$1", constants.LambdaCaptures, []string{"base"})
+	AssertNoMores(t, gc, "lam::lambda_caller(int)::lambda$2", constants.LambdaCaptures)
+
+	// 流水线级：CALL 解析到 Lambda、CAPTURE 推导、声明/定义配对。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/lambda_var", "*.cpp", "*.h"), core.LevelRaw)
+	for _, target := range []string{"lam::lambda_caller(int)::lambda$1", "lam::lambda_caller(int)::lambda$2"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == "lam::lambda_caller(int)" &&
+				r.Target.QualifiedName == target
+		})
+	}
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Capture && r.Source.QualifiedName == "lam::lambda_caller(int)::lambda$1" &&
+			r.Target.QualifiedName == "lam::lambda_caller(int)::base"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink && r.Source.QualifiedName == "lam::lambda_caller(int)" &&
+			r.Target.QualifiedName == "lam::lambda_caller(int)"
+	})
+	// 多重性：base 在捕获列表 [base] 与函数体 v + base 各读一次（同线不同列），
+	// raw 保留两条 USE；快照因 Location 仅记行号而合并为一条。
+	baseUses := 0
+	for _, r := range ec.Relations {
+		if r.Type == model.Use && r.Source.QualifiedName == "lam::lambda_caller(int)::lambda$1" &&
+			r.Target.QualifiedName == "lam::lambda_caller(int)::base" {
+			baseUses++
+		}
+	}
+	if baseUses != 2 {
+		t.Errorf("USE lambda$1 -> base count = %d, want 2 (capture list + body)", baseUses)
+	}
 }
 
 // TestResolverCppCast 覆盖 C 风格与四种显式转换关键字。
@@ -431,6 +572,43 @@ func TestResolverCppThrow(t *testing.T) {
 	for _, c := range cases {
 		cppAssertResolve(t, gc, fc, cppFindNodeKind(t, root, content, c.kind, c.expr), model.Throw, c.want, "", false)
 	}
+
+	// ELE：throw var 的变量类型解析到源码类型；if 块作为动作容器；头文件异常类型。
+	AssertMores(t, gc, "thr::thrower(int)::e", constants.VariableTypeWithQN, "thr::ErrA")
+	AssertDef(t, gc, "thr::thrower(int)::block$1", model.ScopeBlock)
+	AssertDef(t, gc, "thr::thrower(int)::block$2", model.ScopeBlock)
+	AssertDef(t, gc, "thr::ErrA", model.Struct)
+	AssertDef(t, gc, "thr::ErrB", model.Struct)
+	AssertMores(t, gc, "thr::ErrA::code", constants.FieldDeclType, "int")
+
+	// 流水线级：三种 throw 形态 + new 的 CREATE + 字段 ASSIGN。
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/throw", "*.cpp", "*.h"), core.LevelRaw)
+	for _, tc := range []struct {
+		src, tgt string
+		line     int
+	}{
+		{"thr::thrower(int)::block$1", "thr::ErrA", 8},  // throw new ErrA()
+		{"thr::thrower(int)::block$2", "thr::ErrB", 11}, // throw ErrB()
+		{"thr::thrower(int)", "thr::ErrA", 15},          // throw e
+	} {
+		src, tgt, line := tc.src, tc.tgt, tc.line
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Throw && r.Source.QualifiedName == src &&
+				r.Target.QualifiedName == tgt && r.Location != nil && r.Location.StartLine == line
+		})
+	}
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Create && r.Source.QualifiedName == "thr::thrower(int)::block$1" &&
+			r.Target.QualifiedName == "thr::ErrA"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Assign && r.Source.QualifiedName == "thr::thrower(int)" &&
+			r.Target.QualifiedName == "thr::ErrA::code"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "thr::thrower(int)::e" &&
+			r.Target.QualifiedName == "thr::ErrA"
+	})
 }
 
 // TestResolverCall 覆盖调用解析：自由函数/成员方法/静态方法/命名空间限定调用。
@@ -578,7 +756,49 @@ func TestResolverAssign(t *testing.T) {
 // f()->g() 取 f 的返回类型、a.b.c 取字段声明类型、this->f()->g() 组合。
 func TestResolverChain(t *testing.T) {
 	paths := ResolvePaths(t, "resolver/cpp", "chain.cpp")
-	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+	gc, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	// ELE：链上各层类型/字段/方法、同名方法所在类型、自由函数与局部变量。
+	AssertDef(t, gc, "L1", model.Struct)
+	AssertDef(t, gc, "L2", model.Struct)
+	AssertDef(t, gc, "L3", model.Struct)
+	AssertDef(t, gc, "Holder", model.Struct)
+	AssertDef(t, gc, "Alpha", model.Struct)
+	AssertDef(t, gc, "Beta", model.Struct)
+	AssertDef(t, gc, "Switcher", model.Struct)
+	AssertDef(t, gc, "Owner", model.Class)
+	AssertDef(t, gc, "Holder::l1", model.Field)
+	AssertDef(t, gc, "L1::l2", model.Field)
+	AssertDef(t, gc, "L2::l3", model.Field)
+	AssertDef(t, gc, "L3::v", model.Field)
+	AssertDef(t, gc, "Alpha::pick()", model.Method)
+	AssertDef(t, gc, "Beta::pick()", model.Method)
+	AssertDef(t, gc, "L1::getL2()", model.Method)
+	AssertDef(t, gc, "L2::getL3()", model.Method)
+	AssertDef(t, gc, "L3::deep()", model.Method)
+	AssertDef(t, gc, "Owner::self()", model.Method)
+	AssertDef(t, gc, "makeL1(Holder*)", model.Function)
+	AssertDef(t, gc, "chain_use(Holder*,Switcher*)", model.Function)
+	AssertDef(t, gc, "chain_use(Holder*,Switcher*)::a", model.Variable)
+	AssertDef(t, gc, "Owner::run()::x", model.Variable)
+
+	// 字段声明类型 TYPE_ARG 与调用返回类型 RETURN：链式传播的数据来源。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "Holder::l1" &&
+			r.Target.QualifiedName == "L1"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "Switcher::a" &&
+			r.Target.QualifiedName == "Alpha"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Return && r.Source.QualifiedName == "L1::getL2()" &&
+			r.Target.QualifiedName == "L2"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Return && r.Source.QualifiedName == "Switcher::getAlpha()" &&
+			r.Target.QualifiedName == "Alpha"
+	})
 
 	// 字段链 a.b.c：接收者类型逐级传播
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
@@ -701,6 +921,21 @@ func TestResolverCppThisPtr(t *testing.T) {
 			t.Errorf("this-> resolved to unrelated X member: %s", r.Target.QualifiedName)
 		}
 	}
+
+	// ELE：Derived 继承 Base；X/Base 同名成员各自独立共存。
+	AssertMores(t, ec.GC, "Derived", constants.ClassSuperClass, []string{"Base"})
+	AssertDef(t, ec.GC, "X::baseM()", model.Method)
+	AssertDef(t, ec.GC, "Base::baseM()", model.Method)
+	AssertDef(t, ec.GC, "X::baseFld", model.Field)
+	AssertDef(t, ec.GC, "Base::baseFld", model.Field)
+	// EXTEND 拓扑 + 类外定义与类内声明配对。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Extend && r.Source.QualifiedName == "Derived" && r.Target.QualifiedName == "Base"
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink && r.Source.QualifiedName == "Derived::f()" &&
+			r.Target.QualifiedName == "Derived::f()"
+	})
 }
 
 // TestResolverCppUnknownReceiver 接收者类型未知时不回退非限定查找。
@@ -724,6 +959,16 @@ func TestResolverCppUnknownReceiver(t *testing.T) {
 		return r.Type == model.Call && r.Source.QualifiedName == "g()" &&
 			r.Target.QualifiedName == "zz::freeFn" && r.Target.IsFormExternal
 	})
+
+	// ELE：Base 字段与 freeFn 独立存在。
+	AssertDef(t, ec.GC, "Base::baseField", model.Field)
+	AssertDef(t, ec.GC, "freeFn(int)", model.Function)
+	// 接收者未知的字段赋值不产 ASSIGN（不回退 Base::baseField）。
+	for _, r := range ec.Relations {
+		if r.Source.QualifiedName == "g()" && r.Type == model.Assign {
+			t.Errorf("zz.baseField should not produce ASSIGN, got -> %s", r.Target.QualifiedName)
+		}
+	}
 }
 
 // TestResolverCppUsingAlias using 声明与命名空间别名参与解析：
@@ -763,6 +1008,23 @@ func TestResolverCppUsingAlias(t *testing.T) {
 			t.Errorf("unexpected %s -> %s from %s", r.Type, r.Target.QualifiedName, r.Source.QualifiedName)
 		}
 	}
+
+	// using 声明本身的依赖边须指向源码符号（非外部）：using ns2::f; / using ns2::v;
+	for _, tgt := range []string{"ns2::f(int)", "ns2::v"} {
+		tgt := tgt
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source.QualifiedName == "u1" &&
+				r.Target.QualifiedName == tgt && !r.Target.IsFormExternal
+		})
+	}
+	// namespace na = ns2; 的依赖边指向源码命名空间。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Target.QualifiedName == "ns2" && !r.Target.IsFormExternal
+	})
+	// ELE：using 目标符号独立存在。
+	AssertDef(t, ec.GC, "ns2::f(int)", model.FunctionDecl)
+	AssertDef(t, ec.GC, "ns2::v", model.Variable)
+	AssertDef(t, ec.GC, "ns2::T", model.Struct)
 }
 
 // TestResolverCppMemberTypeFallback 接收者未知的成员访问不回退按成员名查类型。
@@ -774,10 +1036,20 @@ func TestResolverCppMemberTypeFallback(t *testing.T) {
 		if r.Source.QualifiedName != "g()" {
 			continue
 		}
-		if r.Type == model.Call && r.Target.QualifiedName == "field::run()" {
+		if r.Type == model.Call && strings.HasPrefix(r.Target.QualifiedName, "field::run") {
 			t.Errorf("zz.field.run should not resolve via member name as type field")
 		}
 	}
+	// 接收者未知：退化为外部方法 zz.field::run（非源码 field::run() const）。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "g()" &&
+			r.Target.QualifiedName == "zz.field::run" && r.Target.IsFormExternal
+	})
+
+	// ELE：field 类型与 const 成员声明（QN 含 const）。
+	AssertDef(t, ec.GC, "field", model.Struct)
+	AssertDef(t, ec.GC, "field::run() const", model.MethodDecl)
+	AssertMores(t, ec.GC, "field::run() const", constants.FunctionIsDeclaration, true)
 }
 
 // TestResolverCppGlobalFallbackArgCount 全局短名回退按实参个数挑选重载。
@@ -794,6 +1066,27 @@ func TestResolverCppGlobalFallbackArgCount(t *testing.T) {
 			r.Target.QualifiedName == "ns::h(int)" {
 			t.Errorf("caller() should not resolve h(1,2) to 1-arg overload")
 		}
+	}
+
+	// ELE：两个重载声明（仅声明，无定义）+ caller。
+	AssertDef(t, ec.GC, "ns::h(int)", model.FunctionDecl)
+	AssertDef(t, ec.GC, "ns::h(int,int)", model.FunctionDecl)
+	AssertMores(t, ec.GC, "ns::h(int,int)", constants.FunctionParameters, []string{"int x", "int y"})
+	AssertDef(t, ec.GC, "caller()", model.Function)
+
+	// 恰好一条 CALL，目标为 2 参重载。
+	calls := 0
+	for _, r := range ec.Relations {
+		if r.Type != model.Call || r.Source.QualifiedName != "caller()" {
+			continue
+		}
+		calls++
+		if r.Target.QualifiedName != "ns::h(int,int)" {
+			t.Errorf("caller() CALL target = %s, want ns::h(int,int)", r.Target.QualifiedName)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("caller() CALL count = %d, want 1", calls)
 	}
 }
 
@@ -877,17 +1170,36 @@ func TestResolverCppReturnExternalChain(t *testing.T) {
 		return r.Type == model.Call && r.Source.QualifiedName == "ret::useSourceChain()" &&
 			r.Target.QualifiedName == "ret::Svc::run() const" && !r.Target.IsFormExternal
 	})
+
+	// ELE：返回类型 QN 区分外部/源码。
+	AssertMores(t, ec.GC, "ret::makeName()", constants.FunctionReturnTypeWithQN, "std::string")
+	AssertMores(t, ec.GC, "ret::makeSvc()", constants.FunctionReturnTypeWithQN, "ret::Svc")
+
+	// 链式内层调用仍解析到源码函数。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "ret::useExternalChain()" &&
+			r.Target.QualifiedName == "ret::makeName()" && !r.Target.IsFormExternal
+	})
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "ret::useSourceChain()" &&
+			r.Target.QualifiedName == "ret::makeSvc()" && !r.Target.IsFormExternal
+	})
+	// 源码内返回类型保留 RETURN → 源码类型。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Return && r.Source.QualifiedName == "ret::makeSvc()" &&
+			r.Target.QualifiedName == "ret::Svc"
+	})
 }
 
 // TestResolverCppSameNameCrossFile 跨文件同名类型必须解析到本文件定义：
 // a.cpp/b.cpp 各自定义 SncfDup，TYPE_ARG 目标 Path 应指向各自文件。
 func TestResolverCppSameNameCrossFile(t *testing.T) {
 	paths := ResolvePaths(t, "resolver/cpp/same_name_cross_file", "*.cpp")
-	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+	gc, rels := RunExtraction(t, "x/cpp/testdata", paths)
 
-	for _, tc := range []struct{ fn, file string }{
-		{"sncf_use_a", "resolver/cpp/same_name_cross_file/a.cpp"},
-		{"sncf_use_b", "resolver/cpp/same_name_cross_file/b.cpp"},
+	for _, tc := range []struct{ fn, file, field string }{
+		{"sncf_use_a", "resolver/cpp/same_name_cross_file/a.cpp", "SncfDup::a"},
+		{"sncf_use_b", "resolver/cpp/same_name_cross_file/b.cpp", "SncfDup::b"},
 	} {
 		r := FindRel(t, rels, func(r *model.DependencyRelation) bool {
 			return r.Type == model.TypeArg && r.Source.QualifiedName == tc.fn+"()::d"
@@ -897,6 +1209,39 @@ func TestResolverCppSameNameCrossFile(t *testing.T) {
 		}
 		if r.Target.Path != tc.file {
 			t.Errorf("%s TYPE_ARG target Path = %q, want %q (同文件定义优先)", tc.fn, r.Target.Path, tc.file)
+		}
+
+		// ELE：同名 SncfDup 在各文件独立存在（QN|Kind|Path 区分），字段各异。
+		fc, ok := gc.FileContext(tc.file)
+		if !ok {
+			t.Fatalf("file context %s not found", tc.file)
+		}
+		if _, ok := fc.FindByQualifiedName("SncfDup"); !ok {
+			t.Errorf("%s missing SncfDup", tc.file)
+		}
+		if _, ok := fc.FindByQualifiedName(tc.field); !ok {
+			t.Errorf("%s missing field %s", tc.file, tc.field)
+		}
+	}
+}
+
+// TestResolverCppCtorSameNameCrossFile 跨文件同名类型的构造器不串扰：
+// calls.cpp 的 Widget 无显式构造器，new Widget() 不应错配到 ctor_dtor/ctor.cpp 的 Widget::Widget()。
+func TestResolverCppCtorSameNameCrossFile(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp", "*.cpp")
+	paths = append(paths, ResolvePaths(t, "collector/cpp/ctor_dtor", "*.cpp")...)
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	// calls.cpp 的 new Widget() 产 CREATE→Widget（Path=calls.cpp）。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Create && r.Source.QualifiedName == "maker()" &&
+			r.Target.QualifiedName == "Widget" && r.Target.Path == "resolver/cpp/calls.cpp"
+	})
+	// 无显式构造器 → 不产构造器 CALL（不得跨文件错配到 ctor_dtor 的 Widget::Widget()）。
+	for _, r := range ec.Relations {
+		if r.Type == model.Call && r.Source.QualifiedName == "maker()" &&
+			r.Target.QualifiedName == "Widget::Widget()" {
+			t.Errorf("new Widget() in calls.cpp must not resolve to another file's ctor (Path=%s)", r.Target.Path)
 		}
 	}
 }

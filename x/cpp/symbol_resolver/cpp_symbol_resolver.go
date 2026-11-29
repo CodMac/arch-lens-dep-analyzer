@@ -866,7 +866,16 @@ func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, t *model.CodeE
 	if !ok {
 		return nil
 	}
-	if e := pickOverload(entries, argc); e != nil {
+	// 仅保留与类型定义同文件的构造器：跨文件同名类型（如不同 TU 各自定义 Widget）
+	// 的构造器 QN 相同，若不过滤会把 new Widget() 错配到另一文件的 Widget 构造器。
+	// 构造器必在类体内声明（内联定义或声明），故同文件过滤不会漏掉头/源分离场景。
+	sameFile := make([]*core.DefinitionEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Element != nil && e.Element.Path == t.Path {
+			sameFile = append(sameFile, e)
+		}
+	}
+	if e := pickOverload(sameFile, argc); e != nil {
 		return e.Element
 	}
 	return nil
