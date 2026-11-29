@@ -23,10 +23,10 @@ func collectC(t *testing.T, group string) core.GlobalContext {
 	return RunCollection(t, "x/cpp/testdata", paths)
 }
 
-// collectCpp 收集指定 C++ 场景目录下的全部源文件。
+// collectCpp 收集指定 C++ 场景目录（含嵌套子目录）下的全部源文件。
 func collectCpp(t *testing.T, group string) core.GlobalContext {
 	t.Helper()
-	paths := ResolvePaths(t, "collector/cpp/"+group, "*.c", "*.h", "*.cpp", "*.hpp")
+	paths := ResolveTree(t, "collector/cpp/"+group, ".c", ".h", ".cpp", ".hpp")
 	return RunCollection(t, "x/cpp/testdata", paths)
 }
 

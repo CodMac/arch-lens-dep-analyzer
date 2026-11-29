@@ -739,7 +739,8 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestResolverCppExternal` | 外部类型方法归属（`std::string::size`）、模板变量不产依赖、基本类型 PRIMITIVE、外部类型 NamespaceQN |
   | `TestCollectorCppDisplayFields` | 展示层三字段：namespace 层级、嵌套类型 TypeQN、自由函数无宿主、跨文件类外定义、File 三字段空 |
   | `TestCollectorCppDisplayFieldsEdge` | 展示层三字段边界：三层 namespace / C++17 嵌套 / inline / 匿名 / 重开归一、三层嵌套类型、union/enum、模板嵌套、typedef 与匿名承载、局部类型（方法内/自由函数/块/lambda/局部套局部）、跨文件类外定义（有/无 namespace 块）、纯 C、`extern "C"`、运算符、`= default` |
-  | `TestCollectorCppDisplayFieldsInvariant` | 横切不变量（遍历全部 collector 样例 804 元素 / 35 文件）：File 三字段空、NamespaceQN 必为真实 namespace、EnclosingQN == ParentQN（namespace 侧剥离 `$N`）、TypeQN 必为具名类型（同 QN 跨 Kind 时按全部 Kind 判定）且是展示层 QN 的段边界前缀、TypeQN 不得是函数 QN |
+  | `TestCollectorCppDisplayFieldsInvariant` | 横切不变量（遍历全部 collector 样例 903 元素 / 42 文件）：File 三字段空、NamespaceQN 必为真实 namespace、EnclosingQN == ParentQN（namespace 侧剥离 `$N`）、TypeQN 必为具名类型（同 QN 跨 Kind 时按全部 Kind 判定）且是展示层 QN 的段边界前缀、TypeQN 不得是函数 QN |
+  | `TestCollectorCppElementInventory` | 逐目录断言元素集合（Kind\|QN\|Path）与审计基线完全一致（23 组 903 元素），缺失或新增均失败 |
   | `TestCollectorCppCrossFileSameQN` | 跨文件同 QN+Kind 共存（`dup_files/a.cpp` 与 `b.cpp` 各定义 `main()`），全局索引按 Path 维度保留两者 |
   | `TestResolverCppLambdaVar` | lambda 变量调用、立即调用 lambda |
   | `TestResolverCppCast` | C 风格 + static/dynamic/const/reinterpret_cast、`(void)` 抑制 |

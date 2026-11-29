@@ -130,7 +130,8 @@ C/C++ 不使用 Java 的「源码注释期望块」模式，改用**显式断言
 | `TestCollectorCppConditional` | `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/嵌套取最内层/`#pragma` |
 | `TestCollectorCppEdge` | 重名消歧、匿名 struct/union 承载、类型引用负例、前向声明、空 struct/函数、无名参数 |
 | `TestCollectorCppDisplayFieldsEdge` | 展示层三字段边界：namespace 全形态（嵌套/C++17/inline/匿名/重开 `$N`）、类型全形态（三层嵌套/union/enum/模板）、局部类型、跨文件类外定义、纯 C、杂项（`collector/cpp/display`） |
-| `TestCollectorCppDisplayFieldsInvariant` | 展示层三字段横切不变量：遍历全部 collector/cpp 样例（785 元素）断言 File 空、NamespaceQN 真实、EnclosingQN==ParentQN、TypeQN 为具名类型且是 QN 段边界前缀、TypeQN 非函数 QN |
+| `TestCollectorCppDisplayFieldsInvariant` | 展示层三字段横切不变量：遍历全部 collector/cpp 样例（903 元素）断言 File 空、NamespaceQN 真实、EnclosingQN==ParentQN、TypeQN 为具名类型且是 QN 段边界前缀、TypeQN 非函数 QN |
+| `TestCollectorCppElementInventory` | 逐目录断言元素集合（Kind\|QN\|Path）与审计基线完全一致（23 组 903 元素），缺失或新增均失败 |
 | `TestCollectorConditional` | 条件编译分支标注（`collector/c/cond` 精简样例） |
 | `TestExtractorStructural` | Import/Contain/Extend/Parameter/Return/TypeArg |
 | `TestExtractorActions` | Call/Assign/Use/Cast |
