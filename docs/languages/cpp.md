@@ -487,6 +487,7 @@ type expr struct {
 | **匿名内联类型产垃圾 TYPE_ARG** | 匿名 struct/union 变量/字段（`struct {int m1;} s1;`）的 TYPE_ARG 目标回退成定义体原文 `{ int m1; int m2; }`（外部垃圾符号） | `extractTypeArgRels` 对匿名内联类型（qn 为空且 `isAnonymousTypeText`）直接跳过，不回退解析定义体 |
 | **PARAMETER 目标是 namespace** | 参数类型 QN 命中 namespace | `lookupTypeQN` 不再接受 Namespace |
 | **跨文件局部变量误命中** | `std::runtime_error` 的 `std` 被解析为别的文件里的局部变量 `std` | 全局短名兜底仅接受 `cpp.variable.is_global=true` 的变量与枚举常量 |
+| **局部变量未遮蔽同名函数** | `auto f = [](){}; f();` 的 `f()` 未命中局部 lambda 变量，回退全局短名误命中其它文件的 `f(Color)` | `resolveFunc` 先查作用域链局部变量：命中则按 lambda / 可调用对象解析，不可调用返回 nil，不再回退同名全局函数 |
 | **跨文件同名类型/符号误命中** | 多个样例各自定义 `Color`/`Node`/`Widget`/`Holder` 时，TYPE_ARG/PARAMETER/RETURN/USE 解析到其它文件的同名 QN（审计实测 37 条） | 解析器作用域链（类型/变量/函数/成员）与 `lookupTypeQN` 增加「本文件内同作用域定义优先」；`lookupType` 非限定名先查本文件全局作用域同名条目 |
 | **宏语句致 QN 残影** | Unity 的 `EXPECT_ABORT_BEGIN`/`VERIFY_FAILS_END` 独占一行且未展开，C 语法把 `MACRO FN(...)` 解析成声明，QN 含 `;`/`}`/换行（cJSON 102 条） | `preproc.normalizeStatementMacros`：把「整行只有对象式宏名」的行置空，恢复为普通语句/空语句，真实函数得以正确解析 |
 | **多行类型注解宏未归一化** | `class GTEST_API_ Foo\n    : public Bar {` 的 `:` 在下一行，旧正则不匹配，`GTEST_API_` 未置空 → 类被解析成跨 2000 行的函数，并派生伪 namespace | 类型宏正则允许 `:`/`{` 出现在下一行（`[ \t]*(?:\r?\n[ \t]*)?`） |
@@ -687,6 +688,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针/auto 边界约定 |
+  | `TestResolverCppLocalVariableShadowsFunction` | 局部 lambda 变量遮蔽同名函数：`f()` 命中局部 Lambda，不回退其它文件的 `f(Color)` |
   | `TestBinderCppConceptNotAlias` | concept 不进别名表、不产 `underlying_with_qn`；同名类型引用不被约束表达式污染 |
   | `TestBinderCppAliasScope` | 嵌套类同名别名遮蔽、跨文件同名 typedef 各按本文件展开、模板别名退化保留自身 QN |
   | `TestBinderCppMultiWordPrimitive` | 多词基本类型（`unsigned long long` 等）识别为 PRIMITIVE，`volatile` 剥离 |

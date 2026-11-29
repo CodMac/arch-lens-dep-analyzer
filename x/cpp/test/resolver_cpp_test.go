@@ -796,3 +796,22 @@ func TestResolverCppSameNameCrossFile(t *testing.T) {
 		}
 	}
 }
+
+// TestResolverCppLocalVariableShadowsFunction 局部变量遮蔽同名函数：
+// `auto f = [](){}; f();` 的 f 是 lambda 变量，不能回退到其它文件的同名全局函数。
+func TestResolverCppLocalVariableShadowsFunction(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/display", "display_local.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "lambdaWithLocal()" &&
+			r.Target.QualifiedName == "lambdaWithLocal()::lambda$1" &&
+			r.Target.Kind == model.Lambda
+	})
+	if HasRel(ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "lambdaWithLocal()" &&
+			r.Target.QualifiedName == "f(Color)"
+	}) {
+		t.Errorf("lambda 变量调用 f() 误命中其它文件的全局函数 f(Color)")
+	}
+}

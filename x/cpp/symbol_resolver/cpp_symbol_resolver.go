@@ -437,6 +437,24 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		// （否则 zz.freeFn() 会误命中全局 freeFn）。
 		return nil
 	}
+	// 局部变量遮蔽同名函数（C++ 名字查找）：`auto f = [](){}; f();` 的 f 是
+	// 变量而非函数，不能回退到其它文件的同名全局函数。命中变量后按
+	// lambda / 可调用对象处理，不可调用则返回 nil（不产 CALL）。
+	if v := r.lookupLocalVariable(gc, fc, e.node, e.name); v != nil {
+		if v.Extra != nil {
+			if lambdaQN, ok := v.Extra.Mores[constants.VariableLambdaQN].(string); ok && lambdaQN != "" {
+				if entry, found := gc.FindByQualifiedName(lambdaQN); found {
+					return entry.Element
+				}
+			}
+			if owner := r.declaredTypeOf(gc, fc, v); owner != nil {
+				if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", e.argc); elem != nil {
+					return elem
+				}
+			}
+		}
+		return nil
+	}
 	if elem := r.lookupScopedFunc(gc, fc, e.node, e.name, e.argc); elem != nil {
 		return elem
 	}
