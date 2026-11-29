@@ -151,6 +151,10 @@ const (
 	ModuleName = "cpp.module.name"
 	// ModuleIsExport 模块声明是否带 export -> bool
 	ModuleIsExport = "cpp.module.is_export"
+	// ModuleHasGlobalFragment 文件是否含全局模块片段（module;）-> bool
+	ModuleHasGlobalFragment = "cpp.module.has_global_fragment"
+	// ModuleHasPrivateFragment 文件是否含私有模块片段（module :private;）-> bool
+	ModuleHasPrivateFragment = "cpp.module.has_private_fragment"
 
 	// FileLOC 文件有效行数 -> int
 	FileLOC = "cpp.file.metrics.loc"

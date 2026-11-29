@@ -1408,6 +1408,9 @@ func TestCollectorCppModule(t *testing.T) {
 	// 模块声明记到 File 元素，不产元素。
 	AssertMores(t, gc, "collector/cpp/module/mod.cpp", constants.ModuleName, "demo.core")
 	AssertMores(t, gc, "collector/cpp/module/mod.cpp", constants.ModuleIsExport, true)
+	// 全局模块片段 module; 与私有模块片段 module :private; 记到 File 元素。
+	AssertMores(t, gc, "collector/cpp/module/mod.cpp", constants.ModuleHasGlobalFragment, true)
+	AssertMores(t, gc, "collector/cpp/module/mod.cpp", constants.ModuleHasPrivateFragment, true)
 	for _, qn := range []string{"module", "import", "vector", "other", "reexport", "private"} {
 		AssertNoDef(t, gc, qn)
 	}

@@ -459,6 +459,14 @@ func (c *Collector) handleModuleDirective(node coreast.Node, fCtx core.FileConte
 	if kw == "module" {
 		// 全局模块片段（module;）与私有模块片段（module :private;）无模块名。
 		if rest == "" || strings.HasPrefix(rest, ":") {
+			if entry, ok := fCtx.FindByQualifiedName(fCtx.FilePath()); ok {
+				mores := entry.Element.GetMores()
+				if rest == "" {
+					mores[constants.ModuleHasGlobalFragment] = true
+				} else {
+					mores[constants.ModuleHasPrivateFragment] = true
+				}
+			}
 			return true
 		}
 		// 非模块名形态（如 `module = 1;` 的同名变量）不当作模块声明。

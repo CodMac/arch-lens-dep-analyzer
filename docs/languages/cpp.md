@@ -515,7 +515,7 @@ type expr struct {
 | **控制流头部声明挂错作用域** | `if (int x = ...)`、`for (int i = ...)`、`catch (E e)` 的声明挂到函数体（`f()::x`/`f()::i`/`f()::e`），且第二个 `if` 内的读取误绑到第一个 `x` | Collector 新增 `collectControlFlowScope`：头部声明挂语句体块（`block$N`）；Resolver `scopeChain` 对语句头部节点补入对应块，避免跨语句/跨函数误绑 |
 | **C++20 concept 不产元素** | `concept Small = ...;` 无任何元素，约束关系不可见 | `concept_definition` 归 Type：`cpp.type.underlying` 记约束表达式，`cpp.is_declaration=false` |
 | **friend 声明被整体跳过** | `friend class X;` / `friend void f(T&);` 无元素、无关系，友元授权不可见 | 宿主类 Mores 记 `cpp.class.friend_types` / `cpp.class.friend_functions`；非限定友元函数注册为命名空间级 `FunctionDecl`；Extractor 产 `FRIEND` 关系 |
-| **C++20 module/import 产伪 VARIABLE** | `export module foo;` / `import bar;` 被 tree-sitter 当普通 declaration，产出 `module`/`bar` 伪 VARIABLE，且无 IMPORT | Collector 按源码文本拦截顶层 module/import：不产元素；模块名记 File 的 `cpp.module.name`；`import` 合成文件级 Import（`cpp.rel.import.is_module`，`export import` 另记 `is_export`） |
+| **C++20 module/import 产伪 VARIABLE** | `export module foo;` / `import bar;` 被 tree-sitter 当普通 declaration，产出 `module`/`bar` 伪 VARIABLE，且无 IMPORT | Collector 按源码文本拦截顶层 module/import：不产元素；模块名记 File 的 `cpp.module.name`（`export` 记 `is_export`，`module;` 记 `has_global_fragment`，`module :private;` 记 `has_private_fragment`）；`import` 合成文件级 Import（`cpp.rel.import.is_module`，`export import` 另记 `is_export`） |
 | **原始字符串内条件指令被误投影** | `R"(...#if 0...#endif...)"` 的内容被置空 | `scanGroups` 与 `blankUnselected` 都跟踪原始字符串状态（含自定义分隔符），其内行首 `#` 不再识别为指令（B2） |
 | **缺少链接规范 / inline namespace 元数据** | `extern "C"` 与 `inline namespace` 无任何标记 | `enrichMetadata` 沿父链记录 `cpp.linkage="C"`；namespace 记 `cpp.namespace.is_inline=true` |
 | **`cpp.namespace` 实为直接父容器** | `CStruct::a` 记 `cpp.namespace="CStruct"`、`c_func()::local` 记 `"c_func()"`，与「所属命名空间」语义不符（纯 C 文件所有元素都带非空值） | 改由 `fillDisplayFields` 写入，值与展示层 `NamespaceQN` 同源（最近外层 namespace，无则空）；跨 TU 可见性改用 `EnclosingQN==""` 判定全局作用域 |
@@ -613,6 +613,12 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
 
 **仍保留的边界**：宏不展开、不参与符号解析；宏调用（`FUNC_MACRO(v)`）被解析为普通 `call_expression`，目标为外部函数并被 LevelBalanced 过滤，不链接到 MACRO 元素（见 §7.1 #2）。
 
+### 7.10 模块片段元数据补齐（2026-11-29）
+
+| 项 | 修复前 | 现在 |
+|---|---|---|
+| **全局/私有模块片段无记录** | `module;` 与 `module :private;` 被识别并跳过（不产伪元素），但 File 元素无任何标记 | 新增 `cpp.module.has_global_fragment` / `cpp.module.has_private_fragment` |
+
 ## 8. 与 SPI 契约的对应
 
 | SPI | C/C++ 实现 | 说明 |
@@ -654,7 +660,7 @@ Binder 负责 raw 类型文本 → QN。以下缺陷均经探针实测，按优�
   | `TestCollectorCpp` | namespace/class/继承/模板/纯虚/访问级别/enum class/类外定义 |
   | `TestCollectorCppBase` | 基准元素：16 种 ElementKind 冒烟（File/Namespace/Class/Struct/Enum/EnumConstant/Function/FunctionDecl/Method/MethodDecl/Field/Type/Variable/Macro/Lambda/ScopeBlock） |
   | `TestCollectorCppNamespace` | 嵌套 namespace / C++17 `a::b` / inline / 匿名 `$anon` / alias / using / 重开归一（`reopen_ns` 无 `$2`） |
-  | `TestCollectorCppModule` | C++20 `export module` 记 File Mores、`import` 不产伪 VARIABLE |
+  | `TestCollectorCppModule` | C++20 `export module` 记 File Mores（模块名/export/全局片段/私有片段）、`import` 不产伪 VARIABLE |
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
   | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；`raw_type` 仍为基类型 |

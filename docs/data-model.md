@@ -162,6 +162,10 @@ const (
     MacroBody            = "cpp.macro.body"                 // 宏体原文
     MacroParameters      = "cpp.macro.parameters"           // 函数式宏形参名列表
     MacroIsVariadic      = "cpp.macro.is_variadic"          // 可变参数宏
+    ModuleName           = "cpp.module.name"                // C++20 模块名
+    ModuleIsExport       = "cpp.module.is_export"           // export module
+    ModuleHasGlobalFragment = "cpp.module.has_global_fragment"   // module;
+    ModuleHasPrivateFragment = "cpp.module.has_private_fragment" // module :private;
     Condition            = "cpp.condition"                  // 条件编译分支标签
     Visibility           = "cpp.visibility"                 // public/private/protected
     IsDeclaration        = "cpp.is_declaration"             // 通用声明标记
