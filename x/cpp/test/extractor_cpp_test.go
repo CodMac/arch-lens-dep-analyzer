@@ -247,6 +247,27 @@ func TestExtractorCppTypeArgScope(t *testing.T) {
 	})
 }
 
+// TestExtractorCppOperatorOverload 二元运算符重载：a + b → operator+。
+func TestExtractorCppOperatorOverload(t *testing.T) {
+	paths := ResolveTree(t, "extractor/cpp/operator_overload")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, name := range []string{"operator+", "operator=="} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "op::use(Vec,Vec)" &&
+				strings.Contains(r.Target.QualifiedName, name)
+		})
+	}
+	// 内置类型运算不产运算符 CALL。
+	for _, r := range rels {
+		if r.Type == model.Call && strings.Contains(r.Target.QualifiedName, "operator") &&
+			r.Source.QualifiedName == "op::use(Vec,Vec)" && r.Location != nil && r.Location.StartLine == 12 {
+			t.Errorf("builtin operator should not produce CALL: %s", r.Target.QualifiedName)
+		}
+	}
+}
+
 // TestExtractorCppMacroUse 宏不展开，但宏的使用链接到 MACRO 元素（USE）。
 func TestExtractorCppMacroUse(t *testing.T) {
 	paths := ResolveTree(t, "extractor/cpp/macro_use")

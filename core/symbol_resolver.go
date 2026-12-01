@@ -37,3 +37,11 @@ type SymbolResolver interface {
 type ScopedTypeResolver interface {
 	ResolveTypeAt(gc GlobalContext, fc FileContext, node ast.Node, symbol string, kind model.ElementKind) *model.CodeElement
 }
+
+// BinaryOperatorResolver 是语言可选能力：解析二元运算符重载。
+//
+// 运算符表达式（a + b）在 AST 上是 binary_expression，不是 call_expression；
+// 语言实现可按左操作数类型查找 operator+ 等成员。未实现时运算符不建模。
+type BinaryOperatorResolver interface {
+	ResolveBinaryOperator(gc GlobalContext, fc FileContext, node ast.Node, op string) *model.CodeElement
+}

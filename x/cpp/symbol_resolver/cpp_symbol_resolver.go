@@ -125,6 +125,27 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 	return r.resolveFunc(gc, fc, e)
 }
 
+// ResolveBinaryOperator 解析二元运算符重载（实现 core.BinaryOperatorResolver）。
+// 仅处理成员运算符：按左操作数类型查找 operator<op>；内置/外部类型返回 nil。
+func (r *SymbolResolver) ResolveBinaryOperator(gc core.GlobalContext, fc core.FileContext, node coreast.Node, op string) *model.CodeElement {
+	if node == nil || op == "" {
+		return nil
+	}
+	left := node.ChildByFieldName("left")
+	if left == nil {
+		return nil
+	}
+	e := r.normalize(left, *fc.SourceBytes())
+	if e == nil {
+		return nil
+	}
+	owner := r.typeOf(gc, fc, e)
+	if owner == nil || owner.IsFormExternal || owner.Kind == model.Primitive {
+		return nil
+	}
+	return r.lookupMemberFunc(gc, fc, owner, "operator"+op, 1)
+}
+
 // ResolveAction 统一动作解析入口：段 1 归一化 → 段 2 查找。
 func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContext, node coreast.Node, relType model.DependencyType) *model.CodeElement {
 	if node == nil {
@@ -775,6 +796,17 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 					return e.Element
 				}
 			}
+			// 全局作用域：本文件短名优先于其它文件的全局精确 QN
+			// （否则模板别名 Vec 会遮蔽本文件的 op::Vec）。
+			if scope == "" {
+				if entries, ok := fc.FindByShortName(name); ok {
+					for _, e := range entries {
+						if isTypeKind(e.Element.Kind) {
+							return e.Element
+						}
+					}
+				}
+			}
 			for _, entry := range gc.FindAllByQualifiedName(qn) {
 				if isTypeKind(entry.Element.Kind) {
 					return entry.Element
@@ -789,12 +821,21 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, name string) *model.CodeElement {
 	// 命名空间别名前缀展开：alias_ns::inner::Deep → outer::middle::inner::Deep。
 	name = expandNamespaceAlias(fc, name)
-	// 非限定名：本文件内同作用域（全局）定义优先，避免跨文件同名类型互相污染。
-	// 仅取 QN 恰为 name 的条目，排除本文件里 namespace 内的同名类型。
+	// 非限定名：本文件定义优先，避免跨文件同名类型互相污染。
+	// 顺序：本文件全局作用域精确 QN → 本文件短名 → 全局精确 QN。
+	// 文件短名必须先于全局精确 QN：否则其它文件的全局符号（如模板别名 Vec）
+	// 会遮蔽本文件 namespace 内的同名类型（op::Vec）。
 	if !strings.Contains(name, helper.QNSep) {
 		for _, e := range localEntriesInScope(fc, "", name) {
 			if isTypeKind(e.Element.Kind) {
 				return e.Element
+			}
+		}
+		if entries, ok := fc.FindByShortName(name); ok {
+			for _, e := range entries {
+				if isTypeKind(e.Element.Kind) {
+					return e.Element
+				}
 			}
 		}
 	}

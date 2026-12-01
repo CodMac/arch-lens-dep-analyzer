@@ -575,6 +575,8 @@ func (ac *actionCtx) walk(node coreast.Node) {
 	switch node.Kind() {
 	case "call_expression":
 		ac.handleCall(node)
+	case "binary_expression":
+		ac.handleBinaryOp(node)
 	case "new_expression":
 		ac.handleNew(node)
 	case "cast_expression":
@@ -678,6 +680,48 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 		constants.RelAstKind: "call_expression",
 	})
 	ac.emitCallTemplateArgs(source, fn)
+}
+
+// overloadableBinaryOps 是建模为成员 operator 重载的二元运算符。
+// 赋值类运算符是 assignment_expression，不在此列。
+var overloadableBinaryOps = map[string]bool{
+	"+": true, "-": true, "*": true, "/": true, "%": true,
+	"==": true, "!=": true, "<": true, ">": true, "<=": true, ">=": true,
+	"&&": true, "||": true, "&": true, "|": true, "^": true, "<<": true, ">>": true,
+}
+
+// handleBinaryOp 解析二元运算符重载：a + b → 左操作数类型的 operator+。
+func (ac *actionCtx) handleBinaryOp(node coreast.Node) {
+	op := ""
+	for i := 0; i < node.ChildCount(); i++ {
+		ch := node.Child(i)
+		if ch == nil || ch.IsNamed() {
+			continue
+		}
+		if overloadableBinaryOps[ch.Kind()] {
+			op = ch.Kind()
+			break
+		}
+	}
+	if op == "" {
+		return
+	}
+	sr, ok := ac.resolver.(core.BinaryOperatorResolver)
+	if !ok {
+		return
+	}
+	source := ac.sourceOf(node)
+	if source == nil {
+		return
+	}
+	target := sr.ResolveBinaryOperator(ac.gc, ac.fCtx, node, op)
+	if target == nil {
+		return
+	}
+	ac.add(model.Call, source, target, node, map[string]interface{}{
+		constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
+		constants.RelAstKind: "binary_expression",
+	})
 }
 
 // lookupMacro 按短名查找宏元素（本文件优先）。宏 QN 为裸宏名。

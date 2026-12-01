@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、**统一口径**、**能力边界总表**与**路标规划**。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5469 行 = 2008 元素 + 3461 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5514 行 = 2019 元素 + 3495 关系，LevelBalanced）锚定。
 >
 > 本文档是后续优化的**基线与方向参考**：§7.1 固定语义口径，§7.2 是唯一的 Gap 清单（按影响排优先级），§7.3 是路标。修改实现后须同步本文件与 golden。
 
@@ -187,7 +187,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 
 | 关系 | 触发点 | 说明 |
 |---|---|---|
-| Call | `call_expression` / `field_initializer`（委托构造） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、委托构造 `C() : C(args)` |
+| Call | `call_expression` / `field_initializer`（委托构造）/ `binary_expression`（成员运算符） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、委托构造 `C() : C(args)`；`a + b` 按左操作数类型命中 `T::operator+` |
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
 | Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x` 与 `static_cast<T>(x)`；`(void)x` 抑制形态不产 |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
@@ -477,7 +477,7 @@ type expr struct {
 | P1 | Parser | **原始树含 ERROR 时降级** | 原始树有 `ERROR` 时无法作全分支树，退回逐分支投影；嵌套条件组合仍可能漏元素（实测 caffe 14 / protobuf 35 文件受影响） | 已知代价。路标 Phase 1：错误恢复容错（局部重解析 / 分支枚举补全） |
 | P1 | Binder / 索引 | **无 include 可见性（per-TU）** | 别名/类型查找全局生效，不检查 `#include` 关系；跨 TU 同名符号可能互相可见。与 §2.3.2 同源，属索引层设计边界 | 已知边界。路标 Phase 1：按 include 图裁剪可见性（先做头文件→源文件的直接可见集） |
 | P1 | Resolver | **外部类型链式断开** | 接收者为外部类型（如 `std::vector<T>::begin()`）时返回类型无源码符号，链断开退回短名；直接成员调用仍按外部类型归属（`vec.push_back()` → `std::vector::push_back`） | 已知边界。路标 Phase 1：内置常见容器/字符串的返回类型表（`std::string` / `std::vector` 等） |
-| P2 | Extractor | **运算符重载不建模** | `a + b` 不产 `operator+` CALL；`operator=`/`operator==` 等成员声明仍作为 Method/MethodDecl 收集；转换运算符目标类型记为返回类型并产 RETURN | 既定边界。路标 Phase 2：常见二元/一元运算符映射到对应 operator 重载 |
+| P3 | Extractor | **非成员运算符重载不建模** | 成员二元运算符（`a + b` → `T::operator+`）已建模为 CALL；自由函数形式 `operator+(A,B)` 仍不产 CALL。转换运算符目标类型记为返回类型并产 RETURN | 既定边界 |
 | P2 | Collector | **模板实例化不区分** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素；QN 剥离模板实参 | 既定边界。路标 Phase 2（可选）：模板实参记 `cpp.template.args` 供度量，不拆元素 |
 | P2 | Collector | **模板特化不单独建模** | 显式/偏特化 QN 剥离实参后与主模板同 QN，成员并入主模板（不产 `$N`）；特化自身实参与成员归属无法区分 | 既定边界。路标 Phase 2：特化记 `cpp.template.is_specialization` + 实参原文 |
 | P2 | Resolver | **auto/decltype 不推导** | `auto s = make(); s.run()` 靠文件短名唯一「碰巧」命中 `Svc::run`；同名方法存在时误命中 | 已知边界。路标 Phase 2：从初始化表达式推导 auto 的声明类型 |
@@ -503,7 +503,7 @@ type expr struct {
 | 阶段 | 目标 | 条目 | 验收 |
 |---|---|---|---|
 | **Phase 1（P1：正确性与覆盖）** | 消除可能漏边/错边的系统性边界 | 原始树 ERROR 容错；include 可见性（per-TU 直接可见集）；外部容器/字符串返回类型表 | LevelRaw 探针在六项目上无新增悬空/错边；golden 差异逐行可归因 |
-| **Phase 2（P2：精度）** | 提升类型/调用解析精度 | 运算符重载映射；模板特化标记；auto/decltype 推导 | 对应专项测试 + golden 增量可解释 |
+| **Phase 2（P2：精度）** | 提升类型/调用解析精度 | 模板特化标记；auto/decltype 推导 | 对应专项测试 + golden 增量可解释 |
 | **Phase 3（P3：打磨）** | 降低成本与边角限制 | 多遍解析按需化；字符串实参测试宏；其他 P3 条目按需 | 性能不回归、行为不变 |
 
 > 路标不是承诺排期，而是**优化方向与优先级基线**。新增 Gap 必须先归入 §7.2 并定级，再决定是否进入当前阶段。
@@ -527,9 +527,9 @@ type expr struct {
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2008 元素 + 3461 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 135 / NAMESPACE 102 / CLASS 34 / STRUCT 176 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 242 / FUNCTION 197 / FUNCTION_DECL 81 / METHOD 89 / METHOD_DECL 110 / VARIABLE 556 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2225 / USE 398 / ASSIGN 228 / TYPE_ARG 153 / CALL 104 / IMPL_LINK 93 / PARAMETER 78 / IMPORT 49 / RETURN 45 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / OVERRIDE 3 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2019 元素 + 3495 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 136 / NAMESPACE 103 / CLASS 34 / STRUCT 177 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 242 / FUNCTION 198 / FUNCTION_DECL 81 / METHOD 89 / METHOD_DECL 112 / VARIABLE 561 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2238 / USE 405 / ASSIGN 231 / TYPE_ARG 156 / CALL 107 / IMPL_LINK 93 / PARAMETER 82 / IMPORT 49 / RETURN 46 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / OVERRIDE 3 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -589,6 +589,7 @@ type expr struct {
   | `TestExtractorCppNamespaceAliasType` | 命名空间别名前缀参与类型解析（`alias_ns::inner::Deep` → `outer::middle::inner::Deep`，TYPE_ARG + 成员 USE） |
   | `TestExtractorCppTypeArgScope` | 字段 TYPE_ARG 按使用位置作用域解析：嵌套同名类型 `Payload` 命中最近的 `Outer::Inner::Payload` |
   | `TestExtractorCppMacroUse` | 宏不展开，但函数式/对象式宏的使用链接为 `USE → MACRO` |
+  | `TestExtractorCppOperatorOverload` | 成员二元运算符重载：`a + b` → `T::operator+`；内置类型运算不产 CALL |
   | `TestExtractorCppStackCtorCall` | 栈对象构造 `T x(args)` / `T x{args}` → 构造器 CALL（按实参个数选重载） |
   | `TestExtractorCppDesignatedInit` | 指定初始化 `P p{.x=1}` → 字段 ASSIGN |
   | `TestExtractorCppUsingDecl` | `using ns::f;` / `using Base::m;` / `namespace na = ns;` → USE |
