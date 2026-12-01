@@ -234,6 +234,19 @@ func TestExtractorCppCrossFileContain(t *testing.T) {
 	find("collector/cpp/class/cls.cpp", "Outer::static_field")
 }
 
+// TestExtractorCppTypeArgScope 字段 TYPE_ARG 按使用位置的作用域解析：
+// 嵌套同名类型 Payload 必须命中最近的 Outer::Inner::Payload。
+func TestExtractorCppTypeArgScope(t *testing.T) {
+	paths := ResolveTree(t, "extractor/cpp/typearg_scope")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg &&
+			r.Source.QualifiedName == "ta::Outer::Inner::p" &&
+			r.Target.QualifiedName == "ta::Outer::Inner::Payload"
+	})
+}
+
 // TestExtractorCppActions Call / Create / Cast / Assign / Use / Throw 全形态。
 func TestExtractorCppActions(t *testing.T) {
 	paths := ResolveTree(t, "extractor/cpp/actions")
@@ -458,6 +471,10 @@ func TestExtractorCppImplLink(t *testing.T) {
 	})
 	if sig, _ := paired.Mores[constants.RelImplLinkSignature].(string); sig != "impl::paired(int)" {
 		t.Errorf("paired signature = %q", sig)
+	}
+	// ImplLink 定位由定义端承载。
+	if paired.Location == nil {
+		t.Errorf("paired ImplLink should carry Location")
 	}
 
 	// 类外定义配对

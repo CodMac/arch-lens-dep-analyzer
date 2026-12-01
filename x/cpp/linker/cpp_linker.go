@@ -154,10 +154,11 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 					continue
 				}
 				relMap[key] = &model.DependencyRelation{
-					Type:   model.ImplLink,
-					Source: def,
-					Target: decl,
-					Mores:  map[string]interface{}{constants.RelImplLinkSignature: sig},
+					Type:     model.ImplLink,
+					Source:   def,
+					Target:   decl,
+					Location: def.Location,
+					Mores:    map[string]interface{}{constants.RelImplLinkSignature: sig},
 				}
 			}
 		}
@@ -206,10 +207,11 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*mod
 					continue
 				}
 				relMap[key] = &model.DependencyRelation{
-					Type:   model.ImplLink,
-					Source: def,
-					Target: decl,
-					Mores:  map[string]interface{}{constants.RelImplLinkSignature: sig},
+					Type:     model.ImplLink,
+					Source:   def,
+					Target:   decl,
+					Location: def.Location,
+					Mores:    map[string]interface{}{constants.RelImplLinkSignature: sig},
 				}
 			}
 		}

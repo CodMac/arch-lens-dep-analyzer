@@ -76,7 +76,7 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 	if helper.IsTypeVariable(base) {
 		if entries, ok := fc.FindByShortName(base); ok {
 			for _, e := range entries {
-				if isTypeKind(e.Element.Kind) {
+				if isTypeKind(e.Element.Kind) && e.Element.Kind != model.Namespace {
 					return e.Element
 				}
 			}
@@ -85,6 +85,11 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 	}
 
 	if elem := r.lookupTypeAt(gc, fc, node, base); elem != nil {
+		// lookupTypeAt 也服务于「接收者/成员宿主」查找，会返回 Namespace
+		// （如 sub::func 的 sub）。类型目标是严格语义：namespace 不是类型。
+		if elem.Kind == model.Namespace {
+			return nil
+		}
 		return elem
 	}
 
@@ -1267,6 +1272,9 @@ func findAncestorOrSelf(node coreast.Node, kinds ...string) coreast.Node {
 	return nil
 }
 
+// isTypeKind 判定元素能否作为「类型或成员宿主」。
+// 含 Namespace：限定名接收者（sub::func 的 sub）需要按 namespace 查找成员。
+// 纯类型目标（ResolveTypeAt）另行排除 Namespace，见该函数。
 func isTypeKind(k model.ElementKind) bool {
 	switch k {
 	case model.Class, model.Struct, model.Enum, model.Type, model.Namespace, model.Interface:
