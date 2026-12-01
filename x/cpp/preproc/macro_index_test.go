@@ -135,6 +135,40 @@ class C {
 	}
 }
 
+// TestNormalizeControlFlowMacro 验证控制流宏（后接块）置空、返回类型宏保留宏名。
+func TestNormalizeControlFlowMacro(t *testing.T) {
+	dir := t.TempDir()
+	h := writeFixture(t, dir, "cf.h", "#define CF if (x) {} else\n#define RET_TYPE(t) typename t::type\n#define WRAP(t) RET_TYPE(t)\n")
+	cpp := writeFixture(t, dir, "cf.cpp", `#include "cf.h"
+void f() {
+  CF {
+    g();
+  }
+}
+RET_TYPE(X)
+foo();
+WRAP(Y)
+bar();
+`)
+	idx := BuildMacroIndex(dir, []string{h, cpp})
+	src, _ := os.ReadFile(cpp)
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	if bytes.Contains(out, []byte("CF {")) {
+		t.Errorf("control-flow macro should be blanked: %q", out)
+	}
+	// 返回类型宏（含嵌套宏调用）保留宏名，仅置空实参。
+	if !bytes.Contains(out, []byte("RET_TYPE")) || !bytes.Contains(out, []byte("WRAP")) {
+		t.Errorf("return-type macro name should be kept: %q", out)
+	}
+	if bytes.Contains(out, []byte("(X)")) || bytes.Contains(out, []byte("(Y)")) {
+		t.Errorf("return-type macro args should be blanked: %q", out)
+	}
+}
+
 // TestNormalizeUnpairedNamespaceOpen 未配对的开宏改写为等长匿名 namespace，保持平衡。
 func TestNormalizeUnpairedNamespaceOpen(t *testing.T) {
 	dir := t.TempDir()

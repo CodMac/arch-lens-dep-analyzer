@@ -1127,10 +1127,11 @@ func TestResolverCppMemberTypeFallback(t *testing.T) {
 			t.Errorf("zz.field.run should not resolve via member name as type field")
 		}
 	}
-	// 接收者未知：退化为外部方法 zz.field::run（非源码 field::run() const）。
+	// 接收者未知：退化为裸名外部方法 run（非源码 field::run() const）。
+	// 接收者 `zz.field` 是成员访问表达式，不得作为 QN 前缀（GAP-1）。
 	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "g()" &&
-			r.Target.QualifiedName == "zz.field::run" && r.Target.IsFormExternal
+			r.Target.QualifiedName == "run" && r.Target.IsFormExternal
 	})
 
 	// ELE：field 类型与 const 成员声明（QN 含 const）。

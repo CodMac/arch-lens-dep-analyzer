@@ -152,19 +152,12 @@ func TemplateArgs(raw string) []string {
 	if start < 0 {
 		return nil
 	}
-	depth := 0
+	var depth bracketDepth
 	end := -1
 	for i := start; i < len(raw); i++ {
-		switch raw[i] {
-		case '<':
-			depth++
-		case '>':
-			depth--
-			if depth == 0 {
-				end = i
-			}
-		}
-		if end >= 0 {
+		depth.step(raw[i])
+		if raw[i] == '>' && depth.angle == 0 {
+			end = i
 			break
 		}
 	}
@@ -173,25 +166,62 @@ func TemplateArgs(raw string) []string {
 	}
 	inner := raw[start+1 : end]
 	var out []string
-	depth = 0
+	depth = bracketDepth{}
 	last := 0
 	for i := 0; i < len(inner); i++ {
-		switch inner[i] {
-		case '<':
-			depth++
-		case '>':
-			depth--
-		case ',':
-			if depth == 0 {
-				out = append(out, strings.TrimSpace(inner[last:i]))
-				last = i + 1
-			}
+		depth.step(inner[i])
+		if inner[i] == ',' && depth.topLevel() {
+			out = append(out, strings.TrimSpace(inner[last:i]))
+			last = i + 1
 		}
 	}
 	if last < len(inner) {
 		out = append(out, strings.TrimSpace(inner[last:]))
 	}
 	return out
+}
+
+// bracketDepth 跟踪类型文本中各类括号的嵌套深度。
+// 切分模板实参时，函数类型 `void(A, B)` 内的逗号不属于实参分隔符，
+// 必须同时考虑 ()/[]/{} 深度（GAP-3）。
+type bracketDepth struct {
+	angle, paren, bracket, brace int
+}
+
+func (d *bracketDepth) step(c byte) {
+	switch c {
+	case '(':
+		d.paren++
+	case ')':
+		if d.paren > 0 {
+			d.paren--
+		}
+	case '[':
+		d.bracket++
+	case ']':
+		if d.bracket > 0 {
+			d.bracket--
+		}
+	case '{':
+		d.brace++
+	case '}':
+		if d.brace > 0 {
+			d.brace--
+		}
+	case '<':
+		// 括号内的 < 是表达式比较符，不计入模板尖括号深度。
+		if d.paren == 0 && d.bracket == 0 && d.brace == 0 {
+			d.angle++
+		}
+	case '>':
+		if d.paren == 0 && d.bracket == 0 && d.brace == 0 && d.angle > 0 {
+			d.angle--
+		}
+	}
+}
+
+func (d *bracketDepth) topLevel() bool {
+	return d.angle <= 0 && d.paren <= 0 && d.bracket <= 0 && d.brace <= 0
 }
 
 // PkgOf 返回 QN 的命名空间前缀（按 :: 切分，去掉最后一段）。
@@ -230,6 +260,20 @@ func NewExternalElement(kind model.ElementKind, name, qualifiedName string) *mod
 	}
 }
 
+// isExpressionTypeText 判断类型文本是否为无法静态解析的表达式型类型。
+func isExpressionTypeText(s string) bool {
+	s = strings.TrimSpace(s)
+	for _, kw := range []string{"typename ", "const ", "volatile "} {
+		s = strings.TrimPrefix(s, kw)
+	}
+	for _, p := range []string{"decltype", "declval", "typeof", "__typeof__", "__typeof"} {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // NormalizeTypeText 归一化类型文本（去多余空白、* & 前空格）。
 func NormalizeTypeText(s string) string {
 	s = strings.TrimSpace(s)
@@ -243,6 +287,11 @@ func NormalizeTypeText(s string) string {
 // 例：const std::vector<int>& -> std::vector；Foo*[10] -> Foo
 func BaseTypeName(s string) string {
 	s = NormalizeTypeText(s)
+	// 表达式型类型文本（decltype/declval/typeof）没有可解析的类型名，
+	// 直接返回空，避免把表达式原文当作外部类型 QN（GAP-2）。
+	if isExpressionTypeText(s) {
+		return ""
+	}
 	// 去掉 C 风格的类型关键字前缀：struct Node / enum Color / union U / class C
 	for _, kw := range []string{"struct ", "class ", "enum ", "union "} {
 		s = strings.TrimPrefix(s, kw)

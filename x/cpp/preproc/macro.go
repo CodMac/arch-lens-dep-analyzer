@@ -289,6 +289,105 @@ func (t *macroTable) attrBody(name string, visiting map[string]bool) bool {
 	return false
 }
 
+// isControlFlowObject 判定对象式宏展开后是否为控制流语句（if/for/while/...）。
+// 典型如协程宏 BOOST_ASIO_CORO_YIELD（展开为 for/if）。置空宏名后，
+// 其后的块成为普通复合语句，语法保持完好。
+func (t *macroTable) isControlFlowObject(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroObject {
+		return false
+	}
+	return t.controlFlowBody(info.Body, make(map[string]bool))
+}
+
+// isControlFlowCall 判定函数式宏展开后是否为控制流语句。
+func (t *macroTable) isControlFlowCall(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	return t.controlFlowBody(info.Body, make(map[string]bool))
+}
+
+// controlFlowWords 是展开体前导出现即说明其为控制流语句的关键字。
+var controlFlowWords = map[string]bool{
+	"if": true, "else": true, "while": true, "for": true, "do": true,
+	"switch": true, "goto": true, "return": true, "break": true, "continue": true,
+	"yield": true, "co_yield": true, "co_await": true, "co_return": true,
+}
+
+func (t *macroTable) controlFlowBody(body string, visiting map[string]bool) bool {
+	b := strings.TrimSpace(body)
+	if b == "" {
+		return false
+	}
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	first := b[s:i]
+	if controlFlowWords[first] {
+		return true
+	}
+	// 展开体是另一个宏调用：递归到其展开体。
+	if first != "" && !visiting[first] {
+		if info, ok := t.info[first]; ok {
+			visiting[first] = true
+			defer delete(visiting, first)
+			return t.controlFlowBody(info.Body, visiting)
+		}
+	}
+	return false
+}
+
+// isTypeMacro 判定函数式宏展开后是否为类型（返回类型宏，如
+// BOOST_ASIO_INITFN_AUTO_RESULT_TYPE → ... → typename async_result<...>::return_type）。
+func (t *macroTable) isTypeMacro(name string) bool {
+	return t.typeMacroBody(name, make(map[string]bool))
+}
+
+func (t *macroTable) typeMacroBody(name string, visiting map[string]bool) bool {
+	if visiting[name] {
+		return false
+	}
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	visiting[name] = true
+	defer delete(visiting, name)
+	b := strings.TrimSpace(info.Body)
+	for _, p := range []string{"typename", "decltype", "declval", "auto", "struct ", "class ", "enum ", "union "} {
+		if strings.HasPrefix(b, p) {
+			return true
+		}
+	}
+	// 展开体是另一个宏调用：递归到其展开体。
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	first := b[s:i]
+	if first != "" && t.fn[first] {
+		j := i
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+			j++
+		}
+		if j < len(b) && b[j] == '(' {
+			return t.typeMacroBody(first, visiting)
+		}
+	}
+	return false
+}
+
 // isDeclLike 判定函数式宏的展开体是否为声明（而非语句/表达式），
 // 用于决定带分号的独立宏调用是否可置空。按宏体传递解析。
 func (t *macroTable) isDeclLike(name string) bool {
@@ -407,9 +506,18 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 					blankRange(out, pos+s, pos+i)
 					continue
 				}
+				// 控制流对象宏（协程宏等）仅当其后紧跟块 `{` 时置空：
+				// 置空后块成为普通复合语句；若后接 `;` 则是语句宏，保留调用关系。
+				if table.isControlFlowObject(name) && nextNonSpaceIs(src, pos+i, '{') {
+					blankRange(out, pos+s, pos+i)
+					continue
+				}
 				// 函数式属性宏（如 GUARDED_BY(x) → __attribute__((guarded_by(x)))）：
 				// 整段调用展开后不产生语法，连同实参一并置空。
-				if table.isAttributeCall(name) {
+				// 控制流宏（协程宏等）同样整段置空，其后的块成为普通复合语句。
+				attrCall := table.isAttributeCall(name)
+				cfCall := table.isControlFlowCall(name)
+				if attrCall || cfCall {
 					j := i
 					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
 						j++
@@ -427,7 +535,7 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 								}
 							}
 						}
-						if end > 0 {
+						if end > 0 && (attrCall || nextNonSpaceIs(src, pos+end, '{')) {
 							blankRange(out, pos+s, pos+end)
 							i = end
 						}
@@ -662,9 +770,10 @@ func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, table *macroTabl
 	if i >= eol || src[i] != '(' {
 		return
 	}
+	// 匹配实参右括号，允许跨行（返回类型宏的实参常折行）。
 	depth := 0
 	end := -1
-	for k := i; k < eol; k++ {
+	for k := i; k < len(src) && k-i <= 4096; k++ {
 		switch src[k] {
 		case '(':
 			depth++
@@ -679,6 +788,20 @@ func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, table *macroTabl
 		}
 	}
 	if end < 0 {
+		return
+	}
+	// 返回类型宏：保留宏名作返回类型，仅置空实参，使后续函数名正常解析。
+	if table.isTypeMacro(name) {
+		k := end
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+			k++
+		}
+		if k < len(src) && isIdentChar(src[k]) {
+			blankRange(out, i, end)
+			return
+		}
+	}
+	if end > eol {
 		return
 	}
 	blankRange(out, s, end)
@@ -732,6 +855,18 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		return
 	}
 	multiline := end > eol
+	// 返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE(...) 后跟函数名）：
+	// 保留宏名作返回类型，仅置空实参，使下一行的函数名正常解析（GAP-5）。
+	if table.isTypeMacro(name) {
+		k := end
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+			k++
+		}
+		if k < len(src) && isIdentChar(src[k]) {
+			blankRange(out, i, end)
+			return
+		}
+	}
 	// 实参之后（以右括号所在行为界）：
 	//   - 行尾/注释：属性/告警注解宏，置空；
 	//   - 分号：声明式宏（展开为 struct/typedef/静态常量等）置空并保留分号；
@@ -1000,6 +1135,19 @@ func writeToken(out []byte, pos, width int, tok string) {
 		tok = tok[:width]
 	}
 	copy(out[pos:], tok)
+}
+
+// nextNonSpaceIs 判断 from 起跳过空白（含换行）后的首个字节是否为 c。
+func nextNonSpaceIs(src []byte, from int, c byte) bool {
+	for from < len(src) {
+		switch src[from] {
+		case ' ', '\t', '\r', '\n':
+			from++
+			continue
+		}
+		return src[from] == c
+	}
+	return false
 }
 
 // blankRange 把 [from, to) 置为空格（保留换行）。

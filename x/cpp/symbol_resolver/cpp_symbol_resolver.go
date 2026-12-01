@@ -221,10 +221,12 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 		if t := r.lookupType(gc, fc, e.name); t != nil {
 			return r.lookupConstructor(gc, t, e.argc)
 		}
-		// 兜底：外部函数（保持原有 QN 形态：接收者原文::函数名）。
+		// 兜底：外部函数。仅当接收者是合法限定标识符（A::B）时才拼前缀；
+		// 否则（self_->x、foo().bar()、decltype(...) 等表达式）退化为裸名，
+		// 避免把源码表达式写进 QN（GAP-1）。
 		qn := e.name
-		if txt := exprText(e.recv, src); txt != "" {
-			qn = helper.BuildQN(txt, e.name)
+		if recv := normalizeQualifiedReceiver(exprText(e.recv, src)); recv != "" {
+			qn = helper.BuildQN(recv, e.name)
 		}
 		return helper.NewExternalElement(model.Function, e.name, qn)
 
@@ -247,8 +249,8 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 			// 兜底：按被调用者全名解析为类型（std::runtime_error(...) 等外部类型）。
 			// 不能退回 resolveExpr(wantFunc)：那会把异常类型误判为函数/方法。
 			raw := e.name
-			if txt := exprText(e.recv, src); txt != "" {
-				raw = helper.BuildQN(txt, e.name)
+			if recv := normalizeQualifiedReceiver(exprText(e.recv, src)); recv != "" {
+				raw = helper.BuildQN(recv, e.name)
 			}
 			return r.externalTypeOf(raw)
 		default:
@@ -435,6 +437,33 @@ func exprText(e *expr, src []byte) string {
 		return helper.GetNodeContent(e.node, src)
 	}
 	return e.text
+}
+
+// normalizeQualifiedReceiver 把接收者文本归一化为合法限定标识符（A::B::C）。
+// 若文本含成员访问/调用/下标/花括号/模板等表达式成分，返回 ""，
+// 让调用方退化为裸名，避免把源码表达式写进 QN（GAP-1）。
+func normalizeQualifiedReceiver(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	parts := strings.Split(s, "::")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return ""
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			ok := c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			if !ok && !(i > 0 && c >= '0' && c <= '9') {
+				return ""
+			}
+		}
+		out = append(out, p)
+	}
+	return strings.Join(out, "::")
 }
 
 // =============================================================================
