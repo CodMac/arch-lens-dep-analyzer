@@ -204,6 +204,22 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 		if e.form == formCast && e.typeText != "" {
 			return r.ResolveTypeAt(gc, fc, e.node, e.typeText, model.Class)
 		}
+		// 花括号临时对象作为被调者（`T{}(args)`）：语义是临时对象上的
+		// operator() 调用，不能把 `T{}` 原文当外部函数名写进 QN。
+		if e.form == formNew && e.typeText != "" {
+			t := r.ResolveTypeAt(gc, fc, e.node, e.typeText, model.Class)
+			if t == nil || t.Kind == model.Primitive {
+				return nil
+			}
+			if elem := r.lookupMemberFunc(gc, fc, t, "operator()", r.argCount(node)); elem != nil {
+				return elem
+			}
+			if !t.IsFormExternal {
+				return nil
+			}
+			return helper.NewExternalElement(model.Method, "operator()",
+				helper.BuildQN(t.QualifiedName, "operator()"))
+		}
 		// extractor 传入的是 call_expression 的 function 字段（非整个调用节点），
 		// 此时归一化结果不含实参个数，需从祖先调用节点补齐（重载挑选依赖它）。
 		if e.form != formCall {
@@ -380,6 +396,11 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		return callee
 
 	case "new_expression":
+		return &expr{form: formNew, node: node, typeText: typeNodeName(node.ChildByFieldName("type"), src)}
+
+	case "compound_literal_expression":
+		// C++ 花括号临时对象 `T{...}`：按类型构造处理。作为调用被调者时
+		// （`T{}(args)`）表示临时对象上的 operator() 调用。
 		return &expr{form: formNew, node: node, typeText: typeNodeName(node.ChildByFieldName("type"), src)}
 
 	case "cast_expression":
@@ -1295,6 +1316,11 @@ func lambdaElementOf(fc core.FileContext, node coreast.Node) *model.CodeElement 
 			continue
 		}
 		if entry.Node.Equal(node) {
+			return entry.Element
+		}
+		// 动作遍历可能使用原始树/回补树，节点指针不同但字节区间一致
+		// （投影等长），按区间兜底匹配。
+		if entry.Node.StartByte() == node.StartByte() && entry.Node.EndByte() == node.EndByte() {
 			return entry.Element
 		}
 	}

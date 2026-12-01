@@ -104,4 +104,20 @@ void chained_call() {
     free_fn(1)(2)(3);
 }
 
+/* --- 花括号临时对象调用 T{}(args)：目标为 operator()，不是 T{} 原文 --- */
+struct Functor {
+    int operator()(int x) const { return x; }
+};
+
+int brace_call() {
+    return Functor{}(1);
+}
+
+/* --- 立即调用 lambda：CALL 目标为 Lambda 元素，不是源码原文 --- */
+int iife() {
+    return []() consteval { return 1; }();
+}
+
+int ns_table = []() consteval { return 7; }();
+
 } // namespace act

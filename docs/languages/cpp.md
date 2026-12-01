@@ -324,7 +324,7 @@ Collector 依次遍历三组树根收集元素，`AddDefinition` 按 `QN + Kind 
 - **为什么必须去重**：同一动作节点在多棵树中都存在，直接遍历的重复率实测 caffe 64.9%、cpp-httplib 73.2%、DuckX 69.1%、protobuf 48.9%、cJSON 41.0%、property_tree 28.9%。
 - **为什么键不含 Source/Target**：同一字节区间在不同树中解析出的 Source/Target 一致（`Definitions()` 已合并、resolver 确定性）；若真不一致，取首棵树结果更稳定。
 - **死区**：`#if 0` 区间（`preproc.Result.Dead`）内的动作不产关系；Collector 侧同样跳过死区元素与 include，保证元素与关系口径一致。
-- **关系覆盖**：CALL（自由/成员/构造器，含栈对象构造 `T x(args)` / `T x{args}`）、CREATE、CAST、ASSIGN（含构造器初始化列表与指定初始化 `P p{.x=1}`）、USE（含 `using ns::f;` / `using Base::m;`、`namespace na = ns;`、宏使用 `MACRO(...)` / `MACRO` → MACRO 元素）、THROW；调用表达式模板实参 `make_shared<Foo>()` 产 `TYPE_ARG Foo`。
+- **关系覆盖**：CALL（自由/成员/构造器，含栈对象构造 `T x(args)` / `T x{args}`、花括号临时对象调用 `T{}(args)` → `T::operator()`、立即调用 lambda `[](){...}()` → Lambda 元素）、CREATE、CAST、ASSIGN（含构造器初始化列表与指定初始化 `P p{.x=1}`）、USE（含 `using ns::f;` / `using Base::m;`、`namespace na = ns;`、宏使用 `MACRO(...)` / `MACRO` → MACRO 元素）、THROW；调用表达式模板实参 `make_shared<Foo>()` 产 `TYPE_ARG Foo`。
 - **索引**：`sourceOf` / 声明作用域按文件预构建「按 Start 排序的区间索引」二分定位；项目内 include 按 basename 分桶索引，避免每个动作节点 / include 重复线性扫描全部定义。
 
 ### 5.6 `#if 0` 死区

@@ -350,6 +350,18 @@ func TestExtractorCppActions(t *testing.T) {
 	if chained != 1 {
 		t.Errorf("chained call free_fn(1)(2)(3) CALL count = %d, want 1", chained)
 	}
+	// --- 花括号临时对象调用 T{}(args) → operator() ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::brace_call()" &&
+			r.Target.QualifiedName == "act::Functor::operator()(int) const"
+	})
+	// --- 立即调用 lambda（函数体 / 命名空间作用域变量初始化）→ Lambda 元素 ---
+	for _, src := range []string{"act::iife()", "act::ns_table"} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == src &&
+				r.Target.Kind == model.Lambda
+		})
+	}
 
 	// --- Create + 构造器 CALL ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
