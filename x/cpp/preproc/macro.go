@@ -535,7 +535,7 @@ func normalizeTestMacros(out, src []byte) []byte {
 			pos = eol + 1
 			continue
 		}
-		repl := synthTestFuncDecl(string(line[i+1:end-1]), end-s)
+		repl := synthTestFuncDecl(name, string(line[i+1:end-1]), end-s)
 		if repl == "" {
 			pos = eol + 1
 			continue
@@ -546,15 +546,19 @@ func normalizeTestMacros(out, src []byte) []byte {
 	return out
 }
 
-// synthTestFuncDecl 由测试宏实参生成等长的 `void <name>()` 声明。
+// synthTestFuncDecl 生成等长的 `MACRO <name>()` 声明。
 // width 是原 `MACRO(args)` 的字节长度；无法容纳时返回 ""。
 //
 // 关键约束：Collector 从**原始源码**按 AST 节点字节区间取文本（投影等长特性），
-// 因此生成的函数名必须是原始 args 起始处的**同一段字节**——否则 Collector 会
-// 读到被改写的错位文本（如 `ProductionCode2, IgnoredTes`）。故 name 取 args 的
-// 首个标识符（通常是测试套件名），并保证其字节区间与原文字节一致。
-// args 不以标识符开头（如字符串实参的 TEST_CASE）时返回 ""（跳过改写）。
-func synthTestFuncDecl(args string, width int) string {
+// 因此每个会被读取的节点都必须压在原文的真实字面上：
+//   - 函数名节点对齐到原始 args 首个标识符处（跳过前导空白），Collector 才能
+//     读到正确名字（否则 TEST_F 会读成 `F(FooSui`）；
+//   - 返回类型位置保留宏名本身，作为可识别的合成标记（语义为 void，由 Collector
+//     识别还原），避免读到错位的宏名前缀。
+//
+// name 取 args 的首个标识符（通常是测试套件名）。args 不以标识符开头
+// （如字符串实参的 TEST_CASE）时返回 ""（跳过改写）。
+func synthTestFuncDecl(macroName, args string, width int) string {
 	i := 0
 	for i < len(args) && (args[i] == ' ' || args[i] == '\t') {
 		i++
@@ -567,20 +571,29 @@ func synthTestFuncDecl(args string, width int) string {
 		i++
 	}
 	name := args[s:i]
-	const prefix, suffix = "void ", "()"
-	max := width - len(prefix) - len(suffix)
-	if max < 1 {
+
+	// 前缀 = 宏名 + (1+前导空白) 个空格：名字恰好落在 argsStart+s。
+	prefixLen := len(macroName) + 1 + s
+	const suffix = "()"
+	if prefixLen+len(suffix)+1 > width {
 		return ""
 	}
-	if len(name) > max {
-		name = name[:max]
+	if max := width - prefixLen - len(suffix); len(name) > max {
+		name = name[:max] // 截断后仍读原文该标识符的前缀，合法
 	}
-	repl := prefix + name + suffix
-	for len(repl) < width {
-		repl += " "
+	repl := make([]byte, width)
+	for j := range repl {
+		repl[j] = ' '
 	}
-	return repl
+	copy(repl, macroName)
+	copy(repl[prefixLen:], name)
+	copy(repl[prefixLen+len(name):], suffix)
+	return string(repl)
 }
+
+// IsTestMacroName 报告 name 是否为 normalizeTestMacros 改写的测试框架宏名。
+// 合成函数的返回类型位保留该宏名作为标记，供 Collector 还原为 void。
+func IsTestMacroName(name string) bool { return testMacroNames[name] }
 
 // blankRange 把 [from, to) 置为空格（保留换行）。
 func blankRange(b []byte, from, to int) {

@@ -1164,6 +1164,27 @@ func TestCollectorCppMacro(t *testing.T) {
 	AssertNoDef(t, gc, "macro_in_func()::FUNC_SCOPED_MACRO")
 }
 
+// TestCollectorCppTestMacro 测试框架宏的测试体应恢复为 void 函数：
+// 函数名对齐原始 args 首个标识符（不再出现 F(FooSui / _TEST(... 等错位），
+// 返回类型标记还原为 void，体内局部变量挂在正确函数下。
+func TestCollectorCppTestMacro(t *testing.T) {
+	gc := collectCpp(t, "test_macro")
+
+	for _, tc := range []struct{ fn, local string }{
+		{"PlainSuite()", "plain"},
+		{"FixtureSuite()", "fixed"},
+		{"ParamSuite()", "param"},
+		{"TypedSuite()", "typed"},
+		{"TypedParamSuite()", "typedParam"},
+		{"FixtureSuite$2()", "second"}, // 同套件第二个 TEST_F 按 $N 消歧
+	} {
+		AssertDef(t, gc, tc.fn, model.Function)
+		AssertMores(t, gc, tc.fn, constants.FunctionReturnType, "void")
+		AssertMores(t, gc, tc.fn, constants.FunctionReturnDeclType, "void")
+		AssertDef(t, gc, tc.fn+"::"+tc.local, model.Variable)
+	}
+}
+
 // =============================================================================
 // 17. 条件编译
 // =============================================================================

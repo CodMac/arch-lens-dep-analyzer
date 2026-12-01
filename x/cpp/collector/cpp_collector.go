@@ -2085,6 +2085,13 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 	if rt := returnDeclTypeText(node, src); rt != "" {
 		mores[constants.FunctionReturnDeclType] = rt
 	}
+	// 测试宏合成函数（TEST/TEST_F/...）：返回类型位保留宏名作为标记
+	// （见 preproc.normalizeTestMacros），语义上测试体返回 void。还原标记，
+	// 避免错误元数据与虚假 RETURN 关系。
+	if rt, ok := mores[constants.FunctionReturnType].(string); ok && preproc.IsTestMacroName(rt) {
+		mores[constants.FunctionReturnType] = "void"
+		mores[constants.FunctionReturnDeclType] = "void"
+	}
 
 	// 参数列表
 	fd := findFunctionDeclarator(decl)

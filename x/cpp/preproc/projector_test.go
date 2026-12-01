@@ -205,12 +205,32 @@ func TestTestMacroBody(t *testing.T) {
 	if bytes.Contains(out, []byte("TEST(Suite, Name)")) || bytes.Contains(out, []byte("TEST_F(Foo, Bar)")) {
 		t.Errorf("test macro call should be rewritten: %q", out)
 	}
-	// 函数名取 args 首个标识符（与原始字节一致，保证 Collector 取文本正确）。
-	if !bytes.Contains(out, []byte("void Suite()")) {
-		t.Errorf("expected void Suite(): %q", out)
+	// 保留宏名作返回类型标记；函数名对齐原始 args 首个标识符（Collector 按节点区间读原文）。
+	if !bytes.Contains(out, []byte("TEST Suite()")) {
+		t.Errorf("expected TEST Suite(): %q", out)
 	}
-	if !bytes.Contains(out, []byte("void Foo()")) {
-		t.Errorf("expected void Foo(): %q", out)
+	if !bytes.Contains(out, []byte("TEST_F Foo()")) {
+		t.Errorf("expected TEST_F Foo(): %q", out)
+	}
+}
+
+// TestTestMacroNameAlignment 所有测试宏改写后，函数名必须落在原始 args 首个标识符处，
+// 否则 Collector 按 AST 节点区间读原始源码会得到错位文本（如 TEST_F -> F(FooSui）。
+func TestTestMacroNameAlignment(t *testing.T) {
+	for _, macro := range []string{"TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P"} {
+		src := []byte(macro + "(Suite, Name) {}\n")
+		out := NormalizeMacros(src)
+		if len(out) != len(src) {
+			t.Fatalf("%s: length changed: %d -> %d", macro, len(src), len(out))
+		}
+		s := bytes.Index(out, []byte(macro))
+		if s < 0 {
+			t.Fatalf("%s: macro marker lost: %q", macro, out)
+		}
+		argsStart := s + len(macro) + 1
+		if got := string(out[argsStart : argsStart+len("Suite")]); got != "Suite" {
+			t.Errorf("%s: name at args start = %q, want Suite (out=%q)", macro, got, out)
+		}
 	}
 }
 
