@@ -133,7 +133,23 @@ func runCollect(t *testing.T, impl *core.LanguageImpl, gc core.GlobalContext, ro
 	t.Helper()
 	sched := engine.NewScheduler(4, ParserFactory(impl))
 	absRootPath := absRoot(root)
+
+	// 与引擎 CollectorStage 一致：解析前完成可选预扫（跨文件宏表等）。
+	var prep core.ParsePreparation
+	if preparer, ok := impl.Parser.(core.ParsePreparer); ok {
+		p, err := preparer.Prepare(absRootPath, paths)
+		if err != nil {
+			t.Fatalf("prepare stage: %v", err)
+		}
+		prep = p
+	}
+
 	err := sched.Run(paths, func(path string, p core.Parser) error {
+		if prep != nil {
+			if consumer, ok := p.(core.ParsePreparationConsumer); ok {
+				consumer.SetParsePreparation(prep)
+			}
+		}
 		src, err := p.ParseFile(path)
 		if err != nil {
 			return err

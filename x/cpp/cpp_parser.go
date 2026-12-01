@@ -17,7 +17,14 @@ import (
 )
 
 // CppParserFactory 实现 core.ParserFactory，创建 C/C++ 语言解析器。
+// 同时实现 core.ParsePreparer：在并行解析前预扫文件集，构建跨文件宏表。
 type CppParserFactory struct{}
+
+// Prepare 预扫文件集，构建 include 图与「文件 → 翻译单元可见宏表」。
+// 产物只读，供各 Parser 并发查询。
+func (f *CppParserFactory) Prepare(root string, files []string) (core.ParsePreparation, error) {
+	return preproc.BuildMacroIndex(root, files), nil
+}
 
 // NewParser 创建一个 C/C++ parser 实例。
 func (f *CppParserFactory) NewParser() core.Parser {
@@ -25,7 +32,15 @@ func (f *CppParserFactory) NewParser() core.Parser {
 }
 
 type cppParser struct {
-	parser *sitter.Parser
+	parser     *sitter.Parser
+	macroIndex *preproc.MacroIndex
+}
+
+// SetParsePreparation 接收预扫产物（core.ParsePreparationConsumer）。
+func (p *cppParser) SetParsePreparation(prep core.ParsePreparation) {
+	if idx, ok := prep.(*preproc.MacroIndex); ok {
+		p.macroIndex = idx
+	}
 }
 
 // ParseFile 解析指定路径的 C/C++ 源文件。
@@ -50,9 +65,22 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 		return nil, err
 	}
 
+	// 当前文件在自身翻译单元内可见的宏表（跨文件预扫产物）。
+	// 宏跟随 TU（文件 + 传递 include），用于识别定义在其他头文件中的宏。
+	var macros, global map[string]preproc.MacroInfo
+	if p.macroIndex != nil {
+		macros = p.macroIndex.ForFile(path)
+		global = p.macroIndex.Global()
+	}
+
 	// 条件编译投影：把未选中的 #if 分支按字节置空格（等长），
 	// 避免预处理分支劈裂语法结构导致 root-level ERROR。
-	proj := preproc.Project(content)
+	proj := preproc.ProjectWithOptions(content, preproc.Options{
+		Pass:         preproc.PassFirst,
+		KeepIncludes: true,
+		Macros:       macros,
+		GlobalMacros: global,
+	})
 
 	// 原始树：始终解析一次。
 	//   - 用于退化检测（替代 projDegraded 内部的二次解析）
@@ -60,7 +88,7 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	//     保留全部分支体，rawTree 即「全分支树」，供 Collector/Extractor 补齐
 	//   - 需做与投影树相同的类型注解宏归一化，否则 `struct GTEST_API_ Foo`
 	//     会被解析成函数，产生错误元素（两棵树必须同口径）
-	rawSrc := preproc.NormalizeMacros(content)
+	rawSrc := preproc.NormalizeMacrosWith(content, macros, global)
 	rawTree := p.parser.Parse(rawSrc, nil)
 	if rawTree == nil {
 		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
@@ -106,6 +134,8 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 					Pass:         preproc.PassFirst,
 					Branch:       branch,
 					KeepIncludes: true,
+					Macros:       macros,
+					GlobalMacros: global,
 				})
 				if altTree := p.parser.Parse(alt.Source, nil); altTree != nil {
 					sf.AddAltRoot(altTree)

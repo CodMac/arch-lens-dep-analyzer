@@ -38,6 +38,12 @@ type Options struct {
 	// KeepIncludes 为 true 时保留未选中分支中的 #include/#define/#undef/#pragma 行。
 	// 默认 true：保证 IMPORT 关系完整。
 	KeepIncludes bool
+	// Macros 是当前文件翻译单元可见的宏表（跨文件预扫产物）。
+	// 为 nil 时仅使用单文件启发式识别宏。
+	Macros map[string]MacroInfo
+	// GlobalMacros 是项目级宏并集兜底：头文件作为片段被包含时，自身可能不
+	// include 定义宏的头，单文件 TU 会漏掉这些宏。
+	GlobalMacros map[string]MacroInfo
 }
 
 // DefaultOptions 返回默认选项：首分支 + 保留 include。
@@ -147,7 +153,7 @@ func ProjectWithOptions(src []byte, opts Options) Result {
 	sortRegions(dropped)
 	sortRegions(dead)
 
-	out, anns := normalizeTypeMacros(out)
+	out, anns := normalizeTypeMacros(out, opts.Macros, opts.GlobalMacros)
 
 	return Result{Source: out, Regions: regions, Dropped: dropped, Dead: dead, MacroAnns: anns}
 }

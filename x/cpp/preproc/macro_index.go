@@ -1,0 +1,402 @@
+package preproc
+
+import (
+	"bytes"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// MacroKind 宏种类。
+type MacroKind int
+
+const (
+	// MacroObject 对象式宏（NAME）。
+	MacroObject MacroKind = iota
+	// MacroFunction 函数式宏（NAME(...)）。
+	MacroFunction
+)
+
+// MacroShape 宏展开体的语法形状。
+// 仅用于选择「等长置换」策略，不做真正展开。
+type MacroShape int
+
+const (
+	// ShapeOther 未归类的展开体（保持现状，交由结构启发式处理）。
+	ShapeOther MacroShape = iota
+	// ShapeEmpty 空展开体。
+	ShapeEmpty
+	// ShapeAttribute 纯属性/限定符（inline/static/extern/...）。
+	ShapeAttribute
+	// ShapeNamespaceOpen 命名空间开宏（`inline namespace X {`）。
+	ShapeNamespaceOpen
+	// ShapeBraceOpen 普通块开宏（`{`）。
+	ShapeBraceOpen
+	// ShapeBraceClose 块闭宏（`}`）。
+	ShapeBraceClose
+)
+
+// MacroInfo 描述一个宏定义。
+type MacroInfo struct {
+	Name       string
+	Kind       MacroKind
+	Body       string // 去续行/注释后的展开体，仅用于形状判定
+	Shape      MacroShape
+	BraceDelta int // Body 中 `{` 数 - `}` 数
+	DefFile    string
+}
+
+// MacroIndex 是跨文件预扫产物：每个文件在自身翻译单元（含传递 include）内可见的宏表。
+// 构建后只读，可被多个 Parser 并发查询。
+//
+// 另提供全局宏表：头文件常作为片段被包含进某个 TU，自身并不 include 定义宏的
+// 头（如 asio 的 impl/*.hpp 依赖外层 TU 已 include config.hpp）。按单文件 TU
+// 计算会漏掉这类宏，故以「全局并集」作为兜底（宏名在项目内具有唯一性，
+// 过近似只会多置空宏 token，不会误伤真实标识符）。
+type MacroIndex struct {
+	byFile map[string]map[string]MacroInfo
+	global map[string]MacroInfo
+}
+
+// ForFile 返回指定文件可见的宏表（只读）。path 可为绝对或相对路径。
+func (idx *MacroIndex) ForFile(p string) map[string]MacroInfo {
+	if idx == nil {
+		return nil
+	}
+	return idx.byFile[normalizeMacroPath(p)]
+}
+
+// Global 返回项目级宏并集（兜底头文件片段场景）。
+func (idx *MacroIndex) Global() map[string]MacroInfo {
+	if idx == nil {
+		return nil
+	}
+	return idx.global
+}
+
+// =============================================================================
+// 构建
+// =============================================================================
+
+type macroEventKind int
+
+const (
+	evDefine macroEventKind = iota
+	evUndef
+	evInclude
+)
+
+type macroEvent struct {
+	kind   macroEventKind
+	name   string
+	info   MacroInfo
+	target string // 已解析的 include 目标（绝对路径）
+}
+
+// BuildMacroIndex 预扫文件集，构建「文件 → 翻译单元可见宏表」。
+//
+// 语义对齐 C/C++ 预处理：
+//   - 宏跟随翻译单元（文件 + 传递 include），不受 namespace 作用域约束；
+//   - 按文本顺序生效（#define 覆盖、#undef 撤销、#include 在该点合并）；
+//   - 条件编译分支按「多收」处理（所有分支的 #define/#include 都纳入），
+//     与投影阶段一致，宁可多置空也不漏。
+//
+// include 解析：引号形式先查同目录，再按路径后缀匹配已知文件集；
+// 尖括号形式仅做后缀匹配（项目内头文件），系统头不在文件集内则忽略。
+func BuildMacroIndex(root string, files []string) *MacroIndex {
+	norm := make([]string, 0, len(files))
+	fileSet := make(map[string]bool, len(files))
+	byBase := make(map[string][]string)
+	for _, f := range files {
+		n := normalizeMacroPath(f)
+		if fileSet[n] {
+			continue
+		}
+		fileSet[n] = true
+		norm = append(norm, n)
+		base := n
+		if i := strings.LastIndex(base, "/"); i >= 0 {
+			base = base[i+1:]
+		}
+		byBase[base] = append(byBase[base], n)
+	}
+	for b := range byBase {
+		sort.Strings(byBase[b])
+	}
+
+	events := make(map[string][]macroEvent, len(norm))
+	for _, f := range norm {
+		content, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		events[f] = scanMacroEvents(f, content, fileSet, byBase)
+	}
+
+	sort.Strings(norm)
+
+	b := &macroBuilder{events: events, memo: make(map[string]map[string]MacroInfo, len(norm))}
+	idx := &MacroIndex{
+		byFile: make(map[string]map[string]MacroInfo, len(norm)),
+		global: make(map[string]MacroInfo),
+	}
+	for _, f := range norm {
+		m := b.macrosFor(f, make(map[string]bool))
+		idx.byFile[f] = m
+		// 全局并集：按文件排序顺序合并，保证确定性（后者覆盖前者）。
+		for name, info := range m {
+			idx.global[name] = info
+		}
+	}
+	return idx
+}
+
+type macroBuilder struct {
+	events map[string][]macroEvent
+	memo   map[string]map[string]MacroInfo
+}
+
+// macrosFor 返回文件在翻译单元内可见的宏表（含传递 include）。
+// 按事件顺序合并；环通过 visiting 截断。结果按文件记忆化（只读共享）。
+func (b *macroBuilder) macrosFor(file string, visiting map[string]bool) map[string]MacroInfo {
+	if m, ok := b.memo[file]; ok {
+		return m
+	}
+	if visiting[file] {
+		return nil
+	}
+	visiting[file] = true
+
+	out := make(map[string]MacroInfo)
+	for _, ev := range b.events[file] {
+		switch ev.kind {
+		case evDefine:
+			out[ev.name] = ev.info
+		case evUndef:
+			delete(out, ev.name)
+		case evInclude:
+			if ev.target == "" {
+				continue
+			}
+			for name, info := range b.macrosFor(ev.target, visiting) {
+				out[name] = info
+			}
+		}
+	}
+
+	delete(visiting, file)
+	b.memo[file] = out
+	return out
+}
+
+// =============================================================================
+// 单文件扫描
+// =============================================================================
+
+var (
+	defineLineRe  = regexp.MustCompile(`^#[ \t]*define[ \t]+([A-Za-z_]\w*)(\([^)]*\))?[ \t]*(.*)$`)
+	undefLineRe   = regexp.MustCompile(`^#[ \t]*undef[ \t]+([A-Za-z_]\w*)`)
+	includeLineRe = regexp.MustCompile(`^#[ \t]*include[ \t]*[<"]([^>"]+)[>"]`)
+)
+
+// scanMacroEvents 逐逻辑行扫描 #define/#undef/#include，保持文本顺序。
+func scanMacroEvents(file string, content []byte, fileSet map[string]bool, byBase map[string][]string) []macroEvent {
+	var evs []macroEvent
+	for _, ll := range logicalLines(content) {
+		if !strings.HasPrefix(ll.text, "#") {
+			continue
+		}
+		if m := defineLineRe.FindStringSubmatch(ll.text); m != nil {
+			name := m[1]
+			params := m[2]
+			body := stripMacroComments(m[3])
+			shape, delta := classifyMacroBody(body)
+			kind := MacroObject
+			if params != "" {
+				kind = MacroFunction
+			}
+			evs = append(evs, macroEvent{
+				kind: evDefine,
+				name: name,
+				info: MacroInfo{
+					Name: name, Kind: kind, Body: body,
+					Shape: shape, BraceDelta: delta, DefFile: file,
+				},
+			})
+			continue
+		}
+		if m := undefLineRe.FindStringSubmatch(ll.text); m != nil {
+			evs = append(evs, macroEvent{kind: evUndef, name: m[1]})
+			continue
+		}
+		if m := includeLineRe.FindStringSubmatch(ll.text); m != nil {
+			evs = append(evs, macroEvent{
+				kind:   evInclude,
+				target: resolveIncludePath(file, m[1], fileSet, byBase),
+			})
+		}
+	}
+	return evs
+}
+
+// logicalLine 是合并续行后的逻辑行（起始字节偏移 + 文本）。
+type logicalLine struct {
+	start int
+	text  string
+}
+
+// logicalLines 按行切分并合并 `\` 续行，跳过块注释。
+// 仅用于宏/指令扫描，不追求完整词法正确性。
+func logicalLines(content []byte) []logicalLine {
+	var out []logicalLine
+	pos := 0
+	inBlock := false
+	for pos < len(content) {
+		eol := bytes.IndexByte(content[pos:], '\n')
+		if eol < 0 {
+			eol = len(content)
+		} else {
+			eol += pos
+		}
+		raw := content[pos:eol]
+
+		if inBlock {
+			if j := bytes.Index(raw, []byte("*/")); j >= 0 {
+				inBlock = false
+				raw = raw[j+2:]
+			} else {
+				pos = eol + 1
+				continue
+			}
+		}
+		t := bytes.TrimSpace(raw)
+		if bytes.HasPrefix(t, []byte("/*")) {
+			if j := bytes.Index(t, []byte("*/")); j >= 0 {
+				t = bytes.TrimSpace(t[j+2:])
+			} else {
+				inBlock = true
+				pos = eol + 1
+				continue
+			}
+		}
+
+		start := pos
+		text := string(t)
+		for strings.HasSuffix(strings.TrimRight(text, " \t\r"), "\\") && eol < len(content) {
+			text = strings.TrimRight(text, " \t\r")
+			text = text[:len(text)-1]
+			pos = eol + 1
+			eol = bytes.IndexByte(content[pos:], '\n')
+			if eol < 0 {
+				eol = len(content)
+			} else {
+				eol += pos
+			}
+			text += " " + string(bytes.TrimSpace(content[pos:eol]))
+		}
+		out = append(out, logicalLine{start: start, text: text})
+		pos = eol + 1
+	}
+	return out
+}
+
+// stripMacroComments 去掉宏体中的行注释与块注释（块注释跨行部分按已合并文本处理）。
+func stripMacroComments(body string) string {
+	for {
+		i := strings.Index(body, "/*")
+		if i < 0 {
+			break
+		}
+		j := strings.Index(body[i+2:], "*/")
+		if j < 0 {
+			body = body[:i]
+			break
+		}
+		body = body[:i] + " " + body[i+2+j+2:]
+	}
+	if i := strings.Index(body, "//"); i >= 0 {
+		body = body[:i]
+	}
+	return strings.TrimSpace(body)
+}
+
+// classifyMacroBody 归类展开体形状并计算括号净增量。
+func classifyMacroBody(body string) (MacroShape, int) {
+	b := strings.TrimSpace(body)
+	delta := strings.Count(b, "{") - strings.Count(b, "}")
+	if b == "" {
+		return ShapeEmpty, 0
+	}
+	if strings.Contains(b, "namespace") && strings.HasSuffix(b, "{") {
+		return ShapeNamespaceOpen, delta
+	}
+	if strings.HasSuffix(b, "{") {
+		return ShapeBraceOpen, delta
+	}
+	if strings.HasPrefix(b, "}") {
+		return ShapeBraceClose, delta
+	}
+	if isAttributeBody(b) {
+		return ShapeAttribute, delta
+	}
+	return ShapeOther, delta
+}
+
+// attributeWords 是纯属性/限定符宏体允许出现的词。
+var attributeWords = map[string]bool{
+	"inline": true, "static": true, "extern": true, "constexpr": true,
+	"consteval": true, "constinit": true, "virtual": true, "explicit": true,
+	"friend": true, "const": true, "volatile": true, "noexcept": true,
+	"__attribute__": true, "__declspec": true,
+}
+
+// isAttributeBody 判断展开体是否只由属性/限定符组成。
+func isAttributeBody(b string) bool {
+	for _, tok := range strings.Fields(b) {
+		tok = strings.Trim(tok, "()")
+		if tok == "" {
+			continue
+		}
+		if !attributeWords[tok] {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveIncludePath 解析 include 目标为已知文件集中的绝对路径。
+func resolveIncludePath(from, raw string, fileSet map[string]bool, byBase map[string][]string) string {
+	raw = strings.ReplaceAll(raw, "\\", "/")
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	// 引号形式先查包含文件所在目录（这里不区分引号/尖括号，同目录优先无害）。
+	if !strings.HasPrefix(raw, "/") {
+		cand := path.Clean(path.Join(path.Dir(from), raw))
+		if fileSet[cand] {
+			return cand
+		}
+	}
+	base := raw
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	for _, cand := range byBase[base] {
+		if cand == raw || strings.HasSuffix(cand, "/"+raw) {
+			return cand
+		}
+	}
+	return ""
+}
+
+// normalizeMacroPath 统一为绝对、'/' 分隔路径。
+func normalizeMacroPath(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return filepath.ToSlash(p)
+}

@@ -1185,6 +1185,21 @@ func TestCollectorCppTestMacro(t *testing.T) {
 	}
 }
 
+// TestCollectorCppMacroIndex 跨头文件命名空间开关宏：宏定义在 .h、使用在 .cpp。
+// 预扫宏表后成对开关宏被置空，AST 正常解析（不产生 namespace()/class() 假函数）。
+// 宏打开的命名空间层级不建模（宏导致的信息缺失，可接受）。
+func TestCollectorCppMacroIndex(t *testing.T) {
+	gc := collectCpp(t, "macro_index")
+
+	AssertDef(t, gc, "Widget", model.Struct)
+	AssertDef(t, gc, "Widget::value", model.Field)
+	AssertDef(t, gc, "use()", model.Function)
+	AssertDef(t, gc, "use()::local", model.Variable)
+
+	AssertNoDef(t, gc, "namespace()")
+	AssertNoDef(t, gc, "class()")
+}
+
 // =============================================================================
 // 17. 条件编译
 // =============================================================================

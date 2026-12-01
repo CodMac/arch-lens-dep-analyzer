@@ -33,12 +33,18 @@ var (
 // `struct GTEST_API_ Foo` 会被 tree-sitter 解析成函数定义，产生错误的元素与 QN。
 // 与投影树的归一化口径一致，保证两棵树的字节坐标可比较。
 func NormalizeMacros(src []byte) []byte {
-	out, _ := normalizeTypeMacros(src)
+	return NormalizeMacrosWith(src, nil, nil)
+}
+
+// NormalizeMacrosWith 与 NormalizeMacros 相同，额外使用翻译单元宏表与全局宏并集
+// （跨文件预扫产物）识别宏 token。两者均为 nil 时退化为单文件启发式。
+func NormalizeMacrosWith(src []byte, macros, global map[string]MacroInfo) []byte {
+	out, _ := normalizeTypeMacros(src, macros, global)
 	return out
 }
 
 // normalizeTypeMacros 置空类型注解宏，返回等长新切片与归一化记录。
-func normalizeTypeMacros(src []byte) ([]byte, []MacroAnn) {
+func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byte, []MacroAnn) {
 	var anns []MacroAnn
 
 	out := typeMacroBeforeRe.ReplaceAllFunc(src, func(m []byte) []byte {
@@ -59,7 +65,7 @@ func normalizeTypeMacros(src []byte) ([]byte, []MacroAnn) {
 	})
 	out = normalizeProtoMacros(out)
 	out = normalizeTypeNameFunctionMacros(out)
-	out = normalizeStatementMacros(out)
+	out = normalizeStatementMacros(out, macros, global)
 	out = normalizeTestMacros(out, src)
 	return out, anns
 }
@@ -124,13 +130,37 @@ func normalizeTypeNameFunctionMacros(src []byte) []byte {
 // 把独占一行的宏名置空后，语句恢复为普通表达式/空语句，真实函数得以正确解析。
 //
 // 仅处理「整行只有宏名（可带注释）」的形态，不触碰 `MACRO x;` 等同行用法。
-func normalizeStatementMacros(src []byte) []byte {
+func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) []byte {
 	objMacros := objectMacroNames(src)
 	fnMacros := functionMacroNames(src)
+	// 合并翻译单元宏表 + 项目级并集（跨文件预扫产物）：宏可能定义在被 include
+	// 的头文件中，本文件看不到 #define；头文件作为片段时还可能依赖外层 TU。
+	mergeMacroKinds := func(m map[string]MacroInfo) {
+		for name, info := range m {
+			if info.Kind == MacroFunction {
+				fnMacros[name] = true
+			} else {
+				objMacros[name] = true
+			}
+		}
+	}
+	mergeMacroKinds(macros)
+	mergeMacroKinds(global)
+	lookupMacro := func(name string) (MacroInfo, bool) {
+		if info, ok := macros[name]; ok {
+			return info, true
+		}
+		info, ok := global[name]
+		return info, ok
+	}
 	// 即便本文件没有 #define，注解宏也可能定义在被包含的头文件中，
 	// 故仍需逐行做「宏名形态」兜底（见 isMacroLikeName）。
 	out := make([]byte, len(src))
 	copy(out, src)
+
+	// 1) 整行只有对象式宏名：语句宏 / 命名空间开关宏。
+	// 依据宏体括号增量配对开/闭，保证置空后花括号仍然平衡。
+	blankStandaloneMacros(out, src, objMacros, lookupMacro)
 
 	pos := 0
 	for pos < len(src) {
@@ -139,13 +169,6 @@ func normalizeStatementMacros(src []byte) []byte {
 			eol = len(src)
 		} else {
 			eol += pos
-		}
-		line := src[pos:eol]
-		// 1) 整行只有对象式宏名：语句宏（EXPECT_ABORT_BEGIN）。
-		if name := standaloneMacroName(line); name != "" && objMacros[name] {
-			if i := bytes.Index(line, []byte(name)); i >= 0 {
-				blankRange(out, pos+i, pos+i+len(name))
-			}
 		}
 		// 2) 行首对象式宏序列 + 内置/限定类型：可见性/属性宏（GTEST_NO_INLINE_）。
 		blankLeadingObjectMacros(out, src, pos, eol, objMacros)
@@ -594,6 +617,112 @@ func synthTestFuncDecl(macroName, args string, width int) string {
 // IsTestMacroName 报告 name 是否为 normalizeTestMacros 改写的测试框架宏名。
 // 合成函数的返回类型位保留该宏名作为标记，供 Collector 还原为 void。
 func IsTestMacroName(name string) bool { return testMacroNames[name] }
+
+// standaloneMacroOcc 是「独占一行的对象式宏」出现点。
+type standaloneMacroOcc struct {
+	pos   int // 宏名起始字节
+	name  string
+	shape MacroShape
+	delta int
+}
+
+// blankStandaloneMacros 处理独占一行的对象式宏。
+//
+// 约束：Collector 按 AST 节点区间读**原始源码**取文本，宏展开体（如
+// `namespace mi {`）在原始源码对应位置并不存在，直接写出会让节点读到错位文本。
+// 因此这里只做「等长置空 + 括号平衡修复」，不写出宏体：
+//   - 普通宏（空/属性/语句体）：置空；
+//   - 开/闭宏按出现顺序配对：成对则一起置空（丢弃包装层）；
+//   - 未配对的开宏改写为 `namespace{`/`{`，未配对的闭宏改写为 `}`，
+//     保证花括号平衡、语法不因置空而破坏。
+//
+// 代价：宏打开的命名空间层级不建模（属于「宏导致的信息缺失」，可接受）。
+func blankStandaloneMacros(out, src []byte, known map[string]bool, lookup func(string) (MacroInfo, bool)) {
+	var occs []standaloneMacroOcc
+	pos := 0
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		line := src[pos:eol]
+		if name := standaloneMacroName(line); name != "" && known[name] {
+			info, ok := lookup(name)
+			if ok && info.Kind == MacroFunction {
+				pos = eol + 1
+				continue
+			}
+			i := bytes.Index(line, []byte(name))
+			if i >= 0 {
+				shape, delta := ShapeEmpty, 0
+				if ok {
+					shape, delta = info.Shape, info.BraceDelta
+				}
+				occs = append(occs, standaloneMacroOcc{pos: pos + i, name: name, shape: shape, delta: delta})
+			}
+		}
+		pos = eol + 1
+	}
+	if len(occs) == 0 {
+		return
+	}
+
+	paired := make([]bool, len(occs))
+	replace := make(map[int]MacroShape)
+	var stack []int
+	for i, o := range occs {
+		switch {
+		case o.delta > 0:
+			stack = append(stack, i)
+		case o.delta < 0:
+			if len(stack) > 0 {
+				j := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				paired[i], paired[j] = true, true
+			} else {
+				replace[i] = ShapeBraceClose
+			}
+		default:
+			paired[i] = true
+		}
+	}
+	for _, j := range stack {
+		replace[j] = occs[j].shape
+	}
+
+	for i, o := range occs {
+		if paired[i] {
+			blankRange(out, o.pos, o.pos+len(o.name))
+			continue
+		}
+		switch replace[i] {
+		case ShapeNamespaceOpen:
+			// 未配对的开宏必须补回一个块，否则字面 `}` 会悬空。
+			if len(o.name) >= len("namespace{") {
+				writeToken(out, o.pos, len(o.name), "namespace{")
+			} else {
+				writeToken(out, o.pos, len(o.name), "{")
+			}
+		case ShapeBraceOpen:
+			writeToken(out, o.pos, len(o.name), "{")
+		case ShapeBraceClose:
+			writeToken(out, o.pos, len(o.name), "}")
+		default:
+			blankRange(out, o.pos, o.pos+len(o.name))
+		}
+	}
+}
+
+// writeToken 在 [pos, pos+width) 内写入等长 token（先置空，再复制，超出截断）。
+func writeToken(out []byte, pos, width int, tok string) {
+	blankRange(out, pos, pos+width)
+	if len(tok) > width {
+		tok = tok[:width]
+	}
+	copy(out[pos:], tok)
+}
 
 // blankRange 把 [from, to) 置为空格（保留换行）。
 func blankRange(b []byte, from, to int) {

@@ -41,6 +41,17 @@ func (s *CollectorStage) Concurrent() bool { return true }
 func (s *CollectorStage) Execute(ec *EngineContext) error {
 	absRoot, _ := filepath.Abs(ec.Config.RootPath)
 
+	// 可选预扫：语言实现可基于完整文件集构建跨文件只读索引
+	// （如 C/C++ 的 include 图与宏表），在并行解析前完成一次。
+	var prep core.ParsePreparation
+	if preparer, ok := ec.Impl.Parser.(core.ParsePreparer); ok {
+		p, err := preparer.Prepare(absRoot, ec.Config.FilePaths)
+		if err != nil {
+			return err
+		}
+		prep = p
+	}
+
 	var mu sync.Mutex
 	var pending []collectedFile
 
@@ -48,6 +59,11 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 		relPath := relPathOf(absRoot, path)
 		start := time.Now()
 
+		if prep != nil {
+			if consumer, ok := p.(core.ParsePreparationConsumer); ok {
+				consumer.SetParsePreparation(prep)
+			}
+		}
 		src, err := p.ParseFile(path)
 		if err != nil {
 			ec.markFileFailure(relPath, "collector", err, time.Since(start))
