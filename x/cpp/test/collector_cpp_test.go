@@ -500,10 +500,28 @@ func TestCollectorCppTemplate(t *testing.T) {
 	AssertNoDef(t, gc, "Box<int>")
 	AssertNoDef(t, gc, "Box<T*>")
 	AssertNoDef(t, gc, "Box<int>$2")
+	// 特化声明原文聚合到主模板元素
+	AssertMores(t, gc, "Box", constants.TemplateSpecializations, []string{"Box<int>", "Box<T*>"})
+	// 特化成员可区分所属特化
+	AssertMores(t, gc, "Box::int_value", constants.TemplateIsSpecialization, true)
+	AssertMores(t, gc, "Box::int_value", constants.TemplateSpecializationArgs, []string{"int"})
+	AssertMores(t, gc, "Box::ptr_value", constants.TemplateIsSpecialization, true)
+	AssertMores(t, gc, "Box::ptr_value", constants.TemplateSpecializationArgs, []string{"T*"})
+	// 主模板成员不带特化标记
+	if _, ok := AssertDef(t, gc, "Box::value", model.Field).GetMores()[constants.TemplateIsSpecialization]; ok {
+		t.Errorf("Box::value should not carry %s", constants.TemplateIsSpecialization)
+	}
 
 	// 函数模板显式特化：QN 剥离实参
 	AssertDef(t, gc, "identity(int)", model.Function)
 	AssertNoDef(t, gc, "identity<int>(int)")
+	AssertMores(t, gc, "identity(int)", constants.TemplateIsSpecialization, true)
+	AssertMores(t, gc, "identity(int)", constants.TemplateSpecializationArgs, []string{"int"})
+
+	// 模板实例化：变量/字段记录实参
+	AssertDef(t, gc, "box_int_var", model.Variable)
+	AssertMores(t, gc, "box_int_var", constants.TemplateArgs, []string{"int"})
+	AssertMores(t, gc, "Holder::inner", constants.TemplateArgs, []string{"int"})
 
 	// 别名模板
 	AssertDef(t, gc, "BoxAlias", model.Type)
@@ -2379,6 +2397,7 @@ var cppElementInventory = map[string][]string{
 		"FIELD|Box::int_value|collector/cpp/template/tpl.cpp",
 		"FIELD|Box::ptr_value|collector/cpp/template/tpl.cpp",
 		"FIELD|Box::value|collector/cpp/template/tpl.cpp",
+		"FIELD|Holder::inner|collector/cpp/template/tpl.cpp",
 		"FIELD|Map::key|collector/cpp/template/tpl.cpp",
 		"FIELD|Map::val|collector/cpp/template/tpl.cpp",
 		"FIELD|Tuple::size|collector/cpp/template/tpl.cpp",
@@ -2390,11 +2409,13 @@ var cppElementInventory = map[string][]string{
 		"METHOD_DECL|Box::put(T)|collector/cpp/template/tpl.cpp",
 		"METHOD|Box::put(T)|collector/cpp/template/tpl.cpp",
 		"STRUCT|Box|collector/cpp/template/tpl.cpp",
+		"STRUCT|Holder|collector/cpp/template/tpl.cpp",
 		"STRUCT|Map|collector/cpp/template/tpl.cpp",
 		"STRUCT|Tuple|collector/cpp/template/tpl.cpp",
 		"TYPE|BoxAlias|collector/cpp/template/tpl.cpp",
 		"TYPE|Small|collector/cpp/template/tpl.cpp",
 		"VARIABLE|Box::put(T)::v|collector/cpp/template/tpl.cpp",
+		"VARIABLE|box_int_var|collector/cpp/template/tpl.cpp",
 		"VARIABLE|constrained_func(T)::v|collector/cpp/template/tpl.cpp",
 		"VARIABLE|count_args(Ts...)::args|collector/cpp/template/tpl.cpp",
 		"VARIABLE|identity(T)::v|collector/cpp/template/tpl.cpp",

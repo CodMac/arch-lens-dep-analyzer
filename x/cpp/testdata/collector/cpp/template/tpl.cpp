@@ -67,3 +67,10 @@ template <typename T>
 void Box<T>::put(T v) {
     value = v;
 }
+
+/* 模板实例化：变量/字段记录实参 */
+Box<int> box_int_var;
+
+struct Holder {
+    Box<int> inner;
+};

@@ -142,6 +142,16 @@ const (
 	NamespaceName = "cpp.namespace"
 	// TemplateParams 模板参数声明原文 -> string
 	TemplateParams = "cpp.template.params"
+	// TemplateArgs 模板实参列表（类型/函数特化或变量实例化）-> []string
+	TemplateArgs = "cpp.template.args"
+	// TemplateIsSpecialization 是否为显式/偏特化 -> bool
+	TemplateIsSpecialization = "cpp.template.is_specialization"
+	// TemplateSpecializations 主模板元素上记录其全部特化声明原文
+	// （如 ["Box<int>", "Box<T*>"]）-> []string
+	TemplateSpecializations = "cpp.template.specializations"
+	// TemplateSpecializationArgs 特化成员所属特化的模板实参
+	// （如 Box<int> 的成员记 ["int"]、Box<T*> 记 ["T*"]）-> []string
+	TemplateSpecializationArgs = "cpp.template.specialization_args"
 	// Condition 元素所在条件编译分支（如 #ifdef X / #ifndef Y / #else / #elif Z）-> string
 	Condition = "cpp.condition"
 	// Visibility 成员可见性 (public/private/protected) -> string

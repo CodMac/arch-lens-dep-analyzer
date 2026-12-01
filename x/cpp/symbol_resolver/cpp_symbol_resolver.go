@@ -682,6 +682,13 @@ func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileConte
 		return nil
 	}
 	base := helper.BaseTypeName(raw)
+	// auto / decltype 占位符：从初始化表达式推导声明类型。
+	// `auto s = make(); s.run()` 否则只能靠短名碰运气命中。
+	if base == "auto" || strings.HasPrefix(base, "decltype") {
+		if t := r.deducePlaceholderType(gc, fc, v); t != nil {
+			return t
+		}
+	}
 	if t := r.lookupType(gc, fc, base); t != nil {
 		return t
 	}
@@ -700,6 +707,61 @@ func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileConte
 		return nil
 	}
 	return helper.NewExternalElement(model.Class, base, base)
+}
+
+// deducePlaceholderType 从变量初始化表达式推导 auto/decltype 的声明类型。
+// 仅处理有初始化器的变量/字段；推导失败返回 nil，由调用方按占位符兜底。
+func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement) *model.CodeElement {
+	if v == nil || fc == nil {
+		return nil
+	}
+	entry, ok := gc.FindByQualifiedName(v.QualifiedName)
+	if !ok || entry.Node == nil {
+		return nil
+	}
+	src := *fc.SourceBytes()
+	init := initializerNodeOf(entry.Node, v.Name, src)
+	if init == nil {
+		return nil
+	}
+	return r.typeOf(gc, fc, r.normalize(init, src))
+}
+
+// initializerNodeOf 在声明节点中定位名为 varName 的声明器的初始化表达式。
+func initializerNodeOf(node coreast.Node, varName string, src []byte) coreast.Node {
+	var found coreast.Node
+	var walk func(n coreast.Node)
+	walk = func(n coreast.Node) {
+		if n == nil || found != nil {
+			return
+		}
+		if n.Kind() == "init_declarator" {
+			if d := n.ChildByFieldName("declarator"); d != nil &&
+				declaratorBaseName(helper.GetNodeContent(d, src)) == varName {
+				if val := n.ChildByFieldName("value"); val != nil {
+					found = val
+					return
+				}
+			}
+		}
+		for i := 0; i < n.NamedChildCount(); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	walk(node)
+	return found
+}
+
+// declaratorBaseName 取声明器文本中的标识符名（剥离 * / & / 数组 / 参数列表）。
+func declaratorBaseName(text string) string {
+	text = strings.TrimSpace(text)
+	text = strings.TrimLeft(text, "*& \t")
+	for i, ch := range text {
+		if ch == '(' || ch == '[' || ch == '=' || ch == ' ' || ch == '\t' {
+			return text[:i]
+		}
+	}
+	return text
 }
 
 // declaredTypeWithArgs 优先返回带模板实参的声明类型文本。

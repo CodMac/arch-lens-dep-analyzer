@@ -138,7 +138,7 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 
 	// Step 2: 递归收集定义
 	nameOccurrence := make(map[string]int)
-	c.collectBasicDefinitions(root, fCtx, "", "", nameOccurrence)
+	c.collectBasicDefinitions(root, fCtx, "", "", nil, nameOccurrence)
 
 	// Step 2b: 原始树补元素。投影树只保留每组一个分支，嵌套/其余分支的符号
 	// 不在其中；原始树保留 preproc_* 节点与全部分支体，可补齐。
@@ -148,7 +148,7 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	if rp, ok := src.(interface{ RawRoot() coreast.Node }); ok {
 		rawRoot = rp.RawRoot()
 		if rawRoot != nil {
-			c.collectBasicDefinitions(rawRoot, fCtx, "", "", make(map[string]int))
+			c.collectBasicDefinitions(rawRoot, fCtx, "", "", nil, make(map[string]int))
 		}
 	}
 
@@ -156,7 +156,7 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	if ap, ok := src.(interface{ AltRoots() []coreast.Node }); ok {
 		for _, altRoot := range ap.AltRoots() {
 			if altRoot != nil {
-				c.collectBasicDefinitions(altRoot, fCtx, "", "", make(map[string]int))
+				c.collectBasicDefinitions(altRoot, fCtx, "", "", nil, make(map[string]int))
 			}
 		}
 	}
@@ -562,7 +562,7 @@ func (c *Collector) handleModuleDirective(node coreast.Node, fCtx core.FileConte
 
 // collectBasicDefinitions 递归收集定义。
 // currentQN 为当前作用域 QN；tmplParams 为模板参数原文。
-func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, occurrences map[string]int) {
+func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, occurrences map[string]int) {
 	if node == nil {
 		return
 	}
@@ -572,7 +572,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	// 不产类成员元素；但需记录友元目标（供 FRIEND 关系），并把友元函数声明
 	// 注册为命名空间级 FunctionDecl（它不是类成员）。
 	if node.Kind() == "friend_declaration" {
-		c.collectFriendDeclaration(node, fCtx, currentQN, tmplParams)
+		c.collectFriendDeclaration(node, fCtx, currentQN, tmplParams, specArgs)
 		return
 	}
 
@@ -591,7 +591,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	// for 初始化声明、range-for 循环变量都只在该语句内可见，必须挂到
 	// 语句主执行体的 ScopeBlock 下，否则会泄漏到外层函数并导致 USE 误绑定。
 	if isControlFlowScope(node.Kind()) {
-		if c.collectControlFlowScope(node, fCtx, currentQN, tmplParams, occurrences) {
+		if c.collectControlFlowScope(node, fCtx, currentQN, tmplParams, specArgs, occurrences) {
 			return
 		}
 	}
@@ -610,7 +610,13 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 			if ch.Kind() == "template_parameter_list" {
 				continue
 			}
-			c.collectBasicDefinitions(ch, fCtx, currentQN, params, childOcc)
+			// 特化：声明名含模板实参（Box<int> / Box<T*>）即为显式或偏特化，
+			// 其实参向下传递给成员，使成员可区分所属特化。
+			childSpec := specializationArgsOf(ch, src)
+			if childSpec == nil && params == "<>" {
+				childSpec = []string{}
+			}
+			c.collectBasicDefinitions(ch, fCtx, currentQN, params, childSpec, childOcc)
 		}
 		return
 	}
@@ -627,7 +633,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 
 	// C++17 嵌套 namespace（namespace a::b::c）：为每个前缀创建真实 namespace 元素，
 	// 否则只产最内层元素，层级边缺失且 Namespace→File 指向不存在的中间层。
-	if node.Kind() == "namespace_definition" && c.collectNestedNamespace(node, fCtx, currentQN, tmplParams) {
+	if node.Kind() == "namespace_definition" && c.collectNestedNamespace(node, fCtx, currentQN, tmplParams, specArgs) {
 		return
 	}
 
@@ -638,6 +644,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 			for i := range items {
 				it := &items[i]
 				c.assignQN(it, currentQN, occurrences, src)
+				markTemplateMeta(it.elem, node, src, tmplParams, specArgs, fCtx)
 				it.elem.Path = fCtx.FilePath()
 				it.elem.Location = helper.ExtractLocation(node, fCtx.FilePath())
 				if cond != "" {
@@ -664,7 +671,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 				scopeQN := items[0].elem.QualifiedName
 				childOcc := make(map[string]int)
 				for i := 0; i < node.ChildCount(); i++ {
-					c.collectBasicDefinitions(node.Child(i), fCtx, scopeQN, tmplParams, childOcc)
+					c.collectBasicDefinitions(node.Child(i), fCtx, scopeQN, tmplParams, specArgs, childOcc)
 				}
 				return
 			}
@@ -675,7 +682,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 				for _, carrier := range carriers {
 					childOcc := make(map[string]int)
 					for i := 0; i < node.ChildCount(); i++ {
-						c.collectBasicDefinitions(node.Child(i), fCtx, carrier, tmplParams, childOcc)
+						c.collectBasicDefinitions(node.Child(i), fCtx, carrier, tmplParams, specArgs, childOcc)
 					}
 				}
 				return
@@ -684,7 +691,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	}
 
 	for i := 0; i < node.ChildCount(); i++ {
-		c.collectBasicDefinitions(node.Child(i), fCtx, currentQN, tmplParams, occurrences)
+		c.collectBasicDefinitions(node.Child(i), fCtx, currentQN, tmplParams, specArgs, occurrences)
 	}
 }
 
@@ -1107,7 +1114,7 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 // collectNestedNamespace 处理 C++17 嵌套 namespace 语法（namespace a::b::c）。
 // 为每个前缀创建 namespace 元素（ParentQN 指向上一级），再以最内层 QN 递归子元素。
 // 返回 false 表示不是嵌套形态，交由通用流程处理。
-func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string) bool {
+func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string) bool {
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil || nameNode.Kind() != "nested_namespace_specifier" {
 		return false
@@ -1150,7 +1157,7 @@ func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileCont
 		if ch.Kind() == "nested_namespace_specifier" {
 			continue
 		}
-		c.collectBasicDefinitions(ch, fCtx, innermost, tmplParams, childOcc)
+		c.collectBasicDefinitions(ch, fCtx, innermost, tmplParams, specArgs, childOcc)
 	}
 	return true
 }
@@ -1596,7 +1603,7 @@ func isBodyLike(kind string) bool {
 // collectControlFlowScope 把语句内的声明挂到主执行体的 ScopeBlock 下。
 // 先处理主执行体（创建语句体块，编号与原先一致），再把其余子节点按其性质
 // 分派：分支体/嵌套语句留在外层作用域，声明/参数/循环变量挂到块下。
-func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, occurrences map[string]int) bool {
+func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, occurrences map[string]int) bool {
 	body := primaryBody(node)
 	if body == nil {
 		return false
@@ -1605,7 +1612,7 @@ func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileCon
 	// 直接推出块 QN，避免依赖 Definitions 查找（跨树补元素时 AddDefinition
 	// 会按 QN 去重，第二棵树新建的块条目不会入库）。
 	before := occurrences["#block"]
-	c.collectBasicDefinitions(body, fCtx, currentQN, tmplParams, occurrences)
+	c.collectBasicDefinitions(body, fCtx, currentQN, tmplParams, specArgs, occurrences)
 	if occurrences["#block"] == before {
 		return false
 	}
@@ -1639,10 +1646,10 @@ func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileCon
 		if isBodyLike(ch.Kind()) {
 			// 分支体/嵌套语句仍属外层作用域，必须沿用外层 occurrences，
 			// 否则块序号会从 1 重新计数并与已有块 QN 冲突。
-			c.collectBasicDefinitions(ch, fCtx, currentQN, tmplParams, occurrences)
+			c.collectBasicDefinitions(ch, fCtx, currentQN, tmplParams, specArgs, occurrences)
 			continue
 		}
-		c.collectBasicDefinitions(ch, fCtx, blockQN, tmplParams, childOcc)
+		c.collectBasicDefinitions(ch, fCtx, blockQN, tmplParams, specArgs, childOcc)
 	}
 	return true
 }
@@ -1651,7 +1658,7 @@ func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileCon
 //   - friend class/struct X;  → 记录友元类型文本
 //   - friend <decl>;          → 记录友元函数 "名(签名)"，并在命名空间作用域
 //     注册 FunctionDecl（友元函数不是类成员）
-func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string) {
+func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string) {
 	src := *fCtx.SourceBytes()
 	var friendType, friendFunc, friendName string
 	var innerDecl coreast.Node
@@ -1692,7 +1699,7 @@ func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileCo
 	// 非限定友元函数声明注入最近的命名空间作用域（成为真实 FunctionDecl）；
 	// 限定友元（friend void Z::g();）声明的是别的类的成员，不能当自由函数注册。
 	if innerDecl != nil && friendName != "" && !strings.Contains(friendName, helper.QNSep) {
-		c.collectBasicDefinitions(innerDecl, fCtx, helper.PkgOf(currentQN), tmplParams, make(map[string]int))
+		c.collectBasicDefinitions(innerDecl, fCtx, helper.PkgOf(currentQN), tmplParams, specArgs, make(map[string]int))
 	}
 }
 
@@ -2220,7 +2227,11 @@ func scanModifiers(node coreast.Node, src []byte, mods *[]string, isVirtual *boo
 func (c *Collector) enrichVariable(elem *model.CodeElement, node coreast.Node, src []byte) {
 	mores := elem.GetMores()
 	if t := node.ChildByFieldName("type"); t != nil {
-		mores[constants.VariableRawType] = normalizeTypeText(helper.GetNodeContent(t, src))
+		raw := normalizeTypeText(helper.GetNodeContent(t, src))
+		mores[constants.VariableRawType] = raw
+		if args := helper.TemplateArgs(raw); len(args) > 0 {
+			mores[constants.TemplateArgs] = args
+		}
 	}
 	if dt := declTypeText(node, elem.Name, src); dt != "" {
 		mores[constants.VariableDeclType] = dt
@@ -2518,7 +2529,11 @@ func hasInitializer(node coreast.Node) bool {
 func (c *Collector) enrichField(elem *model.CodeElement, node coreast.Node, src []byte) {
 	mores := elem.GetMores()
 	if t := node.ChildByFieldName("type"); t != nil {
-		mores[constants.FieldRawType] = normalizeTypeText(helper.GetNodeContent(t, src))
+		raw := normalizeTypeText(helper.GetNodeContent(t, src))
+		mores[constants.FieldRawType] = raw
+		if args := helper.TemplateArgs(raw); len(args) > 0 {
+			mores[constants.TemplateArgs] = args
+		}
 	}
 	if dt := declTypeText(node, elem.Name, src); dt != "" {
 		mores[constants.FieldDeclType] = dt
@@ -2770,6 +2785,98 @@ func (c *Collector) linkLambdaInitializer(elem *model.CodeElement, entry *core.D
 			return
 		}
 	}
+}
+
+// markTemplateMeta 记录模板特化/实例化元数据：
+//   - cpp.template.specializations：主模板元素上聚合其全部特化声明原文
+//     （Box 记 ["Box<int>", "Box<T*>"]）
+//   - cpp.template.is_specialization：特化声明及其成员标记为来自特化
+//   - cpp.template.specialization_args：特化成员的所属特化实参
+//     （Box<int> 的成员记 ["int"]、Box<T*> 记 ["T*"]）
+//
+// QN 仍剥离实参（特化并入主模板元素），故特化声明元素本身会被同 QN 去重；
+// 其元数据聚合到已存在的主模板元素上，成员元数据随 specArgs 向下传递。
+func markTemplateMeta(elem *model.CodeElement, node coreast.Node, src []byte, tmplParams string, specArgs []string, fCtx core.FileContext) {
+	if elem == nil || node == nil {
+		return
+	}
+	mores := elem.GetMores()
+
+	// 本节点即特化声明：把原文聚合到同 QN 的存活元素（主模板）上。
+	if name := templateDeclName(node, src); name != "" {
+		if args := helper.TemplateArgs(name); len(args) > 0 {
+			mores[constants.TemplateIsSpecialization] = true
+			mores[constants.TemplateSpecializationArgs] = args
+			if fCtx != nil {
+				if existing, ok := fCtx.FindByQualifiedName(elem.QualifiedName); ok &&
+					existing.Element != nil && existing.Element != elem &&
+					existing.Element.Kind == elem.Kind {
+					appendTemplateSpecialization(existing.Element, name)
+				}
+			}
+		}
+	}
+
+	// 特化声明自身/其成员：标记来源并记录所属特化实参。
+	if specArgs != nil {
+		mores[constants.TemplateIsSpecialization] = true
+		if len(specArgs) > 0 {
+			mores[constants.TemplateSpecializationArgs] = specArgs
+		}
+	}
+}
+
+// specializationArgsOf 取模板声明内层声明的模板实参（Box<int> -> ["int"]）；
+// 非特化声明返回 nil。
+func specializationArgsOf(node coreast.Node, src []byte) []string {
+	if node == nil {
+		return nil
+	}
+	args := helper.TemplateArgs(templateDeclName(node, src))
+	if len(args) == 0 {
+		return nil
+	}
+	return args
+}
+
+// appendTemplateSpecialization 把特化声明原文追加到主模板元素的聚合列表（去重）。
+func appendTemplateSpecialization(elem *model.CodeElement, name string) {
+	mores := elem.GetMores()
+	var list []string
+	if v, ok := mores[constants.TemplateSpecializations].([]string); ok {
+		list = v
+	}
+	for _, s := range list {
+		if s == name {
+			return
+		}
+	}
+	mores[constants.TemplateSpecializations] = append(list, name)
+}
+
+// templateDeclName 取声明实体的原始名称文本（可能含模板实参）。
+func templateDeclName(node coreast.Node, src []byte) string {
+	switch node.Kind() {
+	case "class_specifier", "struct_specifier", "union_specifier", "enum_specifier":
+		if n := node.ChildByFieldName("name"); n != nil {
+			return helper.GetNodeContent(n, src)
+		}
+	case "function_definition", "declaration":
+		decl := node.ChildByFieldName("declarator")
+		if decl == nil {
+			return ""
+		}
+		// 显式特化的函数名是 template_function 节点（identity<int>）。
+		if decl.Kind() == "template_function" {
+			return helper.GetNodeContent(decl, src)
+		}
+		if d := findFunctionDeclarator(decl); d != nil {
+			if inner := d.ChildByFieldName("declarator"); inner != nil {
+				return helper.GetNodeContent(inner, src)
+			}
+		}
+	}
+	return ""
 }
 
 // enrichType 记录 typedef/using 别名的底层类型（供 Binder 解析别名链）。

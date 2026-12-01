@@ -403,6 +403,26 @@ func TestResolverCppSmartPtr(t *testing.T) {
 	}
 }
 
+// TestResolverCppAutoDeduce 覆盖 auto/decltype 占位符声明类型推导：
+// auto s = make(); s.run() 按返回类型 Svc 解析，而非退化为短名碰运气。
+func TestResolverCppAutoDeduce(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/auto_deduce")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, target := range []string{"ad::Svc::run()", "ad::Svc::value() const"} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "ad::use_auto()" &&
+				r.Target.QualifiedName == target
+		})
+	}
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "ad::use_auto_new()" &&
+			r.Target.QualifiedName == "ad::Svc::run()"
+	})
+}
+
 // TestResolverCppExternal 覆盖外部符号兜底：外部类型/方法、模板变量不产依赖。
 func TestResolverCppExternal(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/external", "external.cpp")
@@ -1147,14 +1167,14 @@ func TestResolverCppBoundaryForms(t *testing.T) {
 			r.Target.QualifiedName == "Svc::run()" && !r.Target.IsFormExternal
 	})
 
-	// auto 不推导：s.run() 退化为外部方法 s::run（LevelRaw 可见）。
+	// auto 推导：s = makeSvc() 的返回类型为 Svc，s.run() 归属 Svc::run。
 	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "autoVar()" &&
 			r.Target.QualifiedName == "makeSvc()"
 	})
 	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "autoVar()" &&
-			r.Target.QualifiedName == "s::run" && r.Target.IsFormExternal
+			r.Target.QualifiedName == "Svc::run()" && !r.Target.IsFormExternal
 	})
 
 	// 成员函数指针形参名是 pm（非 Svc::*pm），(s->*pm)() 使用该变量。

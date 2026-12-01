@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、**统一口径**、**能力边界总表**与**路标规划**。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5514 行 = 2019 元素 + 3495 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5555 行 = 2032 元素 + 3523 关系，LevelBalanced）锚定。
 >
 > 本文档是后续优化的**基线与方向参考**：§7.1 固定语义口径，§7.2 是唯一的 Gap 清单（按影响排优先级），§7.3 是路标。修改实现后须同步本文件与 golden。
 
@@ -67,6 +67,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 - 可变参数记 `...`。
 - `f(void)` 等价无参 → `f()`。
 - 模板实参**从 QN 中剥离**（`Box<int>::run` → `Box::run`），模板参数原文记 `cpp.template.params`。
+- 模板实例化/特化元数据（不拆元素）：变量/字段声明类型中的实参记 `cpp.template.args`（`Box<int> b` → `["int"]`）；主模板元素聚合全部特化声明原文 `cpp.template.specializations`（`Box` → `["Box<int>", "Box<T*>"]`）；特化声明及其成员记 `cpp.template.is_specialization=true`，成员另记所属特化实参 `cpp.template.specialization_args`（`Box<int>` 的成员 → `["int"]`）。
 
 ### 2.2 匿名 struct / union 的承载规则
 
@@ -478,9 +479,9 @@ type expr struct {
 | P1 | Binder / 索引 | **无 include 可见性（per-TU）** | 别名/类型查找全局生效，不检查 `#include` 关系；跨 TU 同名符号可能互相可见。与 §2.3.2 同源，属索引层设计边界 | 已知边界。路标 Phase 1：按 include 图裁剪可见性（先做头文件→源文件的直接可见集） |
 | P1 | Resolver | **外部类型链式断开** | 接收者为外部类型（如 `std::vector<T>::begin()`）时返回类型无源码符号，链断开退回短名；直接成员调用仍按外部类型归属（`vec.push_back()` → `std::vector::push_back`） | 已知边界。路标 Phase 1：内置常见容器/字符串的返回类型表（`std::string` / `std::vector` 等） |
 | P3 | Extractor | **非成员运算符重载不建模** | 成员二元运算符（`a + b` → `T::operator+`）已建模为 CALL；自由函数形式 `operator+(A,B)` 仍不产 CALL。转换运算符目标类型记为返回类型并产 RETURN | 既定边界 |
-| P2 | Collector | **模板实例化不区分** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素；QN 剥离模板实参 | 既定边界。路标 Phase 2（可选）：模板实参记 `cpp.template.args` 供度量，不拆元素 |
-| P2 | Collector | **模板特化不单独建模** | 显式/偏特化 QN 剥离实参后与主模板同 QN，成员并入主模板（不产 `$N`）；特化自身实参与成员归属无法区分 | 既定边界。路标 Phase 2：特化记 `cpp.template.is_specialization` + 实参原文 |
-| P2 | Resolver | **auto/decltype 不推导** | `auto s = make(); s.run()` 靠文件短名唯一「碰巧」命中 `Svc::run`；同名方法存在时误命中 | 已知边界。路标 Phase 2：从初始化表达式推导 auto 的声明类型 |
+| P3 | Collector | **模板实例化仍共用元素** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素，QN 剥离模板实参；实例化实参记 `cpp.template.args` 供度量，不拆元素 | 既定边界 |
+| P3 | Collector | **模板特化不单独建模** | 显式/偏特化与主模板同 QN、成员并入主模板（不产 `$N`）；主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization` + `specialization_args` 以区分归属 | 既定边界 |
+| P3 | Resolver | **auto/decltype 推导边界** | 从变量初始化表达式推导占位符声明类型（`auto s = make()` → `Svc`）；无初始化器、推导失败或 `decltype(expr)` 无对应初始化器时回退短名查找 | 已知边界 |
 | P3 | Parser | **多遍解析成本** | 原始树有 ERROR 的文件仍需解析 N+1 遍；极端头文件（单文件 23 分支）耗时线性放大（raw 无 ERROR 时已跳过） | 已接受。路标 Phase 3：按需分支枚举 |
 | P3 | Parser | **字符串实参测试宏** | doctest `TEST_CASE("...") { ... }` 的宏体仍为文件级块，内部 lambda/局部变量无容器；仅「首参为标识符」的 `TEST`/`TEST_F`/`TEST_P` 可安全改写 | 已知限制。路标 Phase 3：以字符串实参生成稳定函数名并保留字节映射 |
 | P3 | Collector | **`= default` / `= delete`** | 无函数体，Kind 保持定义语义（Method），额外记 `cpp.is_declaration=true`，并分别记 `is_defaulted` / `is_deleted` | 既定口径，非缺陷 |
@@ -503,7 +504,7 @@ type expr struct {
 | 阶段 | 目标 | 条目 | 验收 |
 |---|---|---|---|
 | **Phase 1（P1：正确性与覆盖）** | 消除可能漏边/错边的系统性边界 | 原始树 ERROR 容错；include 可见性（per-TU 直接可见集）；外部容器/字符串返回类型表 | LevelRaw 探针在六项目上无新增悬空/错边；golden 差异逐行可归因 |
-| **Phase 2（P2：精度）** | 提升类型/调用解析精度 | 模板特化标记；auto/decltype 推导 | 对应专项测试 + golden 增量可解释 |
+| **Phase 2（P2：精度）** | 提升类型/调用解析精度 | 已完成（2026-11-30）：模板实例化/特化元数据；auto/decltype 初始化表达式推导 | 对应专项测试 + golden 增量可解释 |
 | **Phase 3（P3：打磨）** | 降低成本与边角限制 | 多遍解析按需化；字符串实参测试宏；其他 P3 条目按需 | 性能不回归、行为不变 |
 
 > 路标不是承诺排期，而是**优化方向与优先级基线**。新增 Gap 必须先归入 §7.2 并定级，再决定是否进入当前阶段。
@@ -527,9 +528,9 @@ type expr struct {
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2019 元素 + 3495 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 136 / NAMESPACE 103 / CLASS 34 / STRUCT 177 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 242 / FUNCTION 198 / FUNCTION_DECL 81 / METHOD 89 / METHOD_DECL 112 / VARIABLE 561 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2238 / USE 405 / ASSIGN 231 / TYPE_ARG 156 / CALL 107 / IMPL_LINK 93 / PARAMETER 82 / IMPORT 49 / RETURN 46 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 8 / THROW 7 / OVERRIDE 3 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2032 元素 + 3523 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 137 / NAMESPACE 104 / CLASS 34 / STRUCT 179 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 243 / FUNCTION 200 / FUNCTION_DECL 82 / METHOD 91 / METHOD_DECL 112 / VARIABLE 564 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2255 / USE 405 / ASSIGN 233 / TYPE_ARG 158 / CALL 112 / IMPL_LINK 93 / PARAMETER 82 / IMPORT 49 / RETURN 47 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 9 / THROW 7 / OVERRIDE 3 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -557,7 +558,7 @@ type expr struct {
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
-  | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参）、别名模板、concept |
+  | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参，主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization`/`specialization_args`）、变量/字段实例化实参 `cpp.template.args`、别名模板、concept |
   | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final；断言 `cpp.class.superclass`（纯基类名）与 `cpp.class.base_specs`（含 virtual/access 原文）、`cpp.class.is_final`、`cpp.function.is_override`/`is_final` |
   | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值；断言 `cpp.enum.underlying`（unsigned char / short / int）与 `cpp.enum_constant.value`（0 / 255 / -1 / `1 << 0` / `F_READ \| F_WRITE`） |
   | `TestCollectorCppTypedefUsing` | typedef 基础/指针/引用/数组/函数指针/多声明器/链式、using、别名模板、匿名 struct 承载、具名 tag 与 typedef 同名共存 |
@@ -622,7 +623,7 @@ type expr struct {
   | `TestCollectorCppDisplayFields` | 展示层三字段：namespace 层级、嵌套类型 TypeQN、自由函数无宿主、跨文件类外定义、File 三字段空 |
   | `TestCollectorCppDisplayFieldsEdge` | 展示层三字段边界：三层 namespace / C++17 嵌套 / inline / 匿名 / 重开归一、三层嵌套类型、union/enum、模板嵌套、typedef 与匿名承载、局部类型（方法内/自由函数/块/lambda/局部套局部）、跨文件类外定义（有/无 namespace 块）、纯 C、`extern "C"`、运算符、`= default` |
   | `TestCollectorCppDisplayFieldsInvariant` | 横切不变量（遍历全部 collector 样例 903 元素 / 42 文件）：File 三字段空、NamespaceQN 必为真实 namespace、EnclosingQN == ParentQN（namespace 侧剥离 `$N`）、TypeQN 必为具名类型（同 QN 跨 Kind 时按全部 Kind 判定）且是展示层 QN 的段边界前缀、TypeQN 不得是函数 QN |
-  | `TestCollectorCppElementInventory` | 逐目录断言元素集合（Kind\|QN\|Path）与审计基线完全一致（23 组 903 元素），缺失或新增均失败 |
+  | `TestCollectorCppElementInventory` | 逐目录断言元素集合（Kind\|QN\|Path）与审计基线完全一致（23 组 906 元素），缺失或新增均失败 |
   | `TestCollectorCppCrossFileSameQN` | 跨文件同 QN+Kind 共存（`dup_files/a.cpp` 与 `b.cpp` 各定义 `main()`），全局索引按 Path 维度保留两者 |
   | `TestResolverCppLambdaVar` | lambda 变量调用、立即调用 lambda |
   | `TestResolverCppCast` | C 风格 + static/dynamic/const/reinterpret_cast、`(void)` 抑制 |
@@ -634,8 +635,9 @@ type expr struct {
   | `TestResolverCppUsingAlias` | using 声明 / 命名空间别名参与解析（函数/变量/类型 + `na::f()`） |
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
-  | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 边界约定 |
+  | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |
   | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run` |
+  | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |
   | `TestBinderCppFunctionPointerAlias` | 函数指针别名不退化：`typedef void (*cb_t)(int)` 的别名自身即类型，变量 `type_with_qn` 指向别名 |
   | `TestResolverCppLocalVariableShadowsFunction` | 局部 lambda 变量遮蔽同名函数：`f()` 命中局部 Lambda，不回退其它文件的 `f(Color)` |
   | `TestBinderCppConceptNotAlias` | concept 不进别名表、不产 `underlying_with_qn`；同名类型引用不被约束表达式污染 |

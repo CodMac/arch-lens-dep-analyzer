@@ -38,7 +38,7 @@ int smartPtr() {
 
 Svc makeSvc();
 
-/* auto 推导：s.run() 依赖文件短名/全局查找。 */
+/* auto 推导：s = makeSvc() 的返回类型为 Svc，s.run() 归属 Svc::run。 */
 int autoVar() {
     auto s = makeSvc();
     return s.run();
