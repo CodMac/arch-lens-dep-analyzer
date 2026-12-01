@@ -3,6 +3,7 @@ package preproc
 import (
 	"bytes"
 	"regexp"
+	"strings"
 )
 
 // 类型注解宏：位于 class/struct/enum/union 关键字与类型名之间（或类型名之后），
@@ -131,38 +132,22 @@ func normalizeTypeNameFunctionMacros(src []byte) []byte {
 //
 // 仅处理「整行只有宏名（可带注释）」的形态，不触碰 `MACRO x;` 等同行用法。
 func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) []byte {
-	objMacros := objectMacroNames(src)
-	fnMacros := functionMacroNames(src)
-	// 合并翻译单元宏表 + 项目级并集（跨文件预扫产物）：宏可能定义在被 include
-	// 的头文件中，本文件看不到 #define；头文件作为片段时还可能依赖外层 TU。
-	mergeMacroKinds := func(m map[string]MacroInfo) {
-		for name, info := range m {
-			if info.Kind == MacroFunction {
-				fnMacros[name] = true
-			} else {
-				objMacros[name] = true
-			}
-		}
-	}
-	mergeMacroKinds(macros)
-	mergeMacroKinds(global)
-	lookupMacro := func(name string) (MacroInfo, bool) {
-		if info, ok := macros[name]; ok {
-			return info, true
-		}
-		info, ok := global[name]
-		return info, ok
-	}
+	table := newMacroTable(src, macros, global)
 	// 即便本文件没有 #define，注解宏也可能定义在被包含的头文件中，
 	// 故仍需逐行做「宏名形态」兜底（见 isMacroLikeName）。
 	out := make([]byte, len(src))
 	copy(out, src)
 
+	// 0) 已知「空展开/纯属性」对象式宏：展开后不产生任何语法，直接置空最安全，
+	//    与出现位置无关。覆盖行首可见性宏、行中属性宏、参数尾注解宏等全部形态。
+	blankAttributeObjectMacros(out, src, table)
+
 	// 1) 整行只有对象式宏名：语句宏 / 命名空间开关宏。
 	// 依据宏体括号增量配对开/闭，保证置空后花括号仍然平衡。
-	blankStandaloneMacros(out, src, objMacros, lookupMacro)
+	blankStandaloneMacros(out, src, table)
 
 	pos := 0
+	inDirective := false
 	for pos < len(src) {
 		eol := bytes.IndexByte(src[pos:], '\n')
 		if eol < 0 {
@@ -170,19 +155,290 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 		} else {
 			eol += pos
 		}
+		line := src[pos:eol]
+		// 预处理指令行及其续行整体跳过，避免把宏体当作代码置空。
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
 		// 2) 行首对象式宏序列 + 内置/限定类型：可见性/属性宏（GTEST_NO_INLINE_）。
-		blankLeadingObjectMacros(out, src, pos, eol, objMacros)
+		blankLeadingObjectMacros(out, src, pos, eol, table)
 		// 3) 限定符 + 函数式宏（返回类型宏，GTEST_ADD_REF_(...)）。
-		blankQualifiedFunctionMacro(out, src, pos, eol, fnMacros)
+		blankQualifiedFunctionMacro(out, src, pos, eol, table)
 		// 4) 整行只有一个函数式宏调用：语句宏（GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)）。
-		blankStandaloneFunctionMacro(out, src, pos, eol, fnMacros)
+		blankStandaloneFunctionMacro(out, src, pos, eol, table)
 		// 5) 紧邻 operator 之前的对象式宏（PUGIXML_FUNCTION operator&&）。
-		blankObjectMacroBeforeOperator(out, src, pos, eol, objMacros)
+		blankObjectMacroBeforeOperator(out, src, pos, eol, table)
 		// 6) 函数声明符之后的尾随宏（`f(...) PUGIXML_NOEXCEPT {`）。
-		blankTrailingMacroAfterParen(out, src, pos, eol, objMacros)
+		blankTrailingMacroAfterParen(out, src, pos, eol, table)
 		pos = eol + 1
 	}
 	return out
+}
+
+// macroTable 汇总「单文件启发式 + 翻译单元宏表 + 项目级并集」，供各处归一化
+// 统一查询宏名、种类与展开体形状，避免各归一化函数各自维护 name-only 集合。
+type macroTable struct {
+	obj      map[string]bool
+	fn       map[string]bool
+	info     map[string]MacroInfo
+	declMemo map[string]bool
+}
+
+func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable {
+	t := &macroTable{
+		obj:      make(map[string]bool),
+		fn:       make(map[string]bool),
+		info:     make(map[string]MacroInfo),
+		declMemo: make(map[string]bool),
+	}
+	for name := range objectMacroNames(src) {
+		t.obj[name] = true
+	}
+	for name := range functionMacroNames(src) {
+		t.fn[name] = true
+	}
+	// 翻译单元宏表优先于单文件启发式；项目级并集兜底头文件片段场景。
+	merge := func(m map[string]MacroInfo) {
+		for name, info := range m {
+			if info.Kind == MacroFunction {
+				t.fn[name] = true
+				delete(t.obj, name)
+			} else {
+				t.obj[name] = true
+				delete(t.fn, name)
+			}
+			t.info[name] = info
+		}
+	}
+	merge(macros)
+	merge(global)
+	return t
+}
+
+func (t *macroTable) isFunction(name string) bool { return t.fn[name] }
+
+// isObject 判定 name 是否按对象式宏处理：已知对象宏，或未知但形如宏名。
+// 已知函数式宏一律返回 false。
+func (t *macroTable) isObject(name string) bool {
+	if t.fn[name] {
+		return false
+	}
+	return t.obj[name] || isMacroLikeName(name)
+}
+
+func (t *macroTable) lookup(name string) (MacroInfo, bool) {
+	info, ok := t.info[name]
+	return info, ok
+}
+
+// isAttributeObject 判定 name 是否为「空展开/纯属性」的对象式宏。
+// 这类宏展开后不产生任何语法，任意位置置空都不改变语义。
+func (t *macroTable) isAttributeObject(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroObject {
+		return false
+	}
+	return info.Shape == ShapeEmpty || info.Shape == ShapeAttribute
+}
+
+// isAttributeCall 判定函数式宏的展开体（传递解析）是否为空/纯属性。
+// 这类宏调用展开后不产生语法，整段置空是安全的。
+func (t *macroTable) isAttributeCall(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	return t.attrBody(name, make(map[string]bool))
+}
+
+func (t *macroTable) attrBody(name string, visiting map[string]bool) bool {
+	if visiting[name] {
+		return false
+	}
+	info, ok := t.info[name]
+	if !ok {
+		return false
+	}
+	visiting[name] = true
+	defer delete(visiting, name)
+	b := strings.TrimSpace(info.Body)
+	if b == "" || isAttributeBody(b) {
+		return true
+	}
+	// 展开体是另一个函数式宏调用：递归到其展开体。
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	first := b[s:i]
+	if first != "" && t.fn[first] {
+		j := i
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+			j++
+		}
+		if j < len(b) && b[j] == '(' {
+			return t.attrBody(first, visiting)
+		}
+	}
+	return false
+}
+
+// isDeclLike 判定函数式宏的展开体是否为声明（而非语句/表达式），
+// 用于决定带分号的独立宏调用是否可置空。按宏体传递解析。
+func (t *macroTable) isDeclLike(name string) bool {
+	return t.declLike(name, make(map[string]bool))
+}
+
+func (t *macroTable) declLike(name string, visiting map[string]bool) bool {
+	if v, ok := t.declMemo[name]; ok {
+		return v
+	}
+	if visiting[name] {
+		return false
+	}
+	info, ok := t.info[name]
+	if !ok {
+		return false
+	}
+	visiting[name] = true
+	v := declLikeBody(info.Body, t, visiting)
+	delete(visiting, name)
+	t.declMemo[name] = v
+	return v
+}
+
+// declBodyKeywords 是展开体**前导**出现即说明其为声明的关键字。
+// 只看前导 token：语句宏体（表达式）即使内部出现 const 等词也不应误判。
+var declBodyKeywords = map[string]bool{
+	"struct": true, "class": true, "union": true, "enum": true,
+	"typedef": true, "using": true, "template": true, "namespace": true,
+	"friend": true, "static": true, "const": true, "constexpr": true,
+	"extern": true,
+}
+
+// declLikeBody 判定宏展开体是否以声明开头；展开体若是另一个宏调用则递归判定。
+func declLikeBody(body string, t *macroTable, visiting map[string]bool) bool {
+	b := strings.TrimSpace(body)
+	if b == "" || strings.HasPrefix(b, "[[") {
+		return false
+	}
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	if i == s {
+		return false
+	}
+	tok := b[s:i]
+	if declBodyKeywords[tok] {
+		return true
+	}
+	// 展开体是另一个宏调用：递归到其展开体。
+	if t.fn[tok] {
+		j := i
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+			j++
+		}
+		if j < len(b) && b[j] == '(' {
+			return t.declLike(tok, visiting)
+		}
+	}
+	return false
+}
+
+// blankAttributeObjectMacros 置空已知「空展开/纯属性」对象式宏的全部出现。
+// 跳过预处理指令行（避免破坏 #define 宏体）。
+func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
+	pos := 0
+	inDirective := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		line := src[pos:eol]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			// 预处理指令行及其续行（`\` 结尾）整体跳过，避免破坏宏体。
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
+		i := 0
+		for i < len(line) {
+			c := line[i]
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			if c == '"' || c == '\'' {
+				quote := c
+				i++
+				for i < len(line) {
+					if line[i] == '\\' {
+						i += 2
+						continue
+					}
+					if line[i] == quote {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			if isIdentChar(c) {
+				s := i
+				for i < len(line) && isIdentChar(line[i]) {
+					i++
+				}
+				name := string(line[s:i])
+				if table.isAttributeObject(name) {
+					blankRange(out, pos+s, pos+i)
+					continue
+				}
+				// 函数式属性宏（如 GUARDED_BY(x) → __attribute__((guarded_by(x)))）：
+				// 整段调用展开后不产生语法，连同实参一并置空。
+				if table.isAttributeCall(name) {
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if j < len(line) && line[j] == '(' {
+						depth, end := 0, -1
+						for k := j; k < len(line); k++ {
+							if line[k] == '(' {
+								depth++
+							} else if line[k] == ')' {
+								depth--
+								if depth == 0 {
+									end = k + 1
+									break
+								}
+							}
+						}
+						if end > 0 {
+							blankRange(out, pos+s, pos+end)
+							i = end
+						}
+					}
+				}
+				continue
+			}
+			i++
+		}
+		pos = eol + 1
+	}
 }
 
 // builtinTypeWords 是可用于判定「宏后面跟的是类型」的内置类型关键字。
@@ -204,7 +460,7 @@ var declQualifierWords = map[string]bool{
 // 内置类型关键字或 `X::` 限定类型（说明这些宏是可见性/属性注解）。
 //
 // 例：`GTEST_NO_INLINE_ GTEST_NO_TAIL_CALL_ std::string` → 两个宏置空。
-func blankLeadingObjectMacros(out, src []byte, pos, eol int, macros map[string]bool) {
+func blankLeadingObjectMacros(out, src []byte, pos, eol int, table *macroTable) {
 	i := pos
 	for i < eol && (src[i] == ' ' || src[i] == '\t') {
 		i++
@@ -228,7 +484,7 @@ func blankLeadingObjectMacros(out, src []byte, pos, eol int, macros map[string]b
 		name := string(src[s:j])
 		// 宏可能定义在其它头文件（如 gtest-port.h），本文件看不到 #define，
 		// 故对「全大写且含下划线」的宏名同样接受。
-		if !macros[name] && !isMacroLikeName(name) {
+		if !table.isObject(name) {
 			break
 		}
 		spans = append(spans, [2]int{s, j})
@@ -309,7 +565,7 @@ func looksLikeDeclarator(line []byte, from int) bool {
 // 例：`PUGI__FN void f() PUGIXML_NOEXCEPT {` → 置空 PUGIXML_NOEXCEPT。
 // 未展开时 tree-sitter 会把尾随宏当作声明符的一部分，导致整个函数定义失配。
 // 仅当宏后紧跟 `{` / `;` / 行尾时处理。
-func blankTrailingMacroAfterParen(out, src []byte, pos, eol int, macros map[string]bool) {
+func blankTrailingMacroAfterParen(out, src []byte, pos, eol int, table *macroTable) {
 	line := src[pos:eol]
 	// 找到最后一个 `)`（声明符结束），其后只允许空白 + 宏 + 空白 + `{`/`;`/行尾。
 	close := bytes.LastIndexByte(line, ')')
@@ -328,7 +584,7 @@ func blankTrailingMacroAfterParen(out, src []byte, pos, eol int, macros map[stri
 		return
 	}
 	name := string(line[s:i])
-	if !macros[name] && !isMacroLikeName(name) {
+	if !table.isObject(name) {
 		return
 	}
 	j := i
@@ -345,7 +601,7 @@ func blankTrailingMacroAfterParen(out, src []byte, pos, eol int, macros map[stri
 //
 // 例：`bool PUGIXML_FUNCTION operator&&(...)` → `bool              operator&&(...)`。
 // 未展开时 tree-sitter 会把 `PUGIXML_FUNCTIONoperator&&` 当作函数名。
-func blankObjectMacroBeforeOperator(out, src []byte, pos, eol int, macros map[string]bool) {
+func blankObjectMacroBeforeOperator(out, src []byte, pos, eol int, table *macroTable) {
 	line := src[pos:eol]
 	idx := bytes.Index(line, []byte("operator"))
 	if idx < 0 {
@@ -363,7 +619,7 @@ func blankObjectMacroBeforeOperator(out, src []byte, pos, eol int, macros map[st
 		return
 	}
 	name := string(line[j:end])
-	if !macros[name] && !isMacroLikeName(name) {
+	if !table.isObject(name) {
 		return
 	}
 	blankRange(out, pos+j, pos+end)
@@ -374,7 +630,7 @@ func blankObjectMacroBeforeOperator(out, src []byte, pos, eol int, macros map[st
 // 例：`static GTEST_ADD_REF_(GTEST_TUPLE_ELEMENT_(0, Tuple))`
 //
 //	→ `static`（宏及其实参置空），下一行的 `Field(...)` 恢复正常解析。
-func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, macros map[string]bool) {
+func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, table *macroTable) {
 	i := pos
 	for i < eol && (src[i] == ' ' || src[i] == '\t') {
 		i++
@@ -397,7 +653,7 @@ func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, macros map[strin
 		i++
 	}
 	name := string(src[s:i])
-	if !macros[name] && !isMacroLikeName(name) {
+	if !table.isFunction(name) && !isMacroLikeName(name) {
 		return
 	}
 	for i < eol && (src[i] == ' ' || src[i] == '\t') {
@@ -436,7 +692,7 @@ func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, macros map[strin
 //
 // 未展开时 tree-sitter 会把该调用当错误声明，导致类体大括号失配、后续成员
 // 被吞进类内。置空后仅剩空行，语法恢复。分号与行尾注释保留。
-func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, macros map[string]bool) {
+func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTable) {
 	i := pos
 	for i < eol && (src[i] == ' ' || src[i] == '\t') {
 		i++
@@ -449,15 +705,16 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, macros map[stri
 		i++
 	}
 	name := string(src[s:i])
-	if !macros[name] && !isMacroLikeName(name) {
+	if !table.isFunction(name) && !isMacroLikeName(name) {
 		return
 	}
 	if i >= eol || src[i] != '(' {
 		return
 	}
+	// 匹配实参右括号，允许跨行（宏实参常折行）。限制扫描长度避免病态输入。
 	depth := 0
 	end := -1
-	for k := i; k < eol; k++ {
+	for k := i; k < len(src) && k-i <= 4096; k++ {
 		switch src[k] {
 		case '(':
 			depth++
@@ -474,14 +731,29 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, macros map[stri
 	if end < 0 {
 		return
 	}
-	// 实参之后只允许空白与注释，且**不得带分号**：
-	// 带分号的是普通语句宏（如 TEST_ASSERT_*），其调用关系需保留；
-	// 不带分号的多为属性/告警注解宏，未展开时才会破坏语法。
+	multiline := end > eol
+	// 实参之后（以右括号所在行为界）：
+	//   - 行尾/注释：属性/告警注解宏，置空；
+	//   - 分号：声明式宏（展开为 struct/typedef/静态常量等）置空并保留分号；
+	//     语句式宏（如 TEST_ASSERT_*(...)）保留，以维持调用关系。
+	restEOL := bytes.IndexByte(src[end:], '\n')
+	if restEOL < 0 {
+		restEOL = len(src)
+	} else {
+		restEOL += end
+	}
 	j := end
-	for j < eol && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
+	for j < restEOL && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
 		j++
 	}
-	if j < eol && !(src[j] == '/' && j+1 < eol && (src[j+1] == '/' || src[j+1] == '*')) {
+	if j < restEOL {
+		isComment := src[j] == '/' && j+1 < restEOL && (src[j+1] == '/' || src[j+1] == '*')
+		if !isComment && !(src[j] == ';' && table.isDeclLike(name)) {
+			return
+		}
+	} else if multiline && !table.isDeclLike(name) {
+		// 跨行且非声明式：多为返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE），
+		// 置空会丢失返回类型，保留。
 		return
 	}
 	blankRange(out, s, end)
@@ -637,9 +909,10 @@ type standaloneMacroOcc struct {
 //     保证花括号平衡、语法不因置空而破坏。
 //
 // 代价：宏打开的命名空间层级不建模（属于「宏导致的信息缺失」，可接受）。
-func blankStandaloneMacros(out, src []byte, known map[string]bool, lookup func(string) (MacroInfo, bool)) {
+func blankStandaloneMacros(out, src []byte, table *macroTable) {
 	var occs []standaloneMacroOcc
 	pos := 0
+	inDirective := false
 	for pos < len(src) {
 		eol := bytes.IndexByte(src[pos:], '\n')
 		if eol < 0 {
@@ -648,8 +921,13 @@ func blankStandaloneMacros(out, src []byte, known map[string]bool, lookup func(s
 			eol += pos
 		}
 		line := src[pos:eol]
-		if name := standaloneMacroName(line); name != "" && known[name] {
-			info, ok := lookup(name)
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
+		if name := standaloneMacroName(line); name != "" && (table.obj[name] || table.fn[name]) {
+			info, ok := table.lookup(name)
 			if ok && info.Kind == MacroFunction {
 				pos = eol + 1
 				continue

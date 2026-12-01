@@ -72,6 +72,69 @@ func TestNormalizeWithMacroIndex(t *testing.T) {
 	}
 }
 
+// TestNormalizeAttributeObjectMacro 验证「空/纯属性」对象式宏在任意位置置空：
+// 行首构造器、表达式语句、声明符尾部。展开后不产生语法，置空不改变语义。
+func TestNormalizeAttributeObjectMacro(t *testing.T) {
+	dir := t.TempDir()
+	h := writeFixture(t, dir, "attr.h", "#define API\n#define ATTR\n#define ATTR_CALL(x) __attribute__((x))\n")
+	cpp := writeFixture(t, dir, "attr.cpp", `#include "attr.h"
+#define WRAP \
+  API int wrapped
+class C {
+  API C() noexcept;
+  API C& operator=(const C&);
+  int* next_ ATTR;
+  int guarded ATTR_CALL(unused);
+  void f() { API static_cast<int>(x); }
+};
+`)
+	idx := BuildMacroIndex(dir, []string{h, cpp})
+	src, _ := os.ReadFile(cpp)
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	// 代码中的 API/ATTR 置空，但 #define 续行内的 API 必须保留（不得破坏宏体）。
+	if bytes.Contains(out, []byte("  API C()")) || bytes.Contains(out, []byte("next_ ATTR")) || bytes.Contains(out, []byte("ATTR_CALL")) {
+		t.Errorf("attribute object macros in code should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("API int wrapped")) {
+		t.Errorf("macro-definition continuation must not be touched: %q", out)
+	}
+	if bytes.Count(out, []byte("{")) != bytes.Count(out, []byte("}")) {
+		t.Errorf("brace imbalance: %q", out)
+	}
+}
+
+// TestNormalizeDeclLikeFunctionMacro 验证「声明式」函数宏的独立调用（带分号）被置空，
+// 而「语句式」函数宏（如断言）保留，以维持调用关系。
+func TestNormalizeDeclLikeFunctionMacro(t *testing.T) {
+	dir := t.TempDir()
+	h := writeFixture(t, dir, "decl.h", "#define DECLARE_PTR(op) struct ptr_##op { op* p; }\n#define DECLARE_CONST(t, n, v) static const t n = v\n#define ASSERT_EQ(a, b) do { } while (0)\n")
+	cpp := writeFixture(t, dir, "decl.cpp", `#include "decl.h"
+class C {
+  DECLARE_PTR(Foo);
+  DECLARE_CONST(int,
+      foo = 1);
+  void f() { ASSERT_EQ(1, 2); }
+};
+`)
+	idx := BuildMacroIndex(dir, []string{h, cpp})
+	src, _ := os.ReadFile(cpp)
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	if bytes.Contains(out, []byte("DECLARE_PTR")) || bytes.Contains(out, []byte("DECLARE_CONST")) {
+		t.Errorf("declaration macros (incl. multi-line) should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("ASSERT_EQ")) {
+		t.Errorf("statement macro must be preserved: %q", out)
+	}
+}
+
 // TestNormalizeUnpairedNamespaceOpen 未配对的开宏改写为等长匿名 namespace，保持平衡。
 func TestNormalizeUnpairedNamespaceOpen(t *testing.T) {
 	dir := t.TempDir()

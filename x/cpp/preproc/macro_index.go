@@ -351,10 +351,20 @@ var attributeWords = map[string]bool{
 	"consteval": true, "constinit": true, "virtual": true, "explicit": true,
 	"friend": true, "const": true, "volatile": true, "noexcept": true,
 	"__attribute__": true, "__declspec": true,
+	"__stdcall": true, "__cdecl": true, "__fastcall": true, "__thiscall": true,
+	"__vectorcall": true, "__forceinline": true, "__inline": true,
+	"__restrict": true, "__restrict__": true, "__w64": true, "__ptr64": true,
 }
 
 // isAttributeBody 判断展开体是否只由属性/限定符组成。
 func isAttributeBody(b string) bool {
+	// 标准属性 `[[...]]`、GCC `__attribute__((...))`、MSVC `__declspec(...)`。
+	if strings.HasPrefix(b, "[[") && strings.HasSuffix(b, "]]") {
+		return true
+	}
+	if strings.HasPrefix(b, "__attribute__") || strings.HasPrefix(b, "__declspec") {
+		return true
+	}
 	for _, tok := range strings.Fields(b) {
 		tok = strings.Trim(tok, "()")
 		if tok == "" {
