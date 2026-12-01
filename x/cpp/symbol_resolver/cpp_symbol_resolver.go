@@ -66,6 +66,10 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 	if base == "" {
 		return nil
 	}
+	// 参数包展开（Args... / T...）不是可解析的具名类型。
+	if helper.IsPackExpansion(base) {
+		return nil
+	}
 	if r.IsPrimitive(base) {
 		return &model.CodeElement{Name: base, QualifiedName: base, Kind: model.Primitive, IsFormExternal: true}
 	}
@@ -332,11 +336,23 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		if field == nil {
 			return nil
 		}
+		// `obj.template f<X>` 的 field 是 dependent_name / template_method：
+		// 归一化以剥离 `template` 消歧符与模板实参。
+		name := ""
+		switch field.Kind() {
+		case "template_function", "template_method", "dependent_name":
+			if ne := r.normalize(field, src); ne != nil && ne.name != "" {
+				name = ne.name
+			}
+		}
+		if name == "" {
+			name = helper.GetNodeContent(field, src)
+		}
 		return &expr{
 			form: formMember,
 			node: node,
 			recv: r.normalize(node.ChildByFieldName("argument"), src),
-			name: helper.GetNodeContent(field, src),
+			name: name,
 		}
 
 	case "qualified_identifier":
@@ -350,9 +366,20 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		// （如 detail::svc::f 的 name 是 `svc::f`），此时必须保留原始限定文本，
 		// 否则会丢掉中间段导致误命中同名成员。
 		name := strings.TrimSpace(nameNode.Utf8Text(src))
-		if nameNode.Kind() == "template_function" || nameNode.Kind() == "template_method" {
+		// name 节点可能是 template_function / dependent_name（`A::template f<X>`）：
+		// 递归归一化以剥离 `template` 消歧符与模板实参。
+		// 左嵌套限定名（`a::b::c` 的 name 是 `b::c`）保留相对限定名，
+		// 但同样剥离内层的 `template` 与实参。
+		switch nameNode.Kind() {
+		case "template_function", "template_method", "dependent_name":
 			if ne := r.normalize(nameNode, src); ne != nil && ne.name != "" {
 				name = ne.name
+			}
+		case "qualified_identifier":
+			if ne := r.normalize(nameNode, src); ne != nil {
+				if full := flattenExprName(ne); full != "" {
+					name = full
+				}
 			}
 		}
 		// 前导 `::`（全局作用域）：AST 首子为 `::` 且无 scope 字段。
@@ -405,6 +432,22 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 
 	case "cast_expression":
 		return &expr{form: formCast, node: node, typeText: typeNodeName(node.ChildByFieldName("type"), src)}
+
+	case "dependent_name":
+		// `template X<...>` 消歧符：取内部模板名的归一化结果，
+		// 剥离前导 `template` 关键字与模板实参。
+		for i := 0; i < node.NamedChildCount(); i++ {
+			ch := node.NamedChild(i)
+			if ch.Kind() == "template_function" || ch.Kind() == "template_method" {
+				if ne := r.normalize(ch, src); ne != nil {
+					return ne
+				}
+			}
+		}
+		if n := node.NamedChildCount(); n > 0 {
+			return r.normalize(node.NamedChild(n-1), src)
+		}
+		return nil
 
 	case "template_function", "template_method":
 		nameNode := node.ChildByFieldName("name")
@@ -462,6 +505,27 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 
 	// 未知形态：退化为裸标识符（名称取原文）。
 	return &expr{form: formIdent, node: node, name: strings.TrimSpace(node.Utf8Text(src))}
+}
+
+// flattenExprName 把归一化表达式还原为限定名字符串（formScoped 递归拼接）。
+func flattenExprName(e *expr) string {
+	if e == nil {
+		return ""
+	}
+	switch e.form {
+	case formScoped:
+		recv := flattenExprName(e.recv)
+		if recv == "" {
+			return e.name
+		}
+		return helper.BuildQN(recv, e.name)
+	case formIdent, formMember, formText:
+		if e.name != "" {
+			return e.name
+		}
+		return e.text
+	}
+	return e.name
 }
 
 // exprText 返回表达式的源码文本（外部兜底 QN 用）。
@@ -672,7 +736,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		if e.typeText == "" {
 			return nil
 		}
-		return r.lookupType(gc, fc, helper.BaseTypeName(e.typeText))
+		return r.expandAliasType(gc, fc, r.lookupType(gc, fc, helper.BaseTypeName(e.typeText)))
 
 	case formCall:
 		return r.returnTypeOf(gc, fc, r.resolveFunc(gc, fc, e))
@@ -692,13 +756,13 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		// A::B 先按完整限定名当类型（namespace/嵌套类），再按成员变量。
 		if e.node != nil {
 			if t := r.lookupType(gc, fc, helper.BaseTypeName(helper.GetNodeContent(e.node, *fc.SourceBytes()))); t != nil {
-				return t
+				return r.expandAliasType(gc, fc, t)
 			}
 		}
 		if t := r.declaredTypeOf(gc, fc, r.resolveValue(gc, fc, e)); t != nil {
 			return t
 		}
-		return r.lookupType(gc, fc, helper.BaseTypeName(e.name))
+		return r.expandAliasType(gc, fc, r.lookupType(gc, fc, helper.BaseTypeName(e.name)))
 
 	case formIdent, formMember:
 		// this / *this：静态类型为宿主类（含类外定义的成员函数）。
@@ -721,7 +785,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		if e.form == formMember {
 			return nil
 		}
-		return r.lookupTypeAt(gc, fc, e.node, helper.BaseTypeName(e.name))
+		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, helper.BaseTypeName(e.name)))
 	}
 	return nil
 }
@@ -754,7 +818,7 @@ func (r *SymbolResolver) textType(gc core.GlobalContext, fc core.FileContext, e 
 		return r.thisType(gc, fc, e.node)
 	}
 	if t := r.lookupType(gc, fc, helper.BaseTypeName(recv)); t != nil {
-		return t
+		return r.expandAliasType(gc, fc, t)
 	}
 	return r.declaredTypeOf(gc, fc, r.lookupScopedSymbol(gc, fc, e.node, recv))
 }
@@ -812,7 +876,7 @@ var builtinExternalReturnTypes = map[string]string{
 // （链式成员调用对基本类型无意义，避免误连 char::xxx 等外部方法）。
 func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.FileContext, text string) *model.CodeElement {
 	base := helper.BaseTypeName(text)
-	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) {
+	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) || helper.IsPackExpansion(base) {
 		return nil
 	}
 	if elem := r.lookupType(gc, fc, base); elem != nil {
@@ -825,6 +889,23 @@ func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.Fi
 var declaredTypeKeys = []string{
 	constants.VariableTypeWithQN, constants.FieldTypeWithQN,
 	constants.VariableRawType, constants.FieldRawType,
+}
+
+// expandAliasType 若 elem 是 typedef/using 别名，返回其底层类型元素。
+// 接收者类型解析需要展开别名（`typedef generic::raw_protocol rp; rp::endpoint`），
+// 否则会以别名自身 QN 为前缀拼出畸形成员 QN。
+func (r *SymbolResolver) expandAliasType(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement) *model.CodeElement {
+	if elem == nil || elem.Kind != model.Type || elem.Extra == nil {
+		return elem
+	}
+	qn, _ := elem.Extra.Mores[constants.TypeUnderlyingWithQN].(string)
+	if qn == "" || qn == elem.QualifiedName {
+		return elem
+	}
+	if t := r.lookupType(gc, fc, qn); t != nil {
+		return t
+	}
+	return elem
 }
 
 // declaredTypeText 取变量/字段元素的声明类型原文。

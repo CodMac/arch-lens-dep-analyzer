@@ -54,6 +54,8 @@ var primitiveTokens = map[string]bool{
 	"void": true, "int": true, "long": true, "short": true, "char": true,
 	"unsigned": true, "signed": true, "float": true, "double": true,
 	"bool": true, "wchar_t": true, "char8_t": true, "char16_t": true, "char32_t": true,
+	// MSVC 内置定宽整数拼写：unsigned __int64 / signed __int32 等。
+	"__int8": true, "__int16": true, "__int32": true, "__int64": true,
 }
 
 // IsPrimitive 判断类型名是否为 C/C++ 基本类型。
@@ -243,6 +245,12 @@ func IsTypeVariable(name string) bool {
 	return c >= 'A' && c <= 'Z'
 }
 
+// IsPackExpansion 判断类型名是否为参数包展开（Args... / T... / Signatures...）。
+// 包展开不是可解析的具名类型，解析时应跳过。
+func IsPackExpansion(name string) bool {
+	return strings.HasSuffix(strings.TrimSpace(name), "...")
+}
+
 // NewExternalElement 构造 C/C++ 外部符号（IsFormExternal=true）。
 // NamespaceQN 按 :: 拆分取前缀；无 :: 归 <external>。
 // 不复用 model.NewExternalElement（其按点号拆分，C++ QN 会拆错）。
@@ -312,5 +320,11 @@ func BaseTypeName(s string) string {
 	}
 	s = strings.TrimSpace(s)
 	s = StripTemplateArgs(s)
-	return strings.TrimSpace(s)
+	s = strings.TrimSpace(s)
+	// 函数类型 / 成员函数指针类型（void (...)、void (*)(int)、int ()）没有
+	// 可解析的具名类型，返回空避免把整段类型语法当成外部类型 QN。
+	if strings.Contains(s, "(") {
+		return ""
+	}
+	return s
 }

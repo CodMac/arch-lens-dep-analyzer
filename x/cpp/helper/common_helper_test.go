@@ -49,6 +49,47 @@ func TestBaseTypeNameExpressionType(t *testing.T) {
 	}
 }
 
+// TestBaseTypeNameFunctionType 验证函数类型/成员函数指针类型不产出类型名。
+func TestBaseTypeNameFunctionType(t *testing.T) {
+	for _, s := range []string{
+		"void ()",
+		"void(boost::system::error_code, std::size_t)",
+		"void (peer_manager::)(const peer, const std::vector<int>)",
+		"int ()",
+		"void (*)(int)",
+	} {
+		if got := BaseTypeName(s); got != "" {
+			t.Errorf("BaseTypeName(%q) = %q, want empty", s, got)
+		}
+	}
+}
+
+// TestIsPrimitiveMSVC 验证 MSVC 定宽整数拼写被识别为基本类型。
+func TestIsPrimitiveMSVC(t *testing.T) {
+	for _, s := range []string{"unsigned __int64", "signed __int32", "unsigned __int16"} {
+		if !IsPrimitive(s) {
+			t.Errorf("IsPrimitive(%q) = false, want true", s)
+		}
+	}
+	if IsPrimitive("unsigned constexpr") {
+		t.Error("IsPrimitive(unsigned constexpr) = true, want false")
+	}
+}
+
+// TestIsPackExpansion 验证参数包展开识别。
+func TestIsPackExpansion(t *testing.T) {
+	for _, s := range []string{"Args...", "T...", "Signatures...", " Args... "} {
+		if !IsPackExpansion(s) {
+			t.Errorf("IsPackExpansion(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"Args", "T", "std::vector"} {
+		if IsPackExpansion(s) {
+			t.Errorf("IsPackExpansion(%q) = true, want false", s)
+		}
+	}
+}
+
 // TestBaseTypeNameStripsTypename 验证依赖类型前缀 typename 不进入类型 QN。
 func TestBaseTypeNameStripsTypename(t *testing.T) {
 	cases := map[string]string{

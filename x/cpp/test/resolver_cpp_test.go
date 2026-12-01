@@ -1368,4 +1368,19 @@ func TestResolverCppGlobalScopeAndTemplateCall(t *testing.T) {
 	cppAssertResolve(t, gc, fc,
 		cppFindCall(t, root, content, "external_ns::async_initiate<CompletionToken, void(ec)>(init, token)"),
 		model.Call, "external_ns::async_initiate", model.Function, true)
+
+	// `A::template f<X>` 消歧符：剥离 `template` 与实参，命中真实成员。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "tplns::Box::template put<int>(1)"),
+		model.Call, "gs::tplns::Box::put(T)", model.Method, false)
+
+	// typedef 别名作限定符：展开为底层类型后拼成员 QN，不残留别名/函数段。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "rp::Endpoint()"),
+		model.Call, "gs::ali::Real::Endpoint", model.Method, true)
+
+	// `obj.template f<X>` 成员访问：剥离 `template` 与实参，命中真实成员。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "b.template put<int>(1)"),
+		model.Call, "gs::tplns::Box::put(T)", model.Method, false)
 }

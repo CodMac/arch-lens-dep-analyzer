@@ -400,6 +400,8 @@ type expr struct {
 1. 短名沿词法作用域链上溯：`ns::Class::method` → `ns::Class` → `ns` → 全局。
 2. 类型解析先查精确 QN，再查文件内短名，再查全局短名；相对限定名（`core::Base`）按文件内 namespace 补全。
 3. 成员查找沿类型继承链（`cpp.class.superclass`）递归。
+4. 接收者类型命中 typedef/using 别名时按 `cpp.type.underlying_with_qn` 展开为底层类型（`typedef generic::raw_protocol rp; rp::endpoint()` → `generic::raw_protocol::endpoint`），避免以别名自身 QN 拼出畸形成员 QN。
+5. `A::template f<X>` 的 `dependent_name` 与左嵌套限定名递归归一化，剥离 `template` 消歧符与模板实参；参数包展开（`Args...`）与函数类型文本（`void (...)`）不产外部类型目标。
 
 `ResolveAction` 缩为「normalize → 按 relType 选 want」的薄分派；`ResolveVar`/`ResolveFunc` 公开 SPI 也构造 `expr` 后走同一查找路径，保证入口归一。
 

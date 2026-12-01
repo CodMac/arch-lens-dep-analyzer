@@ -14,4 +14,35 @@ void template_call() {
     external_ns::async_initiate<CompletionToken, void(ec)>(init, token);
 }
 
+namespace tplns {
+struct Box {
+    template <typename T>
+    static void put(T v) { (void)v; }
+};
+} // namespace tplns
+
+void dependent_template_call() {
+    // `::template` 消歧符：QN 应剥离 `template` 关键字与模板实参。
+    tplns::Box::template put<int>(1);
+}
+
+namespace ali {
+struct Real {
+    struct Endpoint {
+        int v;
+    };
+};
+} // namespace ali
+
+void alias_qualified() {
+    // typedef 别名作限定符：接收者类型应展开为底层类型，而非别名自身 QN。
+    typedef ali::Real rp;
+    rp::Endpoint();
+}
+
+void member_template_call(tplns::Box &b) {
+    // `obj.template f<X>` 成员访问：剥离 `template` 与模板实参。
+    b.template put<int>(1);
+}
+
 } // namespace gs
