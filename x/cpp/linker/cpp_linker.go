@@ -44,6 +44,9 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 	l.linkImpl(gc, relMap)
 	l.linkImplVariables(gc, relMap)
 
+	// --- 4. OVERRIDE（派生方法 → 基类方法） ---
+	l.linkOverrides(gc, relMap)
+
 	result := make([]*model.DependencyRelation, 0, len(relMap))
 	for _, rel := range relMap {
 		result = append(result, rel)
@@ -448,6 +451,152 @@ func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.El
 			Kind: tgtKind, QualifiedName: tgtQN, Path: path, IsFormSource: true,
 		},
 	}
+}
+
+// linkOverrides 产出派生方法 → 基类方法的 OVERRIDE 关系。
+// 仅对带 virtual/override 标记的派生方法建模，避免把同名同参的普通方法误判为覆盖；
+// 沿基类链递归查找（多级继承），多继承时各基类分别建链。
+func (l *Linker) linkOverrides(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
+	classes := make(map[string]*model.CodeElement)
+	methodsByClass := make(map[string][]*model.CodeElement)
+	for _, def := range gc.Definitions() {
+		e := def.Element
+		switch e.Kind {
+		case model.Class, model.Struct:
+			classes[e.QualifiedName] = e
+		case model.Method, model.MethodDecl:
+			if owner := helper.PkgOf(e.QualifiedName); owner != "" {
+				methodsByClass[owner] = append(methodsByClass[owner], e)
+			}
+		}
+	}
+
+	for owner, methods := range methodsByClass {
+		cls := classes[owner]
+		if cls == nil {
+			continue
+		}
+		for _, m := range methods {
+			if !isOverridable(m) {
+				continue
+			}
+			sig := strings.TrimPrefix(m.QualifiedName, owner+"::")
+			if sig == m.QualifiedName || sig == "" {
+				continue
+			}
+			for _, base := range baseChain(gc, classes, cls) {
+				for _, bm := range methodsByClass[base.QualifiedName] {
+					if strings.TrimPrefix(bm.QualifiedName, base.QualifiedName+"::") != sig {
+						continue
+					}
+					key := string(model.Override) + ":" + m.QualifiedName + "->" + bm.QualifiedName + "@" + m.Path
+					if _, exists := relMap[key]; exists {
+						continue
+					}
+					relMap[key] = &model.DependencyRelation{
+						Type:     model.Override,
+						Source:   m,
+						Target:   bm,
+						Location: m.Location,
+					}
+				}
+			}
+		}
+	}
+}
+
+// isOverridable 判断方法是否显式声明为虚函数/覆盖。
+func isOverridable(e *model.CodeElement) bool {
+	if e.Extra == nil {
+		return false
+	}
+	for _, key := range []string{constants.FunctionIsVirtual, constants.FunctionIsOverride} {
+		if v, _ := e.Extra.Mores[key].(bool); v {
+			return true
+		}
+	}
+	return false
+}
+
+// baseChain 返回类的全部祖先（含多级、多继承），按层序展开并去重。
+func baseChain(gc core.GlobalContext, classes map[string]*model.CodeElement, cls *model.CodeElement) []*model.CodeElement {
+	var out []*model.CodeElement
+	seen := map[string]bool{cls.QualifiedName: true}
+	queue := []*model.CodeElement{cls}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, name := range superClassesOf(cur) {
+			qn := resolveBaseQN(gc, cur.QualifiedName, name)
+			if qn == "" || seen[qn] {
+				continue
+			}
+			base := classes[qn]
+			if base == nil {
+				continue
+			}
+			seen[qn] = true
+			out = append(out, base)
+			queue = append(queue, base)
+		}
+	}
+	return out
+}
+
+// superClassesOf 读取类的基类名列表。
+func superClassesOf(e *model.CodeElement) []string {
+	if e.Extra == nil {
+		return nil
+	}
+	switch v := e.Extra.Mores[constants.ClassSuperClass].(type) {
+	case []string:
+		return v
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	}
+	return nil
+}
+
+// resolveBaseQN 把基类名解析为全局类型 QN：先按当前 namespace 补全，再全局精确/短名。
+func resolveBaseQN(gc core.GlobalContext, ownerQN, base string) string {
+	base = helper.BaseTypeName(base)
+	if base == "" {
+		return ""
+	}
+	if !strings.Contains(base, helper.QNSep) {
+		if ns := helper.PkgOf(ownerQN); ns != "" {
+			if entry, ok := gc.FindByQualifiedName(helper.BuildQN(ns, base)); ok && isTypeElem(entry.Element) {
+				return entry.Element.QualifiedName
+			}
+		}
+	}
+	if entry, ok := gc.FindByQualifiedName(base); ok && isTypeElem(entry.Element) {
+		return entry.Element.QualifiedName
+	}
+	if !strings.Contains(base, helper.QNSep) {
+		var found string
+		for _, def := range gc.FindByShortName(base) {
+			if !isTypeElem(def.Element) {
+				continue
+			}
+			if found != "" && found != def.Element.QualifiedName {
+				return "" // 歧义
+			}
+			found = def.Element.QualifiedName
+		}
+		return found
+	}
+	return ""
+}
+
+func isTypeElem(e *model.CodeElement) bool {
+	switch e.Kind {
+	case model.Class, model.Struct:
+		return true
+	}
+	return false
 }
 
 func isFunctionKind(k model.ElementKind) bool {

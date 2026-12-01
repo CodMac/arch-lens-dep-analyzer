@@ -45,6 +45,30 @@ func TestLinkerCppTopology(t *testing.T) {
 	}
 }
 
+// TestLinkerCppOverride 派生方法 → 基类方法的 OVERRIDE 关系（含多级/多继承）。
+func TestLinkerCppOverride(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/inherit", "inh.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	pairs := [][2]string{
+		{"Overrider::fa()", "BaseA::fa()"},
+		{"FinalDerived::fb()", "BaseB::fb()"},
+	}
+	for _, p := range pairs {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Override &&
+				r.Source.QualifiedName == p[0] &&
+				r.Target.QualifiedName == p[1]
+		})
+	}
+	// 非覆盖的 final 方法不产 OVERRIDE。
+	if HasRel(ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Override && r.Source.QualifiedName == "Overrider::extra()"
+	}) {
+		t.Errorf("non-override method should not produce OVERRIDE")
+	}
+}
+
 // TestLinkerCppImplLinkDirection ImplLink 方向为定义 → 声明，且只声明不建链。
 func TestLinkerCppImplLinkDirection(t *testing.T) {
 	paths := ResolvePaths(t, "collector/base", "*.c", "*.h", "*.cpp")
