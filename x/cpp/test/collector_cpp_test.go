@@ -819,6 +819,10 @@ func TestCollectorCppVariable(t *testing.T) {
 		AssertDef(t, gc, "var_user(int)::"+n, model.Variable)
 	}
 
+	// 转换表达式实参是变量构造，不是函数声明（most vexing parse）
+	AssertDef(t, gc, "var_user(int)::l_cast_init", model.Variable)
+	AssertNoKind(t, gc, "var_user(int)::l_cast_init", model.FunctionDecl)
+
 	// 结构化绑定：每个绑定名各产一个变量
 	AssertDef(t, gc, "var_user(int)::sb_first", model.Variable)
 	AssertDef(t, gc, "var_user(int)::sb_second", model.Variable)
@@ -1581,6 +1585,9 @@ func TestCollectorCppReturnDeclType(t *testing.T) {
 		AssertMores(t, gc, c.qn, constants.FunctionReturnDeclType, c.decl)
 		AssertMores(t, gc, c.qn, constants.FunctionReturnType, c.base)
 	}
+	// 尾置 decltype 逗号表达式不应把 static_cast 等误解析为函数声明。
+	AssertDef(t, gc, "rt::handler_test(Handler)", model.FunctionDecl)
+	AssertNoKind(t, gc, "rt::static_cast", model.FunctionDecl)
 }
 
 // cppElementInventory 是 testdata/collector/cpp/<group>/ 下每个元素的完整清单
@@ -1785,6 +1792,7 @@ var cppElementInventory = map[string][]string{
 		"FILE|collector/cpp/decl_type/return_type.cpp|collector/cpp/decl_type/return_type.cpp",
 		"FUNCTION_DECL|rt::cptr()|collector/cpp/decl_type/return_type.cpp",
 		"FUNCTION_DECL|rt::cref()|collector/cpp/decl_type/return_type.cpp",
+		"FUNCTION_DECL|rt::handler_test(Handler)|collector/cpp/decl_type/return_type.cpp",
 		"FUNCTION_DECL|rt::plain()|collector/cpp/decl_type/return_type.cpp",
 		"FUNCTION_DECL|rt::ptr()|collector/cpp/decl_type/return_type.cpp",
 		"FUNCTION_DECL|rt::ref()|collector/cpp/decl_type/return_type.cpp",
@@ -2520,6 +2528,7 @@ var cppElementInventory = map[string][]string{
 		"VARIABLE|var_user(int)::l_arr|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_auto_int|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_auto_ptr|collector/cpp/variable/var.cpp",
+		"VARIABLE|var_user(int)::l_cast_init|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_cptr|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_m1|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_m2|collector/cpp/variable/var.cpp",

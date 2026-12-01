@@ -1170,6 +1170,13 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 	if len(decls) == 0 {
 		return nil, ""
 	}
+	// 尾置返回类型 `auto f() -> decltype(expr1, expr2, ...)` 中若 decltype 内含
+	// 逗号表达式，tree-sitter 会把逗号后的内容误解析为同一声明的其余声明器
+	// （如 `static_cast<...>(h)` 被当成函数声明）。带尾置返回类型的函数声明
+	// 不可能再有第二个声明器，故只保留首个，避免产出假函数元素。
+	if len(decls) > 1 && declaratorHasTrailingReturnType(decls[0]) {
+		decls = decls[:1]
+	}
 
 	_, extern, _ := scanStorage(node, src)
 	var out []identified
@@ -1370,6 +1377,11 @@ func classifyDeclarator(decl coreast.Node, src []byte) (bool, string) {
 	}
 	switch decl.Kind() {
 	case "function_declarator":
+		// `T v(static_cast<U&&>(x));` 中 tree-sitter 会把转换表达式当成参数类型，
+		// 解析为函数声明。转换表达式不是合法类型，该声明实为变量构造。
+		if hasCastExpressionParameter(decl, src) {
+			return false, ""
+		}
 		inner := decl.ChildByFieldName("declarator")
 		if inner != nil && inner.Kind() == "parenthesized_declarator" {
 			if findFunctionDeclaratorInParens(inner) == nil {
@@ -1392,6 +1404,33 @@ func classifyDeclarator(decl coreast.Node, src []byte) (bool, string) {
 		return true, name
 	}
 	return false, ""
+}
+
+// hasCastExpressionParameter 判断函数声明器的参数列表是否含类型转换表达式。
+// 形态：parameter_declaration 的类型为 `static_cast<...>` 等（不是合法类型），
+// 说明该声明实为 `T v(static_cast<U&&>(x));` 形式的变量构造。
+func hasCastExpressionParameter(fd coreast.Node, src []byte) bool {
+	pl := fd.ChildByFieldName("parameters")
+	if pl == nil {
+		return false
+	}
+	for i := 0; i < pl.NamedChildCount(); i++ {
+		p := pl.NamedChild(i)
+		if p.Kind() != "parameter_declaration" {
+			continue
+		}
+		t := p.ChildByFieldName("type")
+		if t == nil {
+			continue
+		}
+		text := strings.TrimSpace(t.Utf8Text(src))
+		for _, kw := range []string{"static_cast", "reinterpret_cast", "const_cast", "dynamic_cast"} {
+			if strings.HasPrefix(text, kw) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // innerDeclarator 返回声明器的内层声明器。
@@ -1848,6 +1887,20 @@ func findFunctionDeclarator(decl coreast.Node) coreast.Node {
 		}
 	}
 	return nil
+}
+
+// declaratorHasTrailingReturnType 判断声明器链上的函数声明器是否带尾置返回类型。
+func declaratorHasTrailingReturnType(decl coreast.Node) bool {
+	fd := findFunctionDeclarator(decl)
+	if fd == nil {
+		return false
+	}
+	for i := 0; i < fd.NamedChildCount(); i++ {
+		if fd.NamedChild(i).Kind() == "trailing_return_type" {
+			return true
+		}
+	}
+	return false
 }
 
 // findFunctionDeclaratorInParens 在括号声明器内查找函数声明器（穿透指针/引用/数组）。

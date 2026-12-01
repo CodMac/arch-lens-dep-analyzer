@@ -57,6 +57,9 @@ void var_user(int param) {
     int pair_like[2] = {1, 2};
     auto [sb_first, sb_second] = pair_like;
 
+    /* 转换表达式实参：实为变量构造，不是函数声明（most vexing parse） */
+    int l_cast_init(static_cast<int&&>(local));
+
     /* 块作用域 */
     {
         int inner_block;

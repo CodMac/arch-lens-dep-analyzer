@@ -20,4 +20,13 @@ public:
     S &operator=(const S &o);
 };
 
+// 尾置返回类型内的 decltype 逗号表达式：tree-sitter 会把逗号后的内容
+// 误解析为同一声明的其余声明器，collector 只保留首个声明器。
+template <typename Handler>
+auto handler_test(Handler h)
+  -> decltype(
+    sizeof(Handler(static_cast<const Handler &>(h))),
+    (static_cast<Handler &&>(h)()),
+    char(0));
+
 } // namespace rt
