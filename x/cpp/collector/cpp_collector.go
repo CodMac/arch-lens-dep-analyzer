@@ -85,6 +85,77 @@ func (c *Collector) NormalizeDefinitions(defs []*core.DefinitionEntry) {
 		}
 		elem.Kind = want
 	}
+
+	// 类外定义前缀补全：`Buffer::kCRLF` 定义在 `using namespace muduo::net;`
+	// 之后，其真实 QN 是 `muduo::net::Buffer::kCRLF`。首段是裸名且不是已知
+	// namespace/类型时，按全局唯一同名类型补全；同名类型有歧义则跳过。
+	c.completeOutOfLinePrefixes(defs, typeQNs, nsQNs)
+}
+
+// completeOutOfLinePrefixes 把裸首段的类外定义 QN 补全为完整类型 QN，
+// 并同步其子树（嵌套类型/成员）与展示层字段。
+func (c *Collector) completeOutOfLinePrefixes(defs []*core.DefinitionEntry, typeQNs, nsQNs map[string]bool) {
+	typeByShort := make(map[string]string)
+	dupShort := make(map[string]bool)
+	for _, d := range defs {
+		e := d.Element
+		switch e.Kind {
+		case model.Struct, model.Class, model.Enum:
+		default:
+			continue
+		}
+		short := e.Name
+		if short == "" {
+			if parts := helper.SplitQN(e.QualifiedName); len(parts) > 0 {
+				short = parts[len(parts)-1]
+			}
+		}
+		if short == "" {
+			continue
+		}
+		if q, ok := typeByShort[short]; ok && q != e.QualifiedName {
+			dupShort[short] = true
+		} else {
+			typeByShort[short] = e.QualifiedName
+		}
+	}
+	// 先确定「裸首段 -> 完整类型 QN」的补全映射。
+	rewrite := make(map[string]string)
+	for _, d := range defs {
+		parent := d.ParentQN
+		if parent == "" || strings.Contains(parent, helper.QNSep) {
+			continue
+		}
+		if typeQNs[parent] || nsQNs[parent] || dupShort[parent] {
+			continue
+		}
+		typeQN, ok := typeByShort[parent]
+		if !ok || typeQN == parent {
+			continue
+		}
+		rewrite[parent] = typeQN
+	}
+	if len(rewrite) == 0 {
+		return
+	}
+	// 再按首段重写整棵子树（嵌套类型/成员/函数），保证父级链一致。
+	for _, d := range defs {
+		e := d.Element
+		parts := helper.SplitQN(e.QualifiedName)
+		if len(parts) < 2 {
+			continue
+		}
+		full, ok := rewrite[parts[0]]
+		if !ok {
+			continue
+		}
+		e.QualifiedName = full + e.QualifiedName[len(parts[0]):]
+		d.ParentQN = helper.PkgOf(e.QualifiedName)
+		e.EnclosingQN = d.ParentQN
+		e.NamespaceQN = helper.PkgOf(full)
+		e.TypeQN = full
+		e.GetMores()[constants.NamespaceName] = e.NamespaceQN
+	}
 }
 
 // identified 描述一个待注册的元素及其声明器节点（QN 计算用）。
@@ -2074,7 +2145,11 @@ func normalizeTypeText(s string) string {
 //
 // 关键字间的空格（const char、unsigned int）按规范保留。
 func normalizeParamType(s string) string {
-	return normalizeTypeText(helper.StripTemplateArgsKeepSuffix(s))
+	s = helper.StripTemplateArgsKeepSuffix(s)
+	s = normalizeTypeText(s)
+	// 依赖类型前缀 typename 不是签名的一部分（typename T::type -> T::type）；
+	// const/volatile 是类型限定符，必须保留。
+	return strings.ReplaceAll(s, "typename ", "")
 }
 
 // paramName 提取参数名。

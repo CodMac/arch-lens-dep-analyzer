@@ -153,6 +153,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - **函数/方法**的 `TypeQN` 为空（函数不是类型）；自由函数内的局部类型 `TypeQN` 也为空。
 - **重开 namespace** 同名即同一实体，不参与 `$N` 消歧：两次 `namespace ns_reopen {}` 都产出 `ns_reopen`，其下子元素前缀保持 `ns_reopen::Second`，因此 `ns_reopen::T` 引用可直接解析、跨重开块的声明/定义可配对。
 - **跨文件类外定义**（源文件不写 `namespace {}` 块，仅限定定义）沿父链回退推导：`ool_no_block::Remote::method(int)` → `NamespaceQN=ool_no_block`、`TypeQN=ool_no_block::Remote`。
+- **using-directive 类外定义前缀补全**：`using namespace muduo::net;` 之后定义 `const int Buffer::kSize`，首段 `Buffer` 是裸名、不是已知 namespace/类型、且全局存在唯一同名类型 `muduo::net::Buffer` 时，QN 补全为 `muduo::net::Buffer::kSize`，并同步整棵子树（嵌套类型/成员/函数）与展示层三字段；同名类型有歧义则保持原 QN。
 - **匿名 namespace**（`$anon`）与具名 namespace 同等对待，可作为 `NamespaceQN`。
 
 已知边界：
@@ -162,7 +163,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E1 | typedef 承载的匿名 struct | `typedef struct { int x; } Point;` 的字段 `Point::x` 的 `TypeQN` 为空（typedef 不是具名类型 kind） |
 | E2 | 变量承载的匿名 struct | `struct { int x; } obj;` 的字段 `obj::x` 的 `TypeQN` 为空 |
 | E3 | 跨文件嵌套类型 | 类外定义且本文件不可见父类型链时，`TypeQN` 只能取 QN 结构可判定的层级 |
-| E4 | 单段限定定义的宿主歧义 | `GlobalCls::method(int)` 这类单段前缀无法区分「全局类型」与「namespace」，按类型处理（`NamespaceQN` 留空） |
+| E4 | 单段限定定义的宿主歧义 | `GlobalCls::method(int)` 这类单段前缀无法区分「全局类型」与「namespace」；全局存在唯一同名类型时按 using-directive 规则补全前缀，否则按类型处理（`NamespaceQN` 留空） |
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
 | E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。两者并存，不要用 `decl_type` 做类型解析 |
 | E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |

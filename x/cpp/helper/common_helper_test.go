@@ -48,3 +48,18 @@ func TestBaseTypeNameExpressionType(t *testing.T) {
 		t.Errorf("BaseTypeName normal type = %q, want std::vector", got)
 	}
 }
+
+// TestBaseTypeNameStripsTypename 验证依赖类型前缀 typename 不进入类型 QN。
+func TestBaseTypeNameStripsTypename(t *testing.T) {
+	cases := map[string]string{
+		"typename DynamicBuffer::const_buffers_type":  "DynamicBuffer::const_buffers_type",
+		"typename DynamicBuffer::const_buffers_type&": "DynamicBuffer::const_buffers_type",
+		"typename net::async_result<Handler>::type":   "net::async_result",
+		"const typename T::value_type*":               "T::value_type",
+	}
+	for raw, want := range cases {
+		if got := BaseTypeName(raw); got != want {
+			t.Errorf("BaseTypeName(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}

@@ -952,6 +952,30 @@ func TestExtractorCppOutOfLineFileRoot(t *testing.T) {
 	}
 }
 
+// TestExtractorCppOutOfLineUsingDirective 类外定义在 using-directive 引入的
+// 命名空间下，QN 应补全命名空间前缀，否则父级 QN 不存在（E11）。
+func TestExtractorCppOutOfLineUsingDirective(t *testing.T) {
+	paths := ResolveTree(t, "linker/cpp/out_of_line_using")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	for _, qn := range []string{
+		"olu::Buf::kSize",
+		"olu::Buf::Inner",
+		"olu::Buf::Inner::v",
+		"olu::Buf::get()",
+	} {
+		if !DefExists(ec.GC, qn) {
+			t.Errorf("definition not found: %s", qn)
+		}
+	}
+	// 裸首段的旧 QN 不应残留。
+	for _, qn := range []string{"Buf::kSize", "Buf::Inner", "Buf::get()"} {
+		if DefExists(ec.GC, qn) {
+			t.Errorf("stale unqualified definition remains: %s", qn)
+		}
+	}
+}
+
 // TestExtractorCppRecursionCall 递归调用（fact 调 fact）是真实控制流边，
 // 不得被通用自引用守卫丢弃，必须产出自环 CALL。
 func TestExtractorCppRecursionCall(t *testing.T) {

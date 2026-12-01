@@ -292,16 +292,22 @@ func BaseTypeName(s string) string {
 	if isExpressionTypeText(s) {
 		return ""
 	}
-	// 去掉 C 风格的类型关键字前缀：struct Node / enum Color / union U / class C
-	for _, kw := range []string{"struct ", "class ", "enum ", "union "} {
-		s = strings.TrimPrefix(s, kw)
+	// 去掉类型关键字前缀：typename T::type / struct Node / enum Color / union U / class C
+	// 与 const/volatile 前缀可任意顺序组合（const typename T::type），循环剥净。
+	for {
+		before := s
+		for _, kw := range []string{"typename ", "struct ", "class ", "enum ", "union ", "const ", "volatile "} {
+			s = strings.TrimPrefix(s, kw)
+		}
+		if s == before {
+			break
+		}
 	}
 	s = StripArraySuffix(s)
 	s = strings.ReplaceAll(s, "*", "")
 	s = strings.ReplaceAll(s, "&", "")
 	s = strings.TrimSpace(s)
 	for _, q := range []string{"const", "volatile"} {
-		s = strings.TrimPrefix(s, q+" ")
 		s = strings.TrimSuffix(s, " "+q)
 	}
 	s = strings.TrimSpace(s)

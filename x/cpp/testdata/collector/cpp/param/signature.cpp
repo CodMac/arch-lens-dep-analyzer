@@ -18,6 +18,10 @@ void spacing(const char * s, unsigned int n, const Blob<int> & b) {}
 /* 模板实参 + 数组后缀 */
 void tpl_array(Blob<int> arr[], Blob<int>* ptrs[]) {}
 
+/* 依赖类型前缀 typename 不进入签名 */
+template <typename Dtype>
+void dep_param(typename Blob<Dtype>::value_type v) {}
+
 /* 同名同签名重复定义：$N 插在参数列表之前 */
 int dup_sig(int a, int b) { return a + b; }
 int dup_sig(int a, int b) { return a + b; }
