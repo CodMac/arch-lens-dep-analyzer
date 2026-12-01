@@ -437,7 +437,7 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	})
 
 	// 模板实参：Foo<Bar, Baz> 的每个实参。
-	for _, arg := range templateArgs(raw) {
+	for _, arg := range helper.TemplateArgs(raw) {
 		at := e.resolveTypeAt(gc, fCtx, node, arg)
 		if at == nil || at.Kind == model.Primitive {
 			continue
@@ -662,11 +662,46 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 		})
 		return
 	}
+	// 函数式宏调用：解析器对未知调用会兜底为外部函数，故在外部兜底时改判宏。
+	// 宏不展开，但「使用了哪个宏」是真实依赖。
+	if target == nil || target.IsFormExternal {
+		if m := ac.lookupMacro(fn); m != nil {
+			ac.add(model.Use, source, m, fn, map[string]interface{}{
+				constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
+				constants.RelAstKind: "call_expression",
+			})
+			return
+		}
+	}
 	ac.add(model.Call, source, target, fn, map[string]interface{}{
 		constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
 		constants.RelAstKind: "call_expression",
 	})
 	ac.emitCallTemplateArgs(source, fn)
+}
+
+// lookupMacro 按短名查找宏元素（本文件优先）。宏 QN 为裸宏名。
+func (ac *actionCtx) lookupMacro(node coreast.Node) *model.CodeElement {
+	if node == nil {
+		return nil
+	}
+	name := strings.TrimSpace(helper.GetNodeContent(node, *ac.fCtx.SourceBytes()))
+	if name == "" || strings.ContainsAny(name, ".:-><(") {
+		return nil
+	}
+	if entries, ok := ac.fCtx.FindByShortName(name); ok {
+		for _, e := range entries {
+			if e.Element.Kind == model.Macro {
+				return e.Element
+			}
+		}
+	}
+	for _, def := range ac.gc.FindByShortName(name) {
+		if def.Element.Kind == model.Macro {
+			return def.Element
+		}
+	}
+	return nil
 }
 
 // emitCallTemplateArgs 提取调用表达式模板实参的类型依赖（make_shared<Foo>() → TYPE_ARG Foo）。
@@ -1214,6 +1249,13 @@ func (ac *actionCtx) handleUse(node coreast.Node) {
 	}
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, node, model.Use)
 	if target == nil {
+		// 对象式宏的使用：链接到 MACRO 元素。
+		if m := ac.lookupMacro(node); m != nil {
+			ac.add(model.Use, source, m, node, map[string]interface{}{
+				constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
+				constants.RelAstKind: "identifier",
+			})
+		}
 		return
 	}
 	switch target.Kind {
@@ -1417,54 +1459,6 @@ func isAnonymousTypeText(s string) bool {
 		return strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, ":")
 	}
 	return false
-}
-
-// templateArgs 提取类型文本中的模板实参列表（顶层逗号切分）。
-func templateArgs(raw string) []string {
-	start := strings.Index(raw, "<")
-	if start < 0 {
-		return nil
-	}
-	depth := 0
-	end := -1
-	for i := start; i < len(raw); i++ {
-		switch raw[i] {
-		case '<':
-			depth++
-		case '>':
-			depth--
-			if depth == 0 {
-				end = i
-			}
-		}
-		if end >= 0 {
-			break
-		}
-	}
-	if end < 0 {
-		return nil
-	}
-	inner := raw[start+1 : end]
-	var out []string
-	depth = 0
-	last := 0
-	for i := 0; i < len(inner); i++ {
-		switch inner[i] {
-		case '<':
-			depth++
-		case '>':
-			depth--
-		case ',':
-			if depth == 0 {
-				out = append(out, strings.TrimSpace(inner[last:i]))
-				last = i + 1
-			}
-		}
-	}
-	if last < len(inner) {
-		out = append(out, strings.TrimSpace(inner[last:]))
-	}
-	return out
 }
 
 func isFunctionKind(k model.ElementKind) bool {

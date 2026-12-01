@@ -94,7 +94,12 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 			// 匿名 struct/union/class 承载实体（typedef struct {...} Point;）：
 			// 别名本身即目标类型，底层文本不是可解析的类型名，不绑定 QN。
 			if raw, ok := mores[constants.TypeUnderlying].(string); ok && raw != "" && !isAnonymousTypeText(raw) {
-				mores[constants.TypeUnderlyingWithQN] = b.resolveToQN(gc, fCtx, elem.QualifiedName, raw)
+				if isFunctionPointerType(raw) {
+					// 函数指针别名的底层不是可解析的具名类型，别名自身即目标。
+					mores[constants.TypeUnderlyingWithQN] = elem.QualifiedName
+				} else {
+					mores[constants.TypeUnderlyingWithQN] = b.resolveToQN(gc, fCtx, elem.QualifiedName, raw)
+				}
 			}
 		}
 	}
@@ -202,6 +207,11 @@ func (b *Binder) expandAlias(gc core.GlobalContext, fCtx core.FileContext, owner
 	// 匿名 struct/union/class 承载实体（typedef struct {...} Point;）：
 	// 别名本身即目标类型，底层文本不是可解析的类型名，不展开。
 	if isAnonymousTypeText(underlying) {
+		return elem.QualifiedName
+	}
+	// 函数指针别名（typedef void (*cb_t)(int)）：底层是函数指针类型，
+	// 不是可展开的具名类型；别名本身即目标类型，避免退化为返回类型 `void`。
+	if isFunctionPointerType(underlying) {
 		return elem.QualifiedName
 	}
 	// 具名内联定义（typedef struct Named { ... } Named;）：取标签名作为下一跳，
@@ -341,6 +351,11 @@ func isAnonymousTypeText(s string) bool {
 		return strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, ":")
 	}
 	return false
+}
+
+// isFunctionPointerType 判断类型文本是否为函数指针形态（含 `(*)`）。
+func isFunctionPointerType(s string) bool {
+	return strings.Contains(s, "(*)")
 }
 
 // isConcept 判断元素是否为 C++20 concept（其 underlying 是约束表达式）。

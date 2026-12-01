@@ -247,6 +247,21 @@ func TestExtractorCppTypeArgScope(t *testing.T) {
 	})
 }
 
+// TestExtractorCppMacroUse 宏不展开，但宏的使用链接到 MACRO 元素（USE）。
+func TestExtractorCppMacroUse(t *testing.T) {
+	paths := ResolveTree(t, "extractor/cpp/macro_use")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, name := range []string{"SQUARE", "FLAG"} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use &&
+				r.Source.QualifiedName == "use_macro(int)" &&
+				r.Target.QualifiedName == name &&
+				r.Target.Kind == model.Macro
+		})
+	}
+}
+
 // TestExtractorCppActions Call / Create / Cast / Assign / Use / Throw 全形态。
 func TestExtractorCppActions(t *testing.T) {
 	paths := ResolveTree(t, "extractor/cpp/actions")

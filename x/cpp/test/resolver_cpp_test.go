@@ -389,6 +389,20 @@ func TestResolverCppScope(t *testing.T) {
 	})
 }
 
+// TestResolverCppSmartPtr 智能指针/optional 解包：p->run() 命中内层 Svc::run。
+func TestResolverCppSmartPtr(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/smart_ptr")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, target := range []string{"sp::Svc::run()", "sp::Svc::value() const"} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "sp::use_smart()" &&
+				r.Target.QualifiedName == target
+		})
+	}
+}
+
 // TestResolverCppExternal 覆盖外部符号兜底：外部类型/方法、模板变量不产依赖。
 func TestResolverCppExternal(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/external", "external.cpp")
@@ -1127,10 +1141,10 @@ func TestResolverCppBoundaryForms(t *testing.T) {
 			r.Target.QualifiedName == "Svc::run()" && !r.Target.IsFormExternal
 	})
 
-	// 智能指针未解包：p->run() 归属 std::unique_ptr（外部方法）。
+	// 智能指针解包：p->run() 归属内层 Svc。
 	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "smartPtr()" &&
-			r.Target.QualifiedName == "std::unique_ptr::run" && r.Target.IsFormExternal
+			r.Target.QualifiedName == "Svc::run()" && !r.Target.IsFormExternal
 	})
 
 	// auto 不推导：s.run() 退化为外部方法 s::run（LevelRaw 可见）。

@@ -27,6 +27,16 @@ func TestBinderCppConceptNotAlias(t *testing.T) {
 	AssertMores(t, gc, "use()::s", constants.VariableTypeWithQN, "Small")
 }
 
+// TestBinderCppFunctionPointerAlias 函数指针别名不退化为返回类型：
+// typedef void (*cb_t)(int) 的别名本身即类型，变量 type_with_qn 指向别名。
+func TestBinderCppFunctionPointerAlias(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/typedef_using", "td.cpp")
+	gc, _ := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "callback_t", constants.TypeUnderlyingWithQN, "callback_t")
+	AssertMores(t, gc, "g_cb", constants.VariableTypeWithQN, "callback_t")
+}
+
 // TestBinderCppAliasScope 别名展开按 owner 词法作用域/文件优先，而非全局扁平。
 func TestBinderCppAliasScope(t *testing.T) {
 	paths := ResolvePaths(t, "binder/cpp/alias_scope", "*.cpp")

@@ -30,7 +30,7 @@ int dispatch(Svc *s) {
     return s->run();
 }
 
-/* 智能指针：p->run() 按包装类型解析（未解包）。 */
+/* 智能指针：p->run() 解包到内层 Svc。 */
 int smartPtr() {
     std::unique_ptr<Svc> p;
     return p->run();

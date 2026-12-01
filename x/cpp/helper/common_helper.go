@@ -144,6 +144,56 @@ func StripTemplateArgsKeepSuffix(s string) string {
 	return strings.TrimSpace(sb.String())
 }
 
+// TemplateArgs 提取类型文本首个配平模板实参列表的各实参（已 TrimSpace）。
+// 例：std::map<int,std::vector<float>> -> ["int", "std::vector<float>"]。
+// 无模板实参或尖括号不配平时返回 nil。
+func TemplateArgs(raw string) []string {
+	start := strings.Index(raw, "<")
+	if start < 0 {
+		return nil
+	}
+	depth := 0
+	end := -1
+	for i := start; i < len(raw); i++ {
+		switch raw[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				end = i
+			}
+		}
+		if end >= 0 {
+			break
+		}
+	}
+	if end < 0 {
+		return nil
+	}
+	inner := raw[start+1 : end]
+	var out []string
+	depth = 0
+	last := 0
+	for i := 0; i < len(inner); i++ {
+		switch inner[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, strings.TrimSpace(inner[last:i]))
+				last = i + 1
+			}
+		}
+	}
+	if last < len(inner) {
+		out = append(out, strings.TrimSpace(inner[last:]))
+	}
+	return out
+}
+
 // PkgOf 返回 QN 的命名空间前缀（按 :: 切分，去掉最后一段）。
 // 全局符号（无 ::）返回空。
 func PkgOf(qn string) string {

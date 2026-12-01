@@ -668,9 +668,11 @@ func TestCollectorCppTypedefUsing(t *testing.T) {
 	AssertDef(t, gc, "int_arr_t", model.Type)
 	AssertMores(t, gc, "int_arr_t", constants.TypeUnderlying, "int[]")
 
-	// 函数指针别名（底层文本不展开函数签名，仅断言元素存在）
+	// 函数指针别名：底层保留完整声明器形态，不退化为返回类型。
 	AssertDef(t, gc, "callback_t", model.Type)
+	AssertMores(t, gc, "callback_t", constants.TypeUnderlying, "int (*)(int, int)")
 	AssertDef(t, gc, "void_cb_t", model.Type)
+	AssertMores(t, gc, "void_cb_t", constants.TypeUnderlying, "void (*)()")
 
 	// 多声明器：每个都产 TYPE
 	for _, n := range []string{"TI1", "TI2", "PTI3"} {

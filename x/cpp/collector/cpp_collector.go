@@ -2785,7 +2785,13 @@ func (c *Collector) enrichType(elem *model.CodeElement, node coreast.Node, src [
 				if name != elem.Name {
 					continue
 				}
-				underlying += declaratorTypeSuffix(d)
+				// 函数指针别名需要保留完整形态：typedef void (*cb_t)(int)
+				// 的底层是 `void (*)(int)`，不能退化为 `void`。
+				if findFunctionDeclarator(d) != nil {
+					underlying = declTypeText(node, elem.Name, src)
+				} else {
+					underlying += declaratorTypeSuffix(d)
+				}
 				break
 			}
 			mores[constants.TypeUnderlying] = underlying

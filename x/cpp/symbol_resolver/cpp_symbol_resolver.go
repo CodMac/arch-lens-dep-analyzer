@@ -664,10 +664,58 @@ func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileConte
 	if t := r.lookupType(gc, fc, base); t != nil {
 		return t
 	}
+	// 智能指针/optional 解包：p->run() 的接收者类型是内层 T，而非包装类型。
+	// type_with_qn 已剥离模板实参，需从原始声明文本取实参。
+	if inner := unwrapPointerWrapper(declaredTypeWithArgs(v)); inner != "" {
+		innerBase := helper.BaseTypeName(inner)
+		if t := r.lookupType(gc, fc, innerBase); t != nil {
+			return t
+		}
+		if innerBase != "" && !r.IsPrimitive(innerBase) && !helper.IsTypeVariable(innerBase) {
+			return helper.NewExternalElement(model.Class, innerBase, innerBase)
+		}
+	}
 	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) {
 		return nil
 	}
 	return helper.NewExternalElement(model.Class, base, base)
+}
+
+// declaredTypeWithArgs 优先返回带模板实参的声明类型文本。
+// type_with_qn 已剥离实参（std::unique_ptr<Svc> -> std::unique_ptr），
+// 解包包装类型时需要原始文本。
+func declaredTypeWithArgs(v *model.CodeElement) string {
+	if v == nil || v.Extra == nil {
+		return ""
+	}
+	for _, key := range declaredTypeKeys {
+		if t, ok := v.Extra.Mores[key].(string); ok && strings.Contains(t, "<") {
+			return t
+		}
+	}
+	return declaredTypeText(v)
+}
+
+// pointerWrappers 是「解包后按内层类型解析成员」的包装类型。
+// 容器（vector/map 等）不在其中：它们的成员属于容器自身。
+var pointerWrappers = map[string]bool{
+	"std::unique_ptr": true, "unique_ptr": true,
+	"std::shared_ptr": true, "shared_ptr": true,
+	"std::weak_ptr": true, "weak_ptr": true,
+	"std::optional": true, "optional": true,
+}
+
+// unwrapPointerWrapper 返回智能指针/optional 的首个模板实参；非包装类型返回空。
+func unwrapPointerWrapper(raw string) string {
+	base := helper.BaseTypeName(raw)
+	if !pointerWrappers[base] {
+		return ""
+	}
+	args := helper.TemplateArgs(raw)
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
 }
 
 // =============================================================================
