@@ -93,6 +93,7 @@ type identified struct {
 	declNode coreast.Node // 声明器节点（函数/变量/字段），可为 nil
 	sig      string       // 函数参数签名 "(int,char*)"，非函数为空
 	isDecl   bool         // 是否为「声明」（非定义）：声明与定义共享同一 QN，不参与重复计数
+	relQN    string       // 类外定义的相对限定名（如 channel_operation::handler_work_base），可为空
 	parentQN string       // 计算后的父级 QN（assignQN 填充）
 }
 
@@ -952,10 +953,8 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			return nil, ""
 		}
 		name := normalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
-		return []identified{{
-			elem:   newElem(model.Struct, name, tmplParams),
-			isDecl: node.ChildByFieldName("body") == nil,
-		}}, model.Struct
+		return []identified{newTypeIdentified(model.Struct, name, tmplParams,
+			node.ChildByFieldName("body") == nil)}, model.Struct
 
 	case "class_specifier":
 		if node.ChildByFieldName("name") == nil {
@@ -965,10 +964,8 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			return nil, ""
 		}
 		name := normalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
-		return []identified{{
-			elem:   newElem(model.Class, name, tmplParams),
-			isDecl: node.ChildByFieldName("body") == nil,
-		}}, model.Class
+		return []identified{newTypeIdentified(model.Class, name, tmplParams,
+			node.ChildByFieldName("body") == nil)}, model.Class
 
 	case "enum_specifier":
 		if node.ChildByFieldName("name") == nil {
@@ -984,10 +981,8 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		if name == "" {
 			return nil, ""
 		}
-		return []identified{{
-			elem:   newElem(model.Enum, name, tmplParams),
-			isDecl: node.ChildByFieldName("body") == nil,
-		}}, model.Enum
+		return []identified{newTypeIdentified(model.Enum, name, tmplParams,
+			node.ChildByFieldName("body") == nil)}, model.Enum
 
 	case "enumerator":
 		nameNode := node.ChildByFieldName("name")
@@ -1240,6 +1235,22 @@ func structuredBindingNames(decl coreast.Node, src []byte) []string {
 	return out
 }
 
+// newTypeIdentified 构造类型元素。类外定义的嵌套类型名形如
+// `channel_operation::handler_work_base`：Name 取末段，完整相对限定名
+// 记录在 relQN 供 assignQN 拼接 QN。
+func newTypeIdentified(kind model.ElementKind, name, tmplParams string, isDecl bool) identified {
+	full := ""
+	if i := strings.LastIndex(name, helper.QNSep); i > 0 {
+		full = name
+		name = name[i+len(helper.QNSep):]
+	}
+	return identified{
+		elem:   newElem(kind, name, tmplParams),
+		isDecl: isDecl,
+		relQN:  full,
+	}
+}
+
 // newElem 构造一个源码元素（Location/Path 由调用方填充）。
 func newElem(kind model.ElementKind, name, tmplParams string) *model.CodeElement {
 	elem := &model.CodeElement{
@@ -1275,6 +1286,15 @@ func (c *Collector) assignQN(it *identified, currentQN string, occurrences map[s
 			return
 		}
 	}
+	// 类外定义的嵌套类型（`class channel_operation::handler_work_base {...}`）：
+	// 相对限定名按当前命名空间补全前缀，Name 已取末段。
+	if it.relQN != "" {
+		resolved := resolveRelativeQN(it.relQN, currentQN)
+		elem.QualifiedName = resolved
+		it.parentQN = helper.PkgOf(resolved)
+		return
+	}
+
 	// 宏没有作用域语义：QN 固定为裸宏名（qn-format.md §8.1），
 	// 即使定义在 namespace/函数体内也不加前缀，ParentQN 留空。
 	if elem.Kind == model.Macro {

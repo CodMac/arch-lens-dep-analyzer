@@ -282,6 +282,13 @@ func TestCollectorCppClass(t *testing.T) {
 	AssertDef(t, gc, "Outer::Inner", model.Class)
 	AssertFieldsOf(t, gc, "Outer::Inner", []string{"deep"})
 
+	// 类外定义的嵌套类：QN 带完整限定，Name 只取末段
+	AssertDef(t, gc, "Outer2::Deferred", model.Class)
+	AssertFieldsOf(t, gc, "Outer2::Deferred", []string{"dv"})
+	if el := assertElemInFile(t, gc, "collector/cpp/class/cls.cpp", "Outer2::Deferred", model.Class); el != nil && el.Name != "Deferred" {
+		t.Errorf("Outer2::Deferred Name = %q, want Deferred", el.Name)
+	}
+
 	// 访问级别
 	AssertDef(t, gc, "Outer::pub_method()", model.MethodDecl)
 	AssertMores(t, gc, "Outer::pub_method()", constants.Visibility, "public")
@@ -1642,6 +1649,8 @@ var cppElementInventory = map[string][]string{
 		"CLASS|Outer::Inner|collector/cpp/class/cls.cpp",
 		"CLASS|Outer::NestedClass|collector/cpp/class/cls.cpp",
 		"CLASS|Outer|collector/cpp/class/cls.cpp",
+		"CLASS|Outer2::Deferred|collector/cpp/class/cls.cpp",
+		"CLASS|Outer2|collector/cpp/class/cls.cpp",
 		"ENUM_CONSTANT|Outer::NestedEnum::NE_A|collector/cpp/class/cls.cpp",
 		"ENUM_CONSTANT|Outer::NestedScoped::NS_A|collector/cpp/class/cls.cpp",
 		"ENUM|Outer::NestedEnum|collector/cpp/class/cls.cpp",
@@ -1651,6 +1660,7 @@ var cppElementInventory = map[string][]string{
 		"FIELD|Outer::Inner::deep|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::NestedClass::nc|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::NestedStruct::ns|collector/cpp/class/cls.cpp",
+		"FIELD|Outer2::Deferred::dv|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::const_field|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::mutable_field|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::priv_field|collector/cpp/class/cls.cpp",

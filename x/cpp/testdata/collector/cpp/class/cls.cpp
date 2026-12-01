@@ -66,5 +66,16 @@ void friend_func(Outer& o) {
     o.priv_field = 0;
 }
 
+/* 类外定义的嵌套类：Name 取末段，QN 保留完整限定。 */
+class Outer2 {
+public:
+    class Deferred;
+};
+
+class Outer2::Deferred {
+public:
+    int dv;
+};
+
 /* 类内 static 成员定义。 */
 int Outer::static_field = 0;
