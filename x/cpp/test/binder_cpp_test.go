@@ -123,10 +123,10 @@ func TestBinderCppUnnamedStructParam(t *testing.T) {
 	paths := ResolvePaths(t, "collector/c/param", "*.c")
 	gc, rels := RunExtraction(t, "x/cpp/testdata", paths)
 
-	AssertMores(t, gc, "unnamed(int,char*,struct S)", constants.FunctionParametersWithQN,
+	AssertMores(t, gc, "unnamed(int,char*,S)", constants.FunctionParametersWithQN,
 		[]string{"int", "char", "S"})
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
-		return r.Type == model.Parameter && r.Source.QualifiedName == "unnamed(int,char*,struct S)" &&
+		return r.Type == model.Parameter && r.Source.QualifiedName == "unnamed(int,char*,S)" &&
 			r.Target.QualifiedName == "S" && !r.Target.IsFormExternal
 	})
 }

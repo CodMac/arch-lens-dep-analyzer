@@ -833,7 +833,7 @@ func TestExtractorCppImplLinkSignature(t *testing.T) {
 
 	pairs := [][2]string{
 		{"sig_alias(int)", "sig_alias(SigInt)"},
-		{"sig_tag(SigPoint)", "sig_tag(struct SigPoint)"},
+		{"sig_tag(SigPoint)", "sig_tag(SigPoint)"},
 		{"sig_arr(int*)", "sig_arr(int[])"},
 		{"sig_ov(SigPoint)", "sig_ov(SigPoint)"},
 		{"sig_ov(const SigPoint&)", "sig_ov(const SigPoint&)"},

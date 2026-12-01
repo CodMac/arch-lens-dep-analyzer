@@ -323,8 +323,30 @@ func BaseTypeName(s string) string {
 	s = strings.TrimSpace(s)
 	// 函数类型 / 成员函数指针类型（void (...)、void (*)(int)、int ()）没有
 	// 可解析的具名类型，返回空避免把整段类型语法当成外部类型 QN。
-	if strings.Contains(s, "(") {
+	// 但函数作用域前缀的 QN（localInLocal()::OuterLocal）是具名类型，需保留：
+	// 仅当括号之后没有顶层 `::` 时才判定为函数类型。
+	if strings.Contains(s, "(") && !hasTopLevelScopeAfterParen(s) {
 		return ""
 	}
 	return s
+}
+
+// hasTopLevelScopeAfterParen 判断字符串在出现 `(` 之后是否还有括号深度为 0 的 `::`。
+// 用于区分函数类型文本（`void (int)`）与函数作用域前缀的限定名（`f()::T`）。
+func hasTopLevelScopeAfterParen(s string) bool {
+	depth, sawParen := 0, false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+			sawParen = true
+		case ')':
+			depth--
+		case ':':
+			if sawParen && depth == 0 && i+1 < len(s) && s[i+1] == ':' {
+				return true
+			}
+		}
+	}
+	return false
 }

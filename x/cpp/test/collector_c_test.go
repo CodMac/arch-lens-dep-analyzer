@@ -393,9 +393,9 @@ func TestCollectorCParam(t *testing.T) {
 	AssertDef(t, gc, "named(int,char*)::a", model.Variable)
 	AssertDef(t, gc, "named(int,char*)::p", model.Variable)
 
-	// 无名参数：保留类型，保留 struct/enum 关键字
-	AssertDef(t, gc, "unnamed(int,char*,struct S)", model.Function)
-	AssertSignature(t, gc, "unnamed(int,char*,struct S)", []string{"int", "char*", "struct S"})
+	// 无名参数：签名 QN 剥离 struct/enum 关键字（展示用 parameters 保留原文）
+	AssertDef(t, gc, "unnamed(int,char*,S)", model.Function)
+	AssertSignature(t, gc, "unnamed(int,char*,S)", []string{"int", "char*", "struct S"})
 
 	// 多级指针
 	AssertDef(t, gc, "multilevel(int**,char***)", model.Function)
@@ -416,12 +416,12 @@ func TestCollectorCParam(t *testing.T) {
 	AssertDef(t, gc, "func_ptr_param(cb_t,int (*))::direct", model.Variable)
 
 	// const 与 struct/enum 关键字
-	AssertDef(t, gc, "qualified(const int*,const struct S*,enum E)", model.Function)
-	AssertSignature(t, gc, "qualified(const int*,const struct S*,enum E)",
+	AssertDef(t, gc, "qualified(const int*,const S*,E)", model.Function)
+	AssertSignature(t, gc, "qualified(const int*,const S*,E)",
 		[]string{"const int* cp", "const struct S* sp", "enum E e"})
-	AssertDef(t, gc, "qualified(const int*,const struct S*,enum E)::cp", model.Variable)
-	AssertDef(t, gc, "qualified(const int*,const struct S*,enum E)::sp", model.Variable)
-	AssertDef(t, gc, "qualified(const int*,const struct S*,enum E)::e", model.Variable)
+	AssertDef(t, gc, "qualified(const int*,const S*,E)::cp", model.Variable)
+	AssertDef(t, gc, "qualified(const int*,const S*,E)::sp", model.Variable)
+	AssertDef(t, gc, "qualified(const int*,const S*,E)::e", model.Variable)
 
 	// 可变参数
 	AssertDef(t, gc, "mixed(int,...)", model.Function)
@@ -429,7 +429,7 @@ func TestCollectorCParam(t *testing.T) {
 	AssertDef(t, gc, "mixed(int,...)::first", model.Variable)
 
 	// 无名指针参数不丢 *
-	AssertDef(t, gc, "unnamed(int,char*,struct S)", model.Function)
+	AssertDef(t, gc, "unnamed(int,char*,S)", model.Function)
 }
 
 // =============================================================================

@@ -541,6 +541,9 @@ var moduleDirectiveRe = regexp.MustCompile(`^(?:export[ \t]+)?(import|module)\b[
 // moduleNameRe 校验具名模块名（a.b.c / a:b），避免把 `module = 1;` 这类同名变量误判。
 var moduleNameRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::[A-Za-z_]\w*)?$`)
 
+// elaboratedTypeRe 匹配参数签名中的 elaborated-type 关键字前缀（struct/enum/union/class）。
+var elaboratedTypeRe = regexp.MustCompile(`\b(?:struct|class|enum|union)[ \t]+`)
+
 // friendClassDeclRe 从被降级解析为 declaration 的友元类声明文本中提取目标类型
 // （`friend class a::b::C;` → `a::b::C`）。语法错误/宏污染下 tree-sitter 会把它
 // 解析成普通 declaration，需按文本兜底识别，避免产出幻影 VARIABLE。
@@ -2175,7 +2178,10 @@ func normalizeParamType(s string) string {
 	s = normalizeTypeText(s)
 	// 依赖类型前缀 typename 不是签名的一部分（typename T::type -> T::type）；
 	// const/volatile 是类型限定符，必须保留。
-	return strings.ReplaceAll(s, "typename ", "")
+	s = strings.ReplaceAll(s, "typename ", "")
+	// elaborated-type 关键字（struct/enum/union/class）不是类型名的一部分：
+	// 声明侧 `struct SigPoint` 与定义侧 `SigPoint` 必须得到相同签名 QN（§8.3）。
+	return elaboratedTypeRe.ReplaceAllString(s, "")
 }
 
 // paramName 提取参数名。

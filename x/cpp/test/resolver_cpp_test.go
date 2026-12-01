@@ -1389,3 +1389,18 @@ func TestResolverCppGlobalScopeAndTemplateCall(t *testing.T) {
 		cppFindCall(t, root, content, "std::allocator<int>::allocate(1)"),
 		model.Call, "std::allocator::allocate", model.Function, true)
 }
+
+// TestResolverCppLocalTypeMember 函数内局部类型作接收者：成员调用/字段读取
+// 应命中局部类型成员（type_with_qn 含函数作用域前缀），不退化外部 o::get。
+func TestResolverCppLocalTypeMember(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/local_type", "local.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "o.get()"),
+		model.Call, "run_local()::Local::get() const", model.Method, false)
+	cppAssertResolve(t, gc, fc,
+		cppFindNode(t, root, content, "o.v"),
+		model.Use, "run_local()::Local::v", model.Field, false)
+}

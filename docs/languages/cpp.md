@@ -66,6 +66,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 - 成员函数指针参数同记 `(*)`，被声明实体名取 `*` 后的标识符：`int (Svc::*pm)(void)` → QN 参数 `int (*)`、形参名 `pm`（不把 `Svc::*` 当作限定作用域）；完整声明类型 `cpp.variable.decl_type` 记 `int (Svc::*)(void)`。
 - 可变参数记 `...`。
 - `f(void)` 等价无参 → `f()`。
+- **elaborated-type 关键字从签名 QN 中剥离**：`struct SigPoint` / `enum E` / `union U` / `class C` 的参数类型记 `SigPoint` / `E` / `U` / `C`，使声明侧 `sig_tag(struct SigPoint)` 与定义侧 `sig_tag(SigPoint)` 得到相同 QN（§8.3）。展示用 `cpp.function.parameters` 仍保留原文。
 - 模板实参**从 QN 中剥离**（`Box<int>::run` → `Box::run`），模板参数原文记 `cpp.template.params`。
 - 模板实例化/特化元数据（不拆元素）：变量/字段声明类型中的实参记 `cpp.template.args`（`Box<int> b` → `["int"]`）；主模板元素聚合全部特化声明原文 `cpp.template.specializations`（`Box` → `["Box<int>", "Box<T*>"]`）；特化声明及其成员记 `cpp.template.is_specialization=true`，成员另记所属特化实参 `cpp.template.specialization_args`（`Box<int>` 的成员 → `["int"]`）。
 
@@ -421,6 +422,7 @@ type expr struct {
 | `*p` / `(expr)` / `arr[i]` | 归一化阶段剥去解引用/括号/下标后递归 |
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
+| 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
 | 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | 解包首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional` 均适用 |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
 | `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（按实参个数选重载，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
@@ -630,6 +632,7 @@ type expr struct {
   | `TestCollectorCppElementInventory` | 逐目录断言元素集合（Kind\|QN\|Path）与审计基线完全一致（23 组 906 元素），缺失或新增均失败 |
   | `TestCollectorCppCrossFileSameQN` | 跨文件同 QN+Kind 共存（`dup_files/a.cpp` 与 `b.cpp` 各定义 `main()`），全局索引按 Path 维度保留两者 |
   | `TestResolverCppLambdaVar` | lambda 变量调用、立即调用 lambda |
+  | `TestResolverCppLocalTypeMember` | 函数内局部类型作接收者：成员调用/字段读取命中 `f()::Local::m`，不退化外部 `o::m` |
   | `TestResolverCppCast` | C 风格 + static/dynamic/const/reinterpret_cast、`(void)` 抑制 |
   | `TestResolverCppThrow` | throw new T / throw T(...) / throw var |
   | `TestResolverCppScopedType` | 同名类型按使用作用域解析（`B` 内 `Foo` 命中 `B::Foo`，EXTEND/CREATE/CAST/THROW） |
