@@ -531,6 +531,10 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 					return elem
 				}
 			}
+			// 函数指针变量调用：fp(args)，按初始化器里绑定的函数解析。
+			if fp := r.functionPointerTarget(gc, fc, v, e.argc); fp != nil {
+				return fp
+			}
 		}
 		return nil
 	}
@@ -549,6 +553,10 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", e.argc); elem != nil {
 				return elem
 			}
+		}
+		// 函数指针变量调用：fp(args)，按初始化器里绑定的函数解析。
+		if fp := r.functionPointerTarget(gc, fc, v, e.argc); fp != nil {
+			return fp
 		}
 	}
 	return nil
@@ -833,9 +841,65 @@ func initializerNodeOf(node coreast.Node, varName string, src []byte) coreast.No
 	return found
 }
 
+// functionPointerTarget 解析函数指针变量调用：从初始化器取绑定的函数名。
+// 仅处理 `fp = foo` / `fp = &foo` 形态；后续赋值重绑定不追踪。
+func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement, argc int) *model.CodeElement {
+	if v == nil || v.Extra == nil || v.Kind != model.Variable {
+		return nil
+	}
+	declType, _ := v.Extra.Mores[constants.VariableDeclType].(string)
+	if !strings.Contains(declType, "(*") {
+		return nil
+	}
+	entry, ok := gc.FindByQualifiedName(v.QualifiedName)
+	if !ok || entry.Node == nil {
+		return nil
+	}
+	src := *fc.SourceBytes()
+	init := initializerNodeOf(entry.Node, v.Name, src)
+	if init == nil {
+		return nil
+	}
+	name := referencedFuncName(init, src)
+	if name == "" {
+		return nil
+	}
+	return r.lookupScopedFunc(gc, fc, init, name, argc)
+}
+
+// referencedFuncName 取初始化表达式引用的函数名（foo / &foo / ns::foo）。
+func referencedFuncName(node coreast.Node, src []byte) string {
+	switch node.Kind() {
+	case "identifier":
+		return helper.GetNodeContent(node, src)
+	case "qualified_identifier":
+		// ns::foo 按短名查找（FindByShortName 以元素 Name 为键）。
+		text := helper.GetNodeContent(node, src)
+		if i := strings.LastIndex(text, helper.QNSep); i >= 0 {
+			return text[i+len(helper.QNSep):]
+		}
+		return text
+	case "pointer_expression":
+		if a := node.ChildByFieldName("argument"); a != nil {
+			return referencedFuncName(a, src)
+		}
+	}
+	return ""
+}
+
 // declaratorBaseName 取声明器文本中的标识符名（剥离 * / & / 数组 / 参数列表）。
 func declaratorBaseName(text string) string {
 	text = strings.TrimSpace(text)
+	// 函数指针声明器 `(*op)(int, int)`：名字在首对括号内。
+	if strings.HasPrefix(text, "(") {
+		if end := strings.Index(text, ")"); end > 0 {
+			inner := strings.TrimLeft(text[1:end], "*& \t")
+			if i := strings.LastIndex(inner, helper.QNSep); i >= 0 {
+				inner = inner[i+len(helper.QNSep):]
+			}
+			return strings.TrimSpace(inner)
+		}
+	}
 	text = strings.TrimLeft(text, "*& \t")
 	for i, ch := range text {
 		if ch == '(' || ch == '[' || ch == '=' || ch == ' ' || ch == '\t' {

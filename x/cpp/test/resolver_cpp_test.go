@@ -438,6 +438,21 @@ func TestResolverCppExternalChain(t *testing.T) {
 	}
 }
 
+// TestResolverCppFuncPtrCall 覆盖函数指针变量调用：
+// fp(args) 按初始化器绑定的函数（add / &sub）解析，而非不产 CALL。
+func TestResolverCppFuncPtrCall(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/func_ptr_call")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, target := range []string{"fp::add(int,int)", "fp::sub(int,int)"} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "fp::use()" &&
+				r.Target.QualifiedName == target
+		})
+	}
+}
+
 // TestResolverCppExternal 覆盖外部符号兜底：外部类型/方法、模板变量不产依赖。
 func TestResolverCppExternal(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/external", "external.cpp")

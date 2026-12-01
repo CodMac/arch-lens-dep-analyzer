@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、**统一口径**、**能力边界总表**与**路标规划**。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5607 行 = 2046 元素 + 3561 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5628 行 = 2053 元素 + 3575 关系，LevelBalanced）锚定。
 >
 > 本文档是后续优化的**基线与方向参考**：§7.1 固定语义口径，§7.2 是唯一的 Gap 清单（按影响排优先级），§7.3 是路标。修改实现后须同步本文件与 golden。
 
@@ -188,7 +188,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 
 | 关系 | 触发点 | 说明 |
 |---|---|---|
-| Call | `call_expression` / `field_initializer`（委托构造）/ `binary_expression`（运算符重载） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、委托构造 `C() : C(args)`；`a + b` 先按左操作数类型命中成员 `T::operator+`，否则按 2 形参自由函数 `operator+(A,B)`（形参类型近似匹配操作数） |
+| Call | `call_expression` / `field_initializer`（委托构造）/ `binary_expression`（运算符重载） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、函数指针变量调用 `fp(args)`（按初始化器绑定）、委托构造 `C() : C(args)`；`a + b` 先按左操作数类型命中成员 `T::operator+`，否则按 2 形参自由函数 `operator+(A,B)`（形参类型近似匹配操作数） |
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
 | Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x` 与 `static_cast<T>(x)`；`(void)x` 抑制形态不产 |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
@@ -492,7 +492,7 @@ type expr struct {
 | P3 | Collector | **头文件重复包含** | 无 include guard 求解；同一头文件被多个源 include 时各产一条 Import | 既定口径 |
 | P3 | Linker | **链接规范不参与签名** | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 | 已知边界 |
 | P3 | Extractor | **`$N` 元素增量** | 原始树补齐多分支同名符号时产生 `$N` 变体（实测 caffe +16、cpp-httplib +2，其余 0）；属真实多分支定义 | 已接受 |
-| P3 | Parser | **可调用对象 / 函数指针调用** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量调用不建模为外部函数（无匹配即不产 CALL） | 既定口径 |
+| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪 | 已知边界 |
 
 > 说明：表中「既定口径/已知边界」是**有意为之**的取舍，不是待办；「未实现/待修/路标」才是后续优化对象。审计时若发现实现与 §7.1 口径不一致，按缺陷处理；若与 §7.2 描述一致，按边界接受。
 
@@ -527,9 +527,9 @@ type expr struct {
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2046 元素 + 3561 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
-- 元素覆盖（基线实测）：FILE 139 / NAMESPACE 105 / CLASS 34 / STRUCT 180 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 244 / FUNCTION 202 / FUNCTION_DECL 84 / METHOD 91 / METHOD_DECL 112 / VARIABLE 569 / SCOPE_BLOCK 39 / LAMBDA 28。
-- 关系覆盖（基线实测）：CONTAIN 2272 / USE 411 / ASSIGN 235 / TYPE_ARG 161 / CALL 114 / IMPL_LINK 93 / PARAMETER 88 / IMPORT 50 / RETURN 48 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 9 / THROW 7 / OVERRIDE 3 / FRIEND 2。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2053 元素 + 3575 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- 元素覆盖（基线实测）：FILE 140 / NAMESPACE 106 / CLASS 34 / STRUCT 180 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 244 / FUNCTION 203 / FUNCTION_DECL 86 / METHOD 91 / METHOD_DECL 112 / VARIABLE 571 / SCOPE_BLOCK 39 / LAMBDA 28。
+- 关系覆盖（基线实测）：CONTAIN 2282 / USE 411 / ASSIGN 237 / TYPE_ARG 161 / CALL 116 / IMPL_LINK 93 / PARAMETER 88 / IMPORT 50 / RETURN 48 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 9 / THROW 7 / OVERRIDE 3 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
 - 测试用例：
   | 测试 | 覆盖 |
@@ -638,6 +638,7 @@ type expr struct {
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |
   | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run` |
   | `TestResolverCppExternalChain` | 外部类型链式调用：`s.substr(1).append()` 经内置返回类型表归属 `std::string::append` |
+  | `TestResolverCppFuncPtrCall` | 函数指针变量调用：`fp(args)` 按初始化器 `= foo` / `= &foo` 解析到目标函数 |
   | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |
   | `TestBinderCppFunctionPointerAlias` | 函数指针别名不退化：`typedef void (*cb_t)(int)` 的别名自身即类型，变量 `type_with_qn` 指向别名 |
   | `TestResolverCppLocalVariableShadowsFunction` | 局部 lambda 变量遮蔽同名函数：`f()` 命中局部 Lambda，不回退其它文件的 `f(Color)` |
