@@ -1189,7 +1189,10 @@ func (ac *actionCtx) handleUsingDecl(node coreast.Node) {
 	if source == nil {
 		return
 	}
-	// 先按函数语义解析（using ns::f;），再按值语义解析（using ns::v;）。
+	// `using ns::Type;` 最常见的是导入类型。先按类型语义解析且只接受源码内类型，
+	// 避免 `using ns::f;` 的函数被误判为外部类型。
+	typeT := ac.resolveTypeAt(qual, helper.GetNodeContent(qual, *ac.fCtx.SourceBytes()))
+	// 再按函数语义解析（using ns::f;），然后按值语义解析（using ns::v;）。
 	// 变量 using 声明若先走 Call 会兜底产外部符号（ns2::v 被当外部函数），
 	// 掩盖 Use 语义解析到的源码变量；故优先采用非外部结果。
 	callT := ac.resolver.ResolveAction(ac.gc, ac.fCtx, qual, model.Call)
@@ -1197,6 +1200,8 @@ func (ac *actionCtx) handleUsingDecl(node coreast.Node) {
 	valid := func(e *model.CodeElement) bool { return e != nil && isUsingTargetKind(e.Kind) }
 	var target *model.CodeElement
 	switch {
+	case typeT != nil && !typeT.IsFormExternal && isTypeElementKind(typeT.Kind):
+		target = typeT
 	case valid(callT) && !callT.IsFormExternal:
 		target = callT
 	case valid(useT) && !useT.IsFormExternal:

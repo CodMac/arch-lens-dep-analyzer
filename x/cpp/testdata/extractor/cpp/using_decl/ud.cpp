@@ -2,7 +2,12 @@
 
 namespace udns {
 void ud_free();
+struct UdType {
+    int v;
+};
 }
+
+using udns::UdType;
 
 struct UdBase {
     void ud_method();

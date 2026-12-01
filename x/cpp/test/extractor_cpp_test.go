@@ -779,6 +779,11 @@ func TestExtractorCppUsingDecl(t *testing.T) {
 			return r.Type == model.Use && r.Source.QualifiedName == src && r.Target.QualifiedName == tgt
 		})
 	}
+	// `using ns::Type;` 应解析到源码内类型，而非外部函数兜底。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Target.QualifiedName == "udns::UdType" &&
+			r.Target.Kind == model.Struct && !r.Target.IsFormExternal
+	})
 }
 
 // TestExtractorCppCallTemplateArg 调用表达式模板实参产 TYPE_ARG。
