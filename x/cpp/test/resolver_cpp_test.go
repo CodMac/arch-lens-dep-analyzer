@@ -1383,4 +1383,9 @@ func TestResolverCppGlobalScopeAndTemplateCall(t *testing.T) {
 	cppAssertResolve(t, gc, fc,
 		cppFindCall(t, root, content, "b.template put<int>(1)"),
 		model.Call, "gs::tplns::Box::put(T)", model.Method, false)
+
+	// 模板类型作 scope：QN 剥离模板实参。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "std::allocator<int>::allocate(1)"),
+		model.Call, "std::allocator::allocate", model.Function, true)
 }

@@ -45,4 +45,9 @@ void member_template_call(tplns::Box &b) {
     b.template put<int>(1);
 }
 
+void template_scope_call() {
+    // 模板类型作 scope：QN 剥离模板实参（std::allocator<int>::allocate）。
+    std::allocator<int>::allocate(1);
+}
+
 } // namespace gs

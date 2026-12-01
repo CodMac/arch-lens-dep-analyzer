@@ -26,6 +26,13 @@ var (
 	// 对象式宏定义：`#define NAME`（NAME 后不紧跟 `(`）。
 	// 用于识别「独占一行的宏调用」（如 Unity 的 EXPECT_ABORT_BEGIN）。
 	objectMacroDefRe = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(\()?`)
+
+	// C++/CX 扩展关键字：`ref class` / `value struct` / `interface class`。
+	// tree-sitter-cpp 不识别，会把 `ref class App sealed` 误解析为函数定义；
+	// 等长置空前缀关键字后恢复为标准 class/struct 声明。
+	cxClassRe = regexp.MustCompile(`\b(ref|value|interface)[ \t]+(class|struct)\b`)
+	// `class App sealed {` 的 sealed 是 C++/CX 上下文关键字，等长置空。
+	cxSealedRe = regexp.MustCompile(`(\b(?:class|struct)[ \t]+[A-Za-z_]\w*)[ \t]+(sealed)\b`)
 )
 
 // NormalizeMacros 仅做类型注解宏归一化（不投影条件分支），返回等长新切片。
@@ -65,6 +72,7 @@ func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byt
 		return rebuildWithBlanked(m, sub, 4)
 	})
 	out = normalizeProtoMacros(out)
+	out = normalizeCXKeywords(out)
 	out = normalizeTypeNameFunctionMacros(out)
 	out = normalizeStatementMacros(out, macros, global)
 	out = normalizeTestMacros(out, src)
@@ -1326,6 +1334,40 @@ func standaloneMacroName(line []byte) string {
 		}
 	}
 	return string(t)
+}
+
+// normalizeCXKeywords 等长置空 C++/CX 扩展关键字前缀（ref/value/interface class|struct）
+// 与类名后的 sealed，使 tree-sitter-cpp 按标准 class/struct 解析。
+func normalizeCXKeywords(src []byte) []byte {
+	out := cxClassRe.ReplaceAllFunc(src, func(m []byte) []byte {
+		sub := cxClassRe.FindSubmatch(m)
+		if len(sub) < 2 {
+			return m
+		}
+		return blankSubmatch(m, sub[1])
+	})
+	out = cxSealedRe.ReplaceAllFunc(out, func(m []byte) []byte {
+		sub := cxSealedRe.FindSubmatch(m)
+		if len(sub) < 3 {
+			return m
+		}
+		return blankSubmatch(m, sub[2])
+	})
+	return out
+}
+
+// blankSubmatch 在匹配文本 m 中把 part 首次出现处替换为等长空格。
+func blankSubmatch(m, part []byte) []byte {
+	if len(part) == 0 {
+		return m
+	}
+	out := append([]byte(nil), m...)
+	if i := bytes.Index(out, part); i >= 0 {
+		for j := i; j < i+len(part); j++ {
+			out[j] = ' '
+		}
+	}
+	return out
 }
 
 // normalizeProtoMacros 把「返回类型宏」调用 `MACRO(type)` 原位改写为 `type` + 等长空格。

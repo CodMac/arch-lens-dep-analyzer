@@ -245,7 +245,13 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 		// 否则（self_->x、foo().bar()、decltype(...) 等表达式）退化为裸名，
 		// 避免把源码表达式写进 QN（GAP-1）。
 		qn := e.name
-		if recv := normalizeQualifiedReceiver(exprText(e.recv, src)); recv != "" {
+		// 优先用归一化后的接收者（已剥离模板实参/typename）；表达式型接收者
+		// （成员访问/调用/文本）仍退回原文并由 normalizeQualifiedReceiver 拒绝。
+		recvText := receiverQNText(e.recv)
+		if recvText == "" {
+			recvText = exprText(e.recv, src)
+		}
+		if recv := normalizeQualifiedReceiver(recvText); recv != "" {
 			qn = helper.BuildQN(recv, e.name)
 		}
 		return helper.NewExternalElement(model.Function, e.name, qn)
@@ -433,6 +439,16 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 	case "cast_expression":
 		return &expr{form: formCast, node: node, typeText: typeNodeName(node.ChildByFieldName("type"), src)}
 
+	case "lambda_expression":
+		// 立即调用 lambda 作为被调者：名称固定为 lambda，由 resolveFunc 按节点
+		// 命中 Lambda 元素；避免默认分支把整段 lambda 源码当函数名。
+		return &expr{form: formIdent, node: node, name: "lambda"}
+
+	case "template_type":
+		// 模板类型作接收者/限定名段（std::allocator_traits<decltype(d.alloc)>）：
+		// 剥离模板实参保留限定名，避免实参（含 typename/decltype）进入 QN。
+		return &expr{form: formIdent, node: node, name: helper.BaseTypeName(strings.TrimSpace(node.Utf8Text(src)))}
+
 	case "dependent_name":
 		// `template X<...>` 消歧符：取内部模板名的归一化结果，
 		// 剥离前导 `template` 关键字与模板实参。
@@ -528,6 +544,19 @@ func flattenExprName(e *expr) string {
 	return e.name
 }
 
+// receiverQNText 返回可作为 QN 前缀的接收者文本：
+// 仅限归一化后的限定名/标识符（formScoped/formIdent），表达式型接收者返回空。
+func receiverQNText(e *expr) string {
+	if e == nil {
+		return ""
+	}
+	switch e.form {
+	case formScoped, formIdent:
+		return flattenExprName(e)
+	}
+	return ""
+}
+
 // exprText 返回表达式的源码文本（外部兜底 QN 用）。
 func exprText(e *expr, src []byte) string {
 	if e == nil {
@@ -546,6 +575,9 @@ func exprText(e *expr, src []byte) string {
 // 若文本含成员访问/调用/下标/花括号/模板等表达式成分，返回 ""，
 // 让调用方退化为裸名，避免把源码表达式写进 QN（GAP-1）。
 func normalizeQualifiedReceiver(s string) string {
+	s = strings.TrimSpace(s)
+	// 依赖类型前缀 typename 不是限定名的一部分。
+	s = strings.TrimPrefix(s, "typename ")
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
@@ -627,10 +659,9 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		return nil
 	}
 	// 立即调用的 lambda（[](int v){...}(3)）：直接命中该 Lambda 元素。
+	// 匹配不到时返回 nil（不产关系），绝不把 lambda 源码原文当外部函数 QN。
 	if e.node != nil && e.node.Kind() == "lambda_expression" {
-		if elem := lambdaElementOf(fc, e.node); elem != nil {
-			return elem
-		}
+		return lambdaElementOf(fc, e.node)
 	}
 	if e.recv != nil {
 		if recvType := r.typeOf(gc, fc, e.recv); recvType != nil {
@@ -1402,6 +1433,11 @@ func lambdaElementOf(fc core.FileContext, node coreast.Node) *model.CodeElement 
 		// 动作遍历可能使用原始树/回补树，节点指针不同但字节区间一致
 		// （投影等长），按区间兜底匹配。
 		if entry.Node.StartByte() == node.StartByte() && entry.Node.EndByte() == node.EndByte() {
+			return entry.Element
+		}
+		// 不同树对 lambda 尾部 `()` 的归属可能不同，导致 EndByte 不一致；
+		// lambda 必以 `[` 开头，起始字节唯一，退化为按 StartByte 匹配。
+		if entry.Node.StartByte() == node.StartByte() {
 			return entry.Element
 		}
 	}

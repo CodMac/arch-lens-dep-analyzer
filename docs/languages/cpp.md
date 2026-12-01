@@ -102,6 +102,7 @@ C/C++ 允许在控制流语句头部声明变量，其作用域是**该语句本
 - 在宿主类元素的 Mores 中记录：`cpp.class.friend_types`（`friend class X;` 的类型文本列表）、`cpp.class.friend_functions`（`friend void f(int);` 的 `名(签名)` 列表）。
 - 非限定的友元函数声明（`friend void f(Outer&);`）额外注册为**命名空间级 `FunctionDecl`**，使其可被调用解析与 ImplLink 配对。
 - Extractor 产出 `FRIEND` 关系：Source = 宿主类，Target = 友元类型 / 友元函数（按命名空间上溯 + 文件内短名解析）。
+- 语法错误/宏污染下 `friend class X;` 可能被降级解析为普通 `declaration`（首 token 为 `friend`）。Collector 按声明文本兜底识别，提取友元类型写入 Mores 并跳过，避免产出幻影 `VARIABLE`。
 
 ### 2.3 声明 / 定义双元素
 
@@ -347,7 +348,7 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 管线（`normalizeTypeMacros`，全部等长）：
 
 1. `typeMacroBeforeRe` / `typeMacroAfterRe`：置空 `class GTEST_API_ Foo`、`struct Foo GTEST_API_` 中的类型注解宏（允许 `:`/`{` 出现在下一行）。**`class`/`struct`/`union`/`enum` 关键字不当类型名**——`enum class E {` 的 `class` 与 `E` 必须保留，否则全大写枚举名（`E`/`COLOR`）会被误判为宏而置空，导致 ENUM 元素丢失。
-2. `normalizeProtoMacros`：行首 `MACRO(type) fn(` 的返回类型宏调用改写为 `type` + 等长空格（恢复函数声明）。
+2. `normalizeProtoMacros`：行首 `MACRO(type) fn(` 的返回类型宏调用改写为 `type` + 等长空格（恢复函数声明）。`normalizeCXKeywords` 另外等长置空 C++/CX 扩展关键字前缀（`ref`/`value`/`interface` 后跟 `class`/`struct`）与类名后的 `sealed`，使 `ref class App sealed` 按标准 class/struct 解析，而非误判为函数。
 3. `normalizeTypeNameFunctionMacros`：`class GTEST_1_TUPLE_(T) {` 置空类型名后的宏实参，保留宏名作类型名。
 4. `normalizeStatementMacros`：逐行处理
   - 独占一行的对象式宏（Unity `EXPECT_ABORT_BEGIN`）置空；

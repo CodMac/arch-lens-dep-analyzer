@@ -194,6 +194,28 @@ func TestProtoMacroReturnType(t *testing.T) {
 	}
 }
 
+// TestNormalizeCXKeywords C++/CX 的 ref/value/interface class|struct 与 sealed
+// 应等长置空，恢复为标准 class/struct 声明。
+func TestNormalizeCXKeywords(t *testing.T) {
+	src := []byte("ref class App sealed {\n  int x;\n};\n" +
+		"public value struct Point { int y; };\n" +
+		"interface class IFoo { void f(); };\n")
+	out := NormalizeMacros(src)
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	for _, bad := range []string{"ref class", "value struct", "interface class", "sealed"} {
+		if bytes.Contains(out, []byte(bad)) {
+			t.Errorf("CX keyword %q should be blanked: %q", bad, out)
+		}
+	}
+	for _, want := range []string{"class App", "struct Point", "class IFoo"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("standard declaration %q not found: %q", want, out)
+		}
+	}
+}
+
 // TestTestMacroBody `TEST(args) { ... }` 应改写为等长函数定义，使 body 获得容器。
 func TestTestMacroBody(t *testing.T) {
 	src := []byte("TEST(Suite, Name) {\n  auto f = [] { return 1; };\n}\n" +

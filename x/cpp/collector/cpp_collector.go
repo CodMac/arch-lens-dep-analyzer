@@ -541,6 +541,20 @@ var moduleDirectiveRe = regexp.MustCompile(`^(?:export[ \t]+)?(import|module)\b[
 // moduleNameRe 校验具名模块名（a.b.c / a:b），避免把 `module = 1;` 这类同名变量误判。
 var moduleNameRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::[A-Za-z_]\w*)?$`)
 
+// friendClassDeclRe 从被降级解析为 declaration 的友元类声明文本中提取目标类型
+// （`friend class a::b::C;` → `a::b::C`）。语法错误/宏污染下 tree-sitter 会把它
+// 解析成普通 declaration，需按文本兜底识别，避免产出幻影 VARIABLE。
+var friendClassDeclRe = regexp.MustCompile(`^friend\s*(?:class|struct)\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)`)
+
+// friendClassTypeFromText 从友元类声明文本中提取目标类型；非 `friend class/struct X`
+// 形态（如友元函数）返回空串。
+func friendClassTypeFromText(text string) string {
+	if m := friendClassDeclRe.FindStringSubmatch(strings.TrimSpace(text)); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // handleModuleDirective 拦截顶层 C++20 module/import 指令：
 //   - `export module foo;` / `module foo;`：不产元素，模块名记到 File 的 Mores；
 //   - `module;` / `module :private;`：全局/私有模块片段，无名称，直接忽略；
@@ -646,6 +660,18 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	if node.Kind() == "friend_declaration" {
 		c.collectFriendDeclaration(node, fCtx, currentQN, tmplParams, specArgs)
 		return
+	}
+
+	// 解析降级：语法错误/宏污染下 `friend class X;` 可能被解析为普通 declaration
+	// （首 token 为 friend）。按文本提取友元类型并跳过，避免产出幻影 VARIABLE。
+	if node.Kind() == "declaration" {
+		if ft := friendClassTypeFromText(helper.GetNodeContent(node, src)); ft != "" {
+			if entry, ok := fCtx.FindByQualifiedName(currentQN); ok {
+				mores := entry.Element.GetMores()
+				mores[constants.ClassFriendTypes] = appendMoresString(mores[constants.ClassFriendTypes], ft)
+			}
+			return
+		}
 	}
 
 	// #if 0 死区：原始树会保留死区代码，跳过其元素。
