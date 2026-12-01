@@ -169,6 +169,30 @@ bar();
 	}
 }
 
+// TestNormalizePasteAndDefaultMacro 验证名字拼接宏保留内层标识符、默认实参宏置空。
+func TestNormalizePasteAndDefaultMacro(t *testing.T) {
+	dir := t.TempDir()
+	h := writeFixture(t, dir, "pd.h", "#define VNAME(x) prefix_ ## x\n#define DEFVAL(e) = typename e::type()\n#define REBIND(a, t) typename std::allocator_traits<a>::template rebind_alloc<t>\n")
+	cpp := writeFixture(t, dir, "pd.cpp", `#include "pd.h"
+void* VNAME(fn)(void* arg);
+template <typename T> void f(T t = DEFVAL(T));
+auto p = REBIND(A, int)(alloc);
+`)
+	idx := BuildMacroIndex(dir, []string{h, cpp})
+	src, _ := os.ReadFile(cpp)
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	if bytes.Contains(out, []byte("VNAME")) || bytes.Contains(out, []byte("DEFVAL")) || bytes.Contains(out, []byte("REBIND")) {
+		t.Errorf("paste/default/type-cast macros should be rewritten: %q", out)
+	}
+	if !bytes.Contains(out, []byte("fn")) {
+		t.Errorf("paste macro inner identifier should be kept: %q", out)
+	}
+}
+
 // TestNormalizeUnpairedNamespaceOpen 未配对的开宏改写为等长匿名 namespace，保持平衡。
 func TestNormalizeUnpairedNamespaceOpen(t *testing.T) {
 	dir := t.TempDir()

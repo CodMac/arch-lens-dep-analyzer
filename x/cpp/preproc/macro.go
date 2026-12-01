@@ -388,6 +388,37 @@ func (t *macroTable) typeMacroBody(name string, visiting map[string]bool) bool {
 	return false
 }
 
+// isPasteMacro 判定函数式宏是否为「名字拼接宏」（展开体含 ##）。
+// 这类宏用于生成带前缀/后缀的标识符，等长置换时保留内层标识符即可。
+func (t *macroTable) isPasteMacro(name string) bool {
+	info, ok := t.info[name]
+	return ok && info.Kind == MacroFunction && strings.Contains(info.Body, "##")
+}
+
+// isDefaultValueMacro 判定函数式宏是否为「默认实参宏」（展开体以 = 开头）。
+func (t *macroTable) isDefaultValueMacro(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(info.Body), "=")
+}
+
+// isSimpleIdentifier 判断文本是否为单个合法标识符。
+func isSimpleIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if !ok && !(i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // isDeclLike 判定函数式宏的展开体是否为声明（而非语句/表达式），
 // 用于决定带分号的独立宏调用是否可置空。按宏体传递解析。
 func (t *macroTable) isDeclLike(name string) bool {
@@ -510,6 +541,45 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 				// 置空后块成为普通复合语句；若后接 `;` 则是语句宏，保留调用关系。
 				if table.isControlFlowObject(name) && nextNonSpaceIs(src, pos+i, '{') {
 					blankRange(out, pos+s, pos+i)
+					continue
+				}
+				// 名字拼接宏（如 VERSIONED_NAME(x) → prefix_##x）：
+				// 保留内层标识符，置空包装宏名与括号（GAP-6）。
+				if table.isPasteMacro(name) {
+					if open, end, ok := callSpan(line, i); ok {
+						inner := strings.TrimSpace(string(line[open+1 : end-1]))
+						if isSimpleIdentifier(inner) {
+							blankRange(out, pos+s, pos+open+1)
+							blankRange(out, pos+end-1, pos+end)
+							i = end
+						}
+					}
+					continue
+				}
+				// 默认实参宏（如 DEFAULT_COMPLETION_TOKEN(e) → = typename ...::type()）：
+				// 连同前导 `=` 一起置空，避免留下悬空默认值（GAP-12）。
+				if table.isDefaultValueMacro(name) {
+					if _, end, ok := callSpan(line, i); ok {
+						from := s
+						k := s - 1
+						for k >= 0 && (line[k] == ' ' || line[k] == '\t') {
+							k--
+						}
+						if k >= 0 && line[k] == '=' {
+							from = k
+						}
+						blankRange(out, pos+from, pos+end)
+						i = end
+					}
+					continue
+				}
+				// 类型宏作函数式转换 `TYPE(args)(expr)`（如 REBIND_ALLOC(...)(alloc)）：
+				// 置空类型宏调用后剩 `(expr)`，仍是合法表达式。
+				if table.isTypeMacro(name) {
+					if _, end, ok := callSpan(line, i); ok && nextNonSpaceIs(src, pos+end, '(') {
+						blankRange(out, pos+s, pos+end)
+						i = end
+					}
 					continue
 				}
 				// 函数式属性宏（如 GUARDED_BY(x) → __attribute__((guarded_by(x)))）：
@@ -1135,6 +1205,29 @@ func writeToken(out []byte, pos, width int, tok string) {
 		tok = tok[:width]
 	}
 	copy(out[pos:], tok)
+}
+
+// callSpan 在单行内匹配 from 起的宏调用括号，返回左括号下标与右括号后一位。
+func callSpan(line []byte, from int) (open, end int, ok bool) {
+	j := from
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+		j++
+	}
+	if j >= len(line) || line[j] != '(' {
+		return 0, 0, false
+	}
+	depth := 0
+	for k := j; k < len(line); k++ {
+		if line[k] == '(' {
+			depth++
+		} else if line[k] == ')' {
+			depth--
+			if depth == 0 {
+				return j, k + 1, true
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 // nextNonSpaceIs 判断 from 起跳过空白（含换行）后的首个字节是否为 c。
