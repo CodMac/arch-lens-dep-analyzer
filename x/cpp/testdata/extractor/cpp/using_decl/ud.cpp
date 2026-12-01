@@ -9,6 +9,12 @@ struct UdType {
 
 using udns::UdType;
 
+namespace udns2 {
+struct T {};
+}
+
+using namespace udns2;
+
 struct UdBase {
     void ud_method();
 };

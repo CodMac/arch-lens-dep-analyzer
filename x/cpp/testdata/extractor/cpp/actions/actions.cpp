@@ -99,4 +99,9 @@ void thrower(int mode) {
     throw e;                               // throw var
 }
 
+/* --- 链式调用 f()(a)(b)：只对最内层函数产一条 CALL --- */
+void chained_call() {
+    free_fn(1)(2)(3);
+}
+
 } // namespace act

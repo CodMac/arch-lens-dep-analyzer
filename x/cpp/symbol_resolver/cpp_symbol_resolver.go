@@ -298,6 +298,7 @@ type expr struct {
 	typeText string       // formNew / formCast 的类型文本
 	text     string       // formText 的接收者原文
 	argc     int          // formCall 的实参个数
+	global   bool         // 前导 `::`（全局作用域限定）
 }
 
 // normalize 将任意动作节点折叠为统一的 expr（段 1）。
@@ -327,11 +328,28 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		if nameNode == nil {
 			return nil
 		}
+		// name 节点可能是 template_function：递归归一化以剥离模板实参与内部空白，
+		// 否则外部兜底 QN 会残留 `<...>`（如 async_initiate<CompletionToken, ...>）。
+		// 注意：tree-sitter 对 `a::b::c` 采用左嵌套，外层 name 可能是 qualified_identifier
+		// （如 detail::svc::f 的 name 是 `svc::f`），此时必须保留原始限定文本，
+		// 否则会丢掉中间段导致误命中同名成员。
+		name := strings.TrimSpace(nameNode.Utf8Text(src))
+		if nameNode.Kind() == "template_function" || nameNode.Kind() == "template_method" {
+			if ne := r.normalize(nameNode, src); ne != nil && ne.name != "" {
+				name = ne.name
+			}
+		}
+		// 前导 `::`（全局作用域）：AST 首子为 `::` 且无 scope 字段。
+		global := false
+		if c0 := node.Child(0); c0 != nil && c0.Kind() == "::" {
+			global = true
+		}
 		return &expr{
-			form: formScoped,
-			node: node,
-			recv: r.normalize(node.ChildByFieldName("scope"), src),
-			name: strings.TrimSpace(nameNode.Utf8Text(src)),
+			form:   formScoped,
+			node:   node,
+			recv:   r.normalize(node.ChildByFieldName("scope"), src),
+			name:   name,
+			global: global,
 		}
 
 	case "call_expression":
@@ -545,6 +563,12 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		// （否则 zz.freeFn() 会误命中全局 freeFn）。
 		return nil
 	}
+	// 前导 `::` 表示全局作用域：`::accept(...)` 不应命中当前命名空间里的
+	// 同名函数 sockets::accept（否则退化成自指调用）。直接返回 nil，
+	// 由调用方兜底为外部符号。
+	if e.global {
+		return nil
+	}
 	// 局部变量遮蔽同名函数（C++ 名字查找）：`auto f = [](){}; f();` 的 f 是
 	// 变量而非函数，不能回退到其它文件的同名全局函数。命中变量后按
 	// lambda / 可调用对象处理，不可调用则返回 nil（不产 CALL）。
@@ -608,6 +632,10 @@ func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext
 			return nil
 		}
 		// 接收者存在但类型未知：不按非限定名查找（zz.baseField 不应命中 Base::baseField）。
+		return nil
+	}
+	// 前导 `::` 全局作用域：不做当前命名空间内的非限定查找。
+	if e.global {
 		return nil
 	}
 	return r.lookupScopedSymbol(gc, fc, e.node, e.name)

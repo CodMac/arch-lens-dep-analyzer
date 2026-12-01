@@ -339,6 +339,17 @@ func TestExtractorCppActions(t *testing.T) {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::caller(int)" &&
 			r.Target.QualifiedName == "act::Target::get() const"
 	})
+	// --- 链式调用 f()(a)(b)：只对最内层函数产一条 CALL，不重复 ---
+	chained := 0
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source.QualifiedName == "act::chained_call()" &&
+			r.Target.QualifiedName == "act::free_fn(int)" {
+			chained++
+		}
+	}
+	if chained != 1 {
+		t.Errorf("chained call free_fn(1)(2)(3) CALL count = %d, want 1", chained)
+	}
 
 	// --- Create + 构造器 CALL ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
@@ -783,6 +794,11 @@ func TestExtractorCppUsingDecl(t *testing.T) {
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Use && r.Target.QualifiedName == "udns::UdType" &&
 			r.Target.Kind == model.Struct && !r.Target.IsFormExternal
+	})
+	// `using namespace ns;` 目标是命名空间，不得误判为外部函数。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Target.QualifiedName == "udns2" &&
+			r.Target.Kind == model.Namespace
 	})
 }
 

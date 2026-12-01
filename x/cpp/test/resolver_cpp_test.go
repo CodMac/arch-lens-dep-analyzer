@@ -1352,3 +1352,20 @@ func TestResolverCppLocalVariableShadowsFunction(t *testing.T) {
 		t.Errorf("lambda 变量调用 f() 误命中其它文件的全局函数 f(Color)")
 	}
 }
+
+// TestResolverCppGlobalScopeAndTemplateCall 覆盖前导 `::` 全局作用域调用
+// 不误命中同名命名空间函数，以及外部模板函数 QN 剥离模板实参。
+func TestResolverCppGlobalScopeAndTemplateCall(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/global_scope", "gs.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	// `::accept(1)` 是全局作用域调用，不应命中 gs::accept（自指）。
+	cppAssertResolve(t, gc, fc, cppFindCall(t, root, content, "::accept(1)"), model.Call,
+		"accept", model.Function, true)
+
+	// 外部模板函数：QN 剥离模板实参与内部空白。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "external_ns::async_initiate<CompletionToken, void(ec)>(init, token)"),
+		model.Call, "external_ns::async_initiate", model.Function, true)
+}

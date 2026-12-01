@@ -640,6 +640,12 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	if fn == nil {
 		return
 	}
+	// 链式调用 `f()(a)(b)`：外层 call_expression 的 function 是内层
+	// call_expression，被调者是「内层调用的返回值」而非最内层函数。
+	// 内层已产出 CALL，这里不能把整条链都记成对最内层函数的重复调用。
+	if fn.Kind() == "call_expression" {
+		return
+	}
 	source := ac.sourceOf(node)
 	if source == nil {
 		return
@@ -1175,6 +1181,11 @@ func (ac *actionCtx) declaredTypeOfInit(node coreast.Node) *model.CodeElement {
 // handleUsingDecl 处理 using 声明（using ns::f; / using Base::m;），
 // 语义为声明作用域对目标符号的依赖（USE）。
 func (ac *actionCtx) handleUsingDecl(node coreast.Node) {
+	// `using namespace ns;` 是命名空间导入，目标是 Namespace 而非符号。
+	if isNamespaceUsingDecl(node) {
+		ac.handleUsingNamespace(node)
+		return
+	}
 	var qual coreast.Node
 	for i := 0; i < node.NamedChildCount(); i++ {
 		if c := node.NamedChild(i); c != nil && c.Kind() == "qualified_identifier" {
@@ -1215,6 +1226,56 @@ func (ac *actionCtx) handleUsingDecl(node coreast.Node) {
 	}
 	ac.add(model.Use, source, target, node, map[string]interface{}{
 		constants.RelRawText: helper.GetNodeContent(qual, *ac.fCtx.SourceBytes()),
+		constants.RelAstKind: "using_declaration",
+	})
+}
+
+// isNamespaceUsingDecl 判断是否为 `using namespace ns;`（含 namespace 关键字）。
+func isNamespaceUsingDecl(node coreast.Node) bool {
+	for i := 0; i < node.ChildCount(); i++ {
+		if c := node.Child(i); c != nil && c.Kind() == "namespace" {
+			return true
+		}
+	}
+	return false
+}
+
+// handleUsingNamespace 处理 `using namespace ns;`：产声明作用域对目标命名空间的 USE。
+// 项目内命名空间解析到源码元素，否则按外部命名空间兜底（不能误判为函数）。
+func (ac *actionCtx) handleUsingNamespace(node coreast.Node) {
+	var qual coreast.Node
+	for i := 0; i < node.NamedChildCount(); i++ {
+		c := node.NamedChild(i)
+		if c == nil {
+			continue
+		}
+		switch c.Kind() {
+		case "qualified_identifier", "namespace_identifier", "identifier":
+			qual = c
+		}
+		if qual != nil {
+			break
+		}
+	}
+	if qual == nil {
+		return
+	}
+	source := ac.scopeElementOf(node)
+	if source == nil {
+		return
+	}
+	name := strings.TrimSpace(helper.GetNodeContent(qual, *ac.fCtx.SourceBytes()))
+	if name == "" {
+		return
+	}
+	var target *model.CodeElement
+	if entry, ok := ac.gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Namespace {
+		target = entry.Element
+	} else {
+		target = helper.NewExternalElement(model.Namespace, name, name)
+	}
+	ac.add(model.Use, source, target, node, map[string]interface{}{
+		constants.RelRawText: name,
 		constants.RelAstKind: "using_declaration",
 	})
 }
