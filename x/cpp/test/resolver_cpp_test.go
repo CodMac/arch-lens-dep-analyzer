@@ -423,6 +423,21 @@ func TestResolverCppAutoDeduce(t *testing.T) {
 	})
 }
 
+// TestResolverCppExternalChain 覆盖外部类型链式调用：
+// s.substr(1).append(...) 经内置返回类型表把 substr 结果解析为 std::string。
+func TestResolverCppExternalChain(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/external_chain")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, target := range []string{"std::string::substr", "std::string::append", "std::string::size"} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "chain(std::string)" &&
+				r.Target.QualifiedName == target
+		})
+	}
+}
+
 // TestResolverCppExternal 覆盖外部符号兜底：外部类型/方法、模板变量不产依赖。
 func TestResolverCppExternal(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/external", "external.cpp")

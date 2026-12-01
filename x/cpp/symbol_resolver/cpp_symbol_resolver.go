@@ -677,7 +677,17 @@ func (r *SymbolResolver) textType(gc core.GlobalContext, fc core.FileContext, e 
 // 源码内类型优先；外部类型（std::string 等）也返回外部类型元素，
 // 使 `make().size()` 能按接收者类型解析为 std::string::size 而非 make()::size。
 func (r *SymbolResolver) returnTypeOf(gc core.GlobalContext, fc core.FileContext, fn *model.CodeElement) *model.CodeElement {
-	if fn == nil || fn.Extra == nil {
+	if fn == nil {
+		return nil
+	}
+	// 外部类型方法：查内置返回类型表，恢复常见标准库方法的链式类型传播。
+	if fn.IsFormExternal {
+		if text, ok := builtinExternalReturnTypes[fn.QualifiedName]; ok {
+			return r.resolveReturnTypeText(gc, fc, text)
+		}
+		return nil
+	}
+	if fn.Extra == nil {
 		return nil
 	}
 	for _, key := range []string{constants.FunctionReturnTypeWithQN, constants.FunctionReturnType} {
@@ -693,6 +703,36 @@ func (r *SymbolResolver) returnTypeOf(gc core.GlobalContext, fc core.FileContext
 		}
 	}
 	return nil
+}
+
+// builtinExternalReturnTypes 是常见标准库方法的返回类型表（外部符号无源码
+// 元数据，链式调用会在此断开）。只收录返回类型确定的少量方法，保持保守。
+var builtinExternalReturnTypes = map[string]string{
+	"std::string::substr":      "std::string",
+	"std::string::append":      "std::string",
+	"std::string::replace":     "std::string",
+	"std::string::insert":      "std::string",
+	"std::string::erase":       "std::string",
+	"std::string::assign":      "std::string",
+	"std::string::c_str":       "const char*",
+	"std::string::data":        "const char*",
+	"std::string_view::substr": "std::string_view",
+	"std::stringstream::str":   "std::string",
+	"std::ostringstream::str":  "std::string",
+	"std::stringbuf::str":      "std::string",
+}
+
+// resolveReturnTypeText 把返回类型文本解析为类型元素；基本类型返回 nil
+// （链式成员调用对基本类型无意义，避免误连 char::xxx 等外部方法）。
+func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.FileContext, text string) *model.CodeElement {
+	base := helper.BaseTypeName(text)
+	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) {
+		return nil
+	}
+	if elem := r.lookupType(gc, fc, base); elem != nil {
+		return elem
+	}
+	return helper.NewExternalElement(model.Class, base, base)
 }
 
 // declaredTypeKeys 是变量/字段声明类型的 Mores 键（优先 QN 版本，退回原始文本）。
