@@ -126,24 +126,65 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 }
 
 // ResolveBinaryOperator 解析二元运算符重载（实现 core.BinaryOperatorResolver）。
-// 仅处理成员运算符：按左操作数类型查找 operator<op>；内置/外部类型返回 nil。
+// 先按左操作数类型查找成员 operator<op>；未命中再按作用域/ADL 近似查找
+// 自由函数 operator<op>(A, B)（两个显式形参）。
 func (r *SymbolResolver) ResolveBinaryOperator(gc core.GlobalContext, fc core.FileContext, node coreast.Node, op string) *model.CodeElement {
 	if node == nil || op == "" {
 		return nil
 	}
-	left := node.ChildByFieldName("left")
-	if left == nil {
+	src := *fc.SourceBytes()
+	name := "operator" + op
+	var leftType, rightType *model.CodeElement
+	if left := node.ChildByFieldName("left"); left != nil {
+		if e := r.normalize(left, src); e != nil {
+			leftType = r.typeOf(gc, fc, e)
+		}
+	}
+	if leftType != nil && !leftType.IsFormExternal && leftType.Kind != model.Primitive {
+		if m := r.lookupMemberFunc(gc, fc, leftType, name, 1); m != nil {
+			return m
+		}
+	}
+	if right := node.ChildByFieldName("right"); right != nil {
+		if e := r.normalize(right, src); e != nil {
+			rightType = r.typeOf(gc, fc, e)
+		}
+	}
+	// 自由函数形式 operator+(A, B)：操作数至少一侧是源码类型才可能是重载，
+	// 且要求 2 个显式形参、形参类型与某个操作数类型匹配（近似 ADL），
+	// 避免把内置 `1 + 2` 误连到别处的同名自由运算符。
+	if !isSourceOperandType(leftType) && !isSourceOperandType(rightType) {
 		return nil
 	}
-	e := r.normalize(left, *fc.SourceBytes())
-	if e == nil {
+	return r.lookupFreeBinaryOperator(gc, fc, node, name, leftType, rightType)
+}
+
+// isSourceOperandType 判断操作数类型是否可能是源码内用户定义类型。
+func isSourceOperandType(t *model.CodeElement) bool {
+	return t != nil && !t.IsFormExternal && t.Kind != model.Primitive && t.Kind != model.Namespace
+}
+
+// lookupFreeBinaryOperator 查找 2 形参的自由函数运算符，并按形参类型近似匹配操作数。
+func (r *SymbolResolver) lookupFreeBinaryOperator(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, leftType, rightType *model.CodeElement) *model.CodeElement {
+	cand := r.lookupScopedFunc(gc, fc, node, name, 2)
+	if cand == nil || cand.Extra == nil {
 		return nil
 	}
-	owner := r.typeOf(gc, fc, e)
-	if owner == nil || owner.IsFormExternal || owner.Kind == model.Primitive {
+	params, _ := cand.Extra.Mores[constants.FunctionParameters].([]string)
+	if len(params) != 2 {
 		return nil
 	}
-	return r.lookupMemberFunc(gc, fc, owner, "operator"+op, 1)
+	for _, t := range []*model.CodeElement{leftType, rightType} {
+		if t == nil || t.Name == "" {
+			continue
+		}
+		for _, p := range params {
+			if strings.Contains(p, t.Name) {
+				return cand
+			}
+		}
+	}
+	return nil
 }
 
 // ResolveAction 统一动作解析入口：段 1 归一化 → 段 2 查找。

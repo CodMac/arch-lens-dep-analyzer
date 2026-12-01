@@ -268,6 +268,20 @@ func TestExtractorCppOperatorOverload(t *testing.T) {
 	}
 }
 
+// TestExtractorCppFreeOperator 自由函数形式的二元运算符重载：a + b → operator+(A, B)。
+func TestExtractorCppFreeOperator(t *testing.T) {
+	paths := ResolveTree(t, "extractor/cpp/free_operator")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, name := range []string{"operator+", "operator=="} {
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "fo::use(Money,Money)" &&
+				strings.Contains(r.Target.QualifiedName, name)
+		})
+	}
+}
+
 // TestExtractorCppMacroUse 宏不展开，但宏的使用链接到 MACRO 元素（USE）。
 func TestExtractorCppMacroUse(t *testing.T) {
 	paths := ResolveTree(t, "extractor/cpp/macro_use")
