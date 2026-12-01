@@ -453,6 +453,29 @@ func TestResolverCppFuncPtrCall(t *testing.T) {
 	}
 }
 
+// TestResolverCppCrossFileAuto 跨文件同名 QN 的 auto 变量/函数指针必须取本文件初始化器：
+// a.cpp/b.cpp 的 use()::x、use()::op 同 QN，全局索引会命中他文件节点（曾致越界 panic）。
+func TestResolverCppCrossFileAuto(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/cross_file_auto", "*.cpp")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	for _, tc := range []struct{ target, file string }{
+		{"cfa::A::run()", "resolver/cpp/cross_file_auto/a.cpp"},
+		{"cfa::add(int,int)", "resolver/cpp/cross_file_auto/a.cpp"},
+		{"cfa::B::run()", "resolver/cpp/cross_file_auto/b.cpp"},
+		{"cfa::sub(int,int)", "resolver/cpp/cross_file_auto/b.cpp"},
+	} {
+		r := FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "cfa::use()" &&
+				r.Target.QualifiedName == tc.target
+		})
+		if r.Target.Path != tc.file {
+			t.Errorf("%s CALL target Path = %q, want %q (本文件初始化器)", tc.target, r.Target.Path, tc.file)
+		}
+	}
+}
+
 // TestResolverCppExternal 覆盖外部符号兜底：外部类型/方法、模板变量不产依赖。
 func TestResolverCppExternal(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/external", "external.cpp")

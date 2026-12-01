@@ -804,11 +804,17 @@ func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.Fi
 	if v == nil || fc == nil {
 		return nil
 	}
-	entry, ok := gc.FindByQualifiedName(v.QualifiedName)
-	if !ok || entry.Node == nil {
+	// 必须用文件作用域查找：初始化器 AST 节点只存在于当前文件的树。
+	// 全局索引按裸 QN 去重，同 QN 跨文件（同名函数/局部变量）会命中他文件的节点，
+	// 其字节偏移对当前文件源码越界（曾导致 slice bounds panic）。
+	entry, ok := fc.FindByQualifiedName(v.QualifiedName)
+	if !ok || entry.Node == nil || entry.Element == nil {
 		return nil
 	}
 	src := *fc.SourceBytes()
+	if entry.Node.EndByte() > len(src) {
+		return nil
+	}
 	init := initializerNodeOf(entry.Node, v.Name, src)
 	if init == nil {
 		return nil
@@ -851,11 +857,15 @@ func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.Fi
 	if !strings.Contains(declType, "(*") {
 		return nil
 	}
-	entry, ok := gc.FindByQualifiedName(v.QualifiedName)
-	if !ok || entry.Node == nil {
+	// 同 deducePlaceholderType：初始化器节点必须取自当前文件，避免跨文件 QN 撞车。
+	entry, ok := fc.FindByQualifiedName(v.QualifiedName)
+	if !ok || entry.Node == nil || entry.Element == nil {
 		return nil
 	}
 	src := *fc.SourceBytes()
+	if entry.Node.EndByte() > len(src) {
+		return nil
+	}
 	init := initializerNodeOf(entry.Node, v.Name, src)
 	if init == nil {
 		return nil
