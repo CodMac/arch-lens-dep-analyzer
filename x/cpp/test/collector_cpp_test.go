@@ -282,6 +282,10 @@ func TestCollectorCppClass(t *testing.T) {
 	AssertDef(t, gc, "Outer::Inner", model.Class)
 	AssertFieldsOf(t, gc, "Outer::Inner", []string{"deep"})
 
+	// 字段初始化器为限定名时不得产出幻影字段
+	AssertFieldsOf(t, gc, "QualInit", []string{"a"})
+	AssertNoKind(t, gc, "QualInit::qi::V", model.Field)
+
 	// 类外定义的嵌套类：QN 带完整限定，Name 只取末段
 	AssertDef(t, gc, "Outer2::Deferred", model.Class)
 	AssertFieldsOf(t, gc, "Outer2::Deferred", []string{"dv"})
@@ -1652,15 +1656,18 @@ var cppElementInventory = map[string][]string{
 		"CLASS|Outer2::Deferred|collector/cpp/class/cls.cpp",
 		"CLASS|Outer2|collector/cpp/class/cls.cpp",
 		"ENUM_CONSTANT|Outer::NestedEnum::NE_A|collector/cpp/class/cls.cpp",
+		"ENUM_CONSTANT|qi::E::V|collector/cpp/class/cls.cpp",
 		"ENUM_CONSTANT|Outer::NestedScoped::NS_A|collector/cpp/class/cls.cpp",
 		"ENUM|Outer::NestedEnum|collector/cpp/class/cls.cpp",
 		"ENUM|Outer::NestedScoped|collector/cpp/class/cls.cpp",
+		"ENUM|qi::E|collector/cpp/class/cls.cpp",
 		"FIELD|FinalClass::fv|collector/cpp/class/cls.cpp",
 		"FIELD|FriendClass::fc|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::Inner::deep|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::NestedClass::nc|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::NestedStruct::ns|collector/cpp/class/cls.cpp",
 		"FIELD|Outer2::Deferred::dv|collector/cpp/class/cls.cpp",
+		"FIELD|QualInit::a|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::const_field|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::mutable_field|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::priv_field|collector/cpp/class/cls.cpp",
@@ -1675,7 +1682,9 @@ var cppElementInventory = map[string][]string{
 		"METHOD_DECL|Outer::prot_method()|collector/cpp/class/cls.cpp",
 		"METHOD_DECL|Outer::pub_method()|collector/cpp/class/cls.cpp",
 		"METHOD|Abstract::~Abstract()|collector/cpp/class/cls.cpp",
+		"NAMESPACE|qi|collector/cpp/class/cls.cpp",
 		"STRUCT|Outer::NestedStruct|collector/cpp/class/cls.cpp",
+		"STRUCT|QualInit|collector/cpp/class/cls.cpp",
 		"TYPE|Outer::nested_alias_t|collector/cpp/class/cls.cpp",
 		"VARIABLE|Outer::static_field|collector/cpp/class/cls.cpp",
 		"VARIABLE|friend_func(Outer&)::o|collector/cpp/class/cls.cpp",

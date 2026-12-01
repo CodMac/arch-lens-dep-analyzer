@@ -66,6 +66,15 @@ void friend_func(Outer& o) {
     o.priv_field = 0;
 }
 
+/* 字段初始化器是限定名时不得被当成额外声明器（幻影字段）。 */
+namespace qi {
+enum E { V };
+}
+
+struct QualInit {
+    int a = qi::V;
+};
+
 /* 类外定义的嵌套类：Name 取末段，QN 保留完整限定。 */
 class Outer2 {
 public:

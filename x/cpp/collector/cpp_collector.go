@@ -1364,13 +1364,27 @@ func isFunctionKind(k model.ElementKind) bool {
 // 声明器工具
 // =============================================================================
 
-// collectDeclarators 返回声明节点中的全部声明器（跳过类型/存储类/限定符）。
+// collectDeclarators 返回声明节点中的全部声明器（跳过类型/存储类/限定符/初始化器）。
 func collectDeclarators(node coreast.Node) []coreast.Node {
 	typeNode := node.ChildByFieldName("type")
 	var out []coreast.Node
-	for i := 0; i < node.NamedChildCount(); i++ {
-		ch := node.NamedChild(i)
+	// `field_declaration` 的 `= 初始化表达式` 是直接子节点（不像 `declaration`
+	// 包在 init_declarator 内）。初始化表达式若是 identifier/qualified_identifier，
+	// 会被误当成额外声明器产出幻影字段（如 `static bool x = std::is_...::value;`
+	// 产出 `std::is_...::value` 字段）。遇到 `=` 后不再收集。
+	sawInit := false
+	for i := 0; i < node.ChildCount(); i++ {
+		ch := node.Child(i)
 		if ch == nil {
+			continue
+		}
+		if !ch.IsNamed() {
+			if ch.Kind() == "=" {
+				sawInit = true
+			}
+			continue
+		}
+		if sawInit {
 			continue
 		}
 		if typeNode != nil && ch.Equal(typeNode) {
