@@ -138,6 +138,17 @@ C/C++ 的全局索引由 `x/cpp/context.NewDefinitionIndex` 提供（`core.Defin
 
 per-TU 可见性由 `core.FileVisibility` 提供：`x/cpp/context` 的 `VisibleDefinitions(fromFile)` 返回「本文件 + include 可达文件（精确/后缀匹配）+ 全局作用域定义」的近似视图。宏展开与 include 目录搜索不在建模范围；Resolver 尚未接入该视图（见 §7.2「无 include 可见性」）。
 
+### 2.3.3 most vexing parse（变量构造 vs 函数声明）
+
+`T x(Y(a, b));` 在块/文件作用域按 C++ 消歧规则实为**变量构造**（`x` 用 `Y(a, b)` 初始化），但 tree-sitter 会解析为函数声明。`helper.VexingInit` 识别两种形态：
+
+- **单参数函数类型**：唯一参数是「返回 `Y`、接收 `a,b` 的函数类型」——参数类型是具名类型（`type_identifier`/`qualified_identifier`/`template_type`）且带**非空** `abstract_function_declarator`。
+- **多参数全裸标识符**：`T x(a, b, c);` 的每个参数都是裸 `type_identifier`（无声明器）。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
+
+- Collector 在 `declaration` 中把此类声明器重分类为 `VARIABLE`；`decl_type` 只取基类型，不含初始化器文本。类体内不允许括号初始化成员，故 `field_declaration` 不重分类。
+- Extractor 为同一形态产出构造器/被调者的 `CALL`（`cpp.rel.ast_kind=vexing_init`）与各实参的 `USE`；多参数形态按栈对象构造解析真实构造器元素（无显式构造器时不产 CALL）。
+- 空实参（`T x(Y());`）是经典函数声明，不重分类；真正的函数类型参数（`void f(int g(int));`）返回类型为基本类型，不受影响。
+
 ### 2.4 展示层三字段（NamespaceQN / EnclosingQN / TypeQN）
 
 Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统一填充，仅用于展示，不参与符号解析：
@@ -238,6 +249,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | `static` 自由函数（内部链接） | **不参与配对** |
 | `static` 成员函数（类内声明 + 类外定义） | **参与配对**（外部链接） |
 | 同一函数在多个头文件声明 | 定义与**全部**声明分别建链 |
+| 声明所在头文件不在定义文件的 include 闭包内 | **不配对**：C++ 定义必须能看到其声明，否则会把不同翻译单元中同签名的独立函数（如各测试程序的 `main`）误配 |
 | 只声明无定义（`extern int extFunc()`） | 声明照常产出，**不建 ImplLink** |
 | 全局变量 `extern` 声明 + 定义（`extern int g;` ↔ `int g = 0;`） | 按 `QN + 原始类型` 配对，建 ImplLink（`cpp.is_declaration=true` 端为声明） |
 | `extern int g = 0;`（带初始化器的 extern） | 是**定义**，不标声明，不作为 ImplLink 声明端 |
@@ -303,11 +315,12 @@ Collector 依次遍历三组树根收集元素，`AddDefinition` 按 `QN + Kind 
 
 ### 5.2.1 分支回补（Parser，兜底路径）
 
-仅当**原始树不可用**（退化回退，或 `rawTree.HasError()`）时，Parser 才按 `Branch = 2..MaxBranchCount(src)` 逐分支再投影并解析，得到补充树（`SourceFile.AltRoots()`）。
+仅当**原始树不可用**（退化回退，或 `rawTree.HasError()`）时，Parser 才按 `preproc.Groups(src)` 对每个条件组**逐组覆盖**再投影并解析，得到补充树（`SourceFile.AltRoots()`）。
 
+- **逐组覆盖**（`Options.GroupStart` / `GroupBranch`）：每次只把目标组切到其第 2..N 个分支，其余组保持首分支。统一 `Branch=N` 会把外层组也切走，遮蔽内层组的候选分支（如 `#ifdef USE_OPENCV` 内的 `#ifdef CPU_ONLY ... #else`）。
 - 必须**多遍**：tree-sitter 一次只解析一棵树，互斥分支无法共存于同一 AST；且同一文件内不同条件组的分支数不同，单遍无法同时覆盖所有组的第 N 分支。
-- 代价：分支数为 N 的文件需解析 N 遍。实测 caffe 最大 10 分支、cpp-httplib 最大 23 分支。
-- 原始树无 ERROR 时跳过该路径，省掉 N-1 遍解析。
+- 代价：补充树数量 = Σ(每组分支数 − 1)。原始树无 ERROR 时跳过该路径，省掉全部补充解析。
+- 边界：逐组覆盖覆盖「单个组切到非首分支、其余组首分支」的组合；多个嵌套组需同时切到非首分支的笛卡尔积仍只有原始树能全覆盖。
 
 ### 5.3 分支标注（Collector）
 
@@ -321,7 +334,7 @@ Collector 依次遍历三组树根收集元素，`AddDefinition` 按 `QN + Kind 
 
 ### 5.5 动作关系多树提取（Extractor）
 
-`extractActions` 遍历 `FileContext.ActionRoots()` 给出的全部树根（主树 + 原始树 + 回补树），每条关系按 `(RelType, StartByte, EndByte)` 去重：
+`extractActions` 遍历 `FileContext.ActionRoots()` 给出的全部树根（主树 + 原始树 + 回补树），每条关系按 `(RelType, StartByte, EndByte)` 去重。回补树只遍历其相对主树**新增可见**的分支体区间（`AltSpans`，由投影 `Regions` 差集得到），避免对整棵树重复解析：
 
 - **为什么必须去重**：同一动作节点在多棵树中都存在，直接遍历的重复率实测 caffe 64.9%、cpp-httplib 73.2%、DuckX 69.1%、protobuf 48.9%、cJSON 41.0%、property_tree 28.9%。
 - **为什么键不含 Source/Target**：同一字节区间在不同树中解析出的 Source/Target 一致（`Definitions()` 已合并、resolver 确定性）；若真不一致，取首棵树结果更稳定。
@@ -388,7 +401,7 @@ type expr struct {
 }
 ```
 
-覆盖的 AST 形态：`identifier`（formIdent）、`field_expression`（formMember，`argument` 即 receiver）、`qualified_identifier`（formScoped）、`call_expression`（formCall）、`new_expression`（formNew）、`cast_expression`/`static_cast`（formCast）、`template_function`、`pointer_expression`（`*p` 解引用）、`parenthesized_expression`、`subscript_expression`（`arr[i]`）。
+覆盖的 AST 形态：`identifier`（formIdent）、`field_expression`（formMember，`argument` 即 receiver）、`qualified_identifier`（formScoped）、`call_expression`（formCall）、`new_expression`（formNew）、`cast_expression`/`static_cast`（formCast）、`template_function`、`pointer_expression`（`*p` 解引用）、`parenthesized_expression`、`subscript_expression`（`arr[i]` → formSubscript，保留容器接收者以解包元素类型）。
 
 **段 2 查找**：`resolveExpr(gc, fc, e, want)` 只依赖 `expr`，按期望类型分派：
 
@@ -407,6 +420,7 @@ type expr struct {
 5. `A::template f<X>` 的 `dependent_name` 与左嵌套限定名递归归一化，剥离 `template` 消歧符与模板实参；参数包展开（`Args...`）与函数类型文本（`void (...)`）不产外部类型目标。
 6. **命名空间接收者只在目标命名空间子树内查找**：`ns::f` / `ns::v` 先查精确 QN，再查 QN 前缀为 `ns::` 的候选（覆盖 inline namespace），**不回退全局短名**。否则源码内存在 `namespace std`（gtest 等）时，`std::set` 会命中其它文件的同名方法（如 `testing::internal::ThreadLocal::set`）。
 7. **限定名的构造器兜底按完整 QN 查类型**：`ns::T(...)` 用 `ns::T` 查类型，不能用短名 `T`；否则 `std::string` 会命中其它文件的同名类型（如 `testing::internal::string`），再因无构造器返回 nil，吞掉本应产出的外部函数兜底（`using std::string;` 的 USE 因此丢失）。
+8. **无作用域枚举的枚举项注入直接外层作用域**：`enum Brew { CPU };` 的 `CPU` 同时可写作 `Class::CPU`（`Brew` 非 `enum class`）。成员查找在精确 QN 未命中后，检查「直接外层作用域为当前类型/命名空间、且 `cpp.enum.is_scoped != true`」的嵌套枚举项；`enum class` 的枚举项不注入。
 
 `ResolveAction` 缩为「normalize → 按 relType 选 want」的薄分派；`ResolveVar`/`ResolveFunc` 公开 SPI 也构造 `expr` 后走同一查找路径，保证入口归一。
 
@@ -422,7 +436,8 @@ type expr struct {
 | `a.b.c` | 递归 `typeOf(e.recv)`，取字段的 `cpp.field.type_with_qn`（退回 `raw_type`） |
 | `makeL1(h)->g()` | 同上，自由函数返回值作接收者 |
 | `this->f()->g()` | `this` → 所属类，后续段按调用/字段继续传播 |
-| `*p` / `(expr)` / `arr[i]` | 归一化阶段剥去解引用/括号/下标后递归 |
+| `*p` / `(expr)` | 归一化阶段剥去解引用/括号后递归 |
+| `arr[i]` / `f()[0]` | 保留 `formSubscript`；静态类型取容器元素类型（`vector<T>`→`T`，`map<K,V>`→`V`）。容器原始类型文本取自变量声明或函数 `return_decl_type`（含模板实参），否则 `type_with_qn` 已剥离实参无法解包 |
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
@@ -438,6 +453,7 @@ type expr struct {
 ### 6.3 typedef / using 别名链
 
 - Collector 记录 `cpp.type.underlying`（底层类型文本）。
+- **using 声明优先于别名展开**：`using ns::T; T x;` 先按 using 目标限定名解析，再展开别名链。否则全局短名别名（其它文件的同名 typedef）会抢先命中，把 using 引入的外部类型错误绑定到源码类型。
 - Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
 - **模板别名退化保护**：`template<class T> using Vec = T*;` 的底层展开为模板变量 `T`（无意义），此时保留别名自身 QN（`Vec`）而非 `T`。
@@ -455,6 +471,8 @@ type expr struct {
 - 模板类型变量（单大写字母 `T`/`E`/`S`/`K`/`V`）→ 不产外部元素。
 - 其余 → 外部符号，`NamespaceQN` 按 `::` 拆分取前缀，无 `::` 归 `<external>`。
   不复用 `model.NewExternalElement`（其按点号拆分，C++ QN 会拆错），使用 `x/cpp/helper.NewExternalElement`。
+- **已解析 QN 优先**：Binder 已给出限定 QN（如 `caffe::Datum`）但源码集内无定义时，外部兜底保留该 QN；不能用原始短名（`Datum`）重新解析，否则会丢掉命名空间。
+- using 目标不在源码内时，`lookupTypeAt` 直接返回目标限定名的外部符号，**不回退全局短名**（避免命中其它文件的同名类型）。
 
 ## 7. 能力边界与统一口径
 

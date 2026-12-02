@@ -312,13 +312,14 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 type exprForm int
 
 const (
-	formIdent  exprForm = iota // 裸标识符：name
-	formMember                 // 成员访问：recv.name / recv->name
-	formScoped                 // 限定访问：scope::name
-	formCall                   // 调用：callee(...)
-	formNew                    // new T(...)
-	formCast                   // (T)x / static_cast<T>(x)
-	formText                   // 纯文本接收者（公开 SPI 传入 receiver 字符串时）
+	formIdent     exprForm = iota // 裸标识符：name
+	formMember                    // 成员访问：recv.name / recv->name
+	formScoped                    // 限定访问：scope::name
+	formCall                      // 调用：callee(...)
+	formNew                       // new T(...)
+	formCast                      // (T)x / static_cast<T>(x)
+	formText                      // 纯文本接收者（公开 SPI 传入 receiver 字符串时）
+	formSubscript                 // 下标：recv[i]（静态类型为容器元素类型）
 )
 
 // expr 是动作节点的归一化描述（段 1 产出）。
@@ -497,7 +498,12 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		return r.normalize(arg, src)
 
 	case "subscript_expression":
-		return r.normalize(node.ChildByFieldName("argument"), src)
+		// 保留下标形态：接收者类型是容器，静态类型需解包为元素类型
+		// （net_->input_blobs()[0]->cpu_data() 应解析到 Blob 的成员）。
+		if arg := node.ChildByFieldName("argument"); arg != nil {
+			return &expr{form: formSubscript, node: node, recv: r.normalize(arg, src)}
+		}
+		return nil
 
 	case "pointer_declarator", "reference_declarator", "array_declarator",
 		"function_declarator", "parenthesized_declarator", "attributed_declarator":
@@ -784,6 +790,9 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 	case formText:
 		return r.textType(gc, fc, e)
 
+	case formSubscript:
+		return r.elementTypeOf(gc, fc, e.recv)
+
 	case formScoped:
 		// 命名空间别名接收者（na::sub）：展开别名后按限定名查找。
 		if e.recv != nil && e.recv.form == formIdent {
@@ -923,6 +932,68 @@ func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.Fi
 		return elem
 	}
 	return helper.NewExternalElement(model.Class, base, base)
+}
+
+// elementTypeOf 返回容器下标访问的元素类型（vector<T> -> T，map<K,V> -> V）。
+// 需要带模板实参的原始类型文本：type_with_qn 已剥离实参，无法解包。
+func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContext, container *expr) *model.CodeElement {
+	raw := r.rawTypeTextOf(gc, fc, container)
+	args := helper.TemplateArgs(raw)
+	if len(args) == 0 {
+		return nil
+	}
+	idx := 0
+	switch helper.BaseTypeName(raw) {
+	case "std::map", "map", "std::unordered_map", "unordered_map",
+		"std::multimap", "multimap", "std::unordered_multimap", "unordered_multimap":
+		idx = 1
+	}
+	if idx >= len(args) {
+		return nil
+	}
+	inner := strings.TrimSpace(args[idx])
+	inner = strings.TrimPrefix(inner, "const ")
+	inner = strings.TrimSpace(inner)
+	inner = strings.TrimSuffix(inner, "*")
+	inner = strings.TrimSuffix(inner, "&")
+	base := helper.BaseTypeName(strings.TrimSpace(inner))
+	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) || helper.IsPackExpansion(base) {
+		return nil
+	}
+	if t := r.lookupType(gc, fc, base); t != nil {
+		return t
+	}
+	return helper.NewExternalElement(model.Class, base, base)
+}
+
+// rawTypeTextOf 返回表达式的静态类型原文（含模板实参），用于解包容器元素类型。
+func (r *SymbolResolver) rawTypeTextOf(gc core.GlobalContext, fc core.FileContext, e *expr) string {
+	if e == nil {
+		return ""
+	}
+	switch e.form {
+	case formCall:
+		fn := r.resolveFunc(gc, fc, e)
+		if fn == nil {
+			return ""
+		}
+		if fn.Extra != nil {
+			for _, key := range []string{constants.FunctionReturnDeclType, constants.FunctionReturnTypeWithQN, constants.FunctionReturnType} {
+				if t, ok := fn.Extra.Mores[key].(string); ok && t != "" {
+					return t
+				}
+			}
+		}
+		if fn.IsFormExternal {
+			return builtinExternalReturnTypes[fn.QualifiedName]
+		}
+		return ""
+	case formIdent, formMember, formScoped:
+		return declaredTypeWithArgs(r.resolveValue(gc, fc, e))
+	case formText:
+		return e.text
+	}
+	return ""
 }
 
 // declaredTypeKeys 是变量/字段声明类型的 Mores 键（优先 QN 版本，退回原始文本）。
@@ -1203,6 +1274,9 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 					if t := r.lookupTypeAt(gc, fc, node, target); t != nil {
 						return t
 					}
+					// using 目标不在源码内：以目标限定名作为外部符号返回，
+					// 不回退全局短名（否则会命中其它文件的同名类型）。
+					return helper.NewExternalElement(model.Class, helper.BaseTypeName(target), target)
 				}
 			}
 			qn := helper.BuildQN(scope, name)
@@ -1335,6 +1409,51 @@ func (r *SymbolResolver) lookupMember(gc core.GlobalContext, fc core.FileContext
 			case model.Field, model.Variable, model.EnumConstant:
 				return entry.Element
 			}
+		}
+		// 无作用域枚举的枚举项注入直接外层类作用域：Caffe::CPU 命中 Caffe::Brew::CPU。
+		if e := r.lookupInjectedEnumConstant(gc, fc, o.QualifiedName, name); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// lookupInjectedEnumConstant 查找无作用域枚举注入到 owner 作用域的枚举项。
+// C++ 中无作用域枚举的枚举项注入其直接外层作用域（类/命名空间），
+// 因此 `Caffe::CPU` 应命中 `Caffe::Brew::CPU`（Brew 非 enum class）。
+func (r *SymbolResolver) lookupInjectedEnumConstant(gc core.GlobalContext, fc core.FileContext, ownerQN, name string) *model.CodeElement {
+	if ownerQN == "" || name == "" {
+		return nil
+	}
+	if entries, ok := fc.FindByShortName(name); ok {
+		if e := r.matchInjectedEnumConstant(gc, entries, ownerQN, name); e != nil {
+			return e
+		}
+	}
+	return r.matchInjectedEnumConstant(gc, sortedByQN(gc.FindByShortName(name)), ownerQN, name)
+}
+
+// matchInjectedEnumConstant 在候选条目中找「直接外层作用域为 ownerQN 的无作用域枚举」的枚举项。
+func (r *SymbolResolver) matchInjectedEnumConstant(gc core.GlobalContext, entries []*core.DefinitionEntry, ownerQN, name string) *model.CodeElement {
+	for _, entry := range entries {
+		e := entry.Element
+		if e == nil || e.Kind != model.EnumConstant || e.Name != name {
+			continue
+		}
+		enumQN := helper.PkgOf(e.QualifiedName)
+		if enumQN == "" || helper.PkgOf(enumQN) != ownerQN {
+			continue
+		}
+		for _, ee := range gc.FindAllByQualifiedName(enumQN) {
+			if ee.Element == nil || ee.Element.Kind != model.Enum {
+				continue
+			}
+			if ee.Element.Extra != nil {
+				if scoped, _ := ee.Element.Extra.Mores[constants.EnumIsScoped].(bool); scoped {
+					continue
+				}
+			}
+			return e
 		}
 	}
 	return nil
@@ -1584,6 +1703,10 @@ func (r *SymbolResolver) lookupScopedSymbol(gc core.GlobalContext, fc core.FileC
 			case model.Variable, model.Field, model.EnumConstant:
 				return entry.Element
 			}
+		}
+		// 无作用域枚举的枚举项注入直接外层作用域（类/命名空间）。
+		if e := r.lookupInjectedEnumConstant(gc, fc, scope, name); e != nil {
+			return e
 		}
 	}
 	// 文件内短名（同文件全局变量/字段）。

@@ -126,30 +126,75 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	// 分支回补：首遍只保留每组一个分支，#elif/#else 独有符号会丢失。
 	// 原始树可用时它本身就是全分支树，无需逐分支再投影；
 	// 退化时主树已是原始树（同样含全部分支），也无需补；
-	// 仅当主树是投影树且原始树含 ERROR 时才按分支序号补几遍。
+	// 仅当主树是投影树且原始树含 ERROR 时才逐分支补投影。
 	if !rawUsable && !degraded {
-		if len(proj.Dropped) > 0 {
-			for branch := 2; branch <= maxBranchCount(content); branch++ {
+		// 统一 Branch 序号：覆盖「所有组同时切到第 N 分支」的组合（主要是顶层组）。
+		for branch := 2; branch <= preproc.MaxBranchCount(content); branch++ {
+			alt := preproc.ProjectWithOptions(content, preproc.Options{
+				Pass:         preproc.PassFirst,
+				Branch:       branch,
+				KeepIncludes: true,
+				Macros:       macros,
+				GlobalMacros: global,
+			})
+			altTree := p.parser.Parse(alt.Source, nil)
+			spans := diffRegionSpans(alt.Regions, proj.Regions)
+			if altTree == nil {
+				continue
+			}
+			if len(spans) == 0 {
+				altTree.Close()
+				continue
+			}
+			sf.AddAltRootSpans(altTree, spans)
+		}
+		// 逐组覆盖：仅对嵌套组补「外层保持首分支、内层切到非首分支」的组合。
+		// 统一 Branch 会把外层组也切走，从而遮蔽内层组的候选分支
+		// （如 #ifdef USE_OPENCV 内的 #ifdef CPU_ONLY ... #else）。
+		// 顶层组的非首分支已由上面的统一 Branch 覆盖，无需逐组重复解析。
+		for _, gi := range preproc.Groups(content) {
+			if gi.Dead || gi.Depth == 0 {
+				continue
+			}
+			for branch := 2; branch <= gi.Branches; branch++ {
 				alt := preproc.ProjectWithOptions(content, preproc.Options{
 					Pass:         preproc.PassFirst,
-					Branch:       branch,
+					GroupStart:   gi.Start,
+					GroupBranch:  branch,
 					KeepIncludes: true,
 					Macros:       macros,
 					GlobalMacros: global,
 				})
-				if altTree := p.parser.Parse(alt.Source, nil); altTree != nil {
-					sf.AddAltRoot(altTree)
+				altTree := p.parser.Parse(alt.Source, nil)
+				spans := diffRegionSpans(alt.Regions, proj.Regions)
+				if altTree == nil {
+					continue
 				}
+				if len(spans) == 0 {
+					altTree.Close()
+					continue
+				}
+				sf.AddAltRootSpans(altTree, spans)
 			}
 		}
 	}
 	return sf, nil
 }
 
-// maxBranchCount 返回文件中单个条件组的最大分支数（#if/#elif.../#else）。
-// 用于决定分支回补需要额外投影几遍。
-func maxBranchCount(src []byte) int {
-	return preproc.MaxBranchCount(src)
+// diffRegionSpans 返回补充树相对主树新增可见的分支体区间。
+// 补充树只需遍历这些区间内的节点，避免对整棵树重复做动作解析。
+func diffRegionSpans(alt, primary []preproc.Region) [][2]int {
+	seen := make(map[int]bool, len(primary))
+	for _, r := range primary {
+		seen[r.Start] = true
+	}
+	var spans [][2]int
+	for _, r := range alt {
+		if !seen[r.Start] {
+			spans = append(spans, [2]int{r.Start, r.End})
+		}
+	}
+	return spans
 }
 
 // projDegraded 判断投影后的语法树是否发生「巨型节点吞并」退化。

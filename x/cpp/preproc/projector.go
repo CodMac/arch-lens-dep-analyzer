@@ -35,6 +35,11 @@ type Options struct {
 	// 用于分支回补：依次取 1,2,3,... 覆盖 #if/#elif/#else 全部分支。
 	// 零值表示按 Pass 策略（保持 Options{} 字面量的既有语义）。
 	Branch int
+	// GroupStart / GroupBranch 逐组覆盖：仅对起始字节为 GroupStart 的组选第
+	// GroupBranch 个分支，其余组仍按 Pass 策略。用于分支回补时逐组覆盖，
+	// 避免统一 Branch 把外层组切到另一分支后遮蔽内层组的候选分支。
+	GroupStart  int
+	GroupBranch int
 	// KeepIncludes 为 true 时保留未选中分支中的 #include/#define/#undef/#pragma 行。
 	// 默认 true：保证 IMPORT 关系完整。
 	KeepIncludes bool
@@ -173,6 +178,24 @@ func MaxBranchCount(src []byte) int {
 	return max
 }
 
+// GroupInfo 描述一个条件编译组的起始位置与分支数（供逐组分支回补）。
+type GroupInfo struct {
+	Start    int
+	Branches int
+	Depth    int
+	Dead     bool
+}
+
+// Groups 返回文件中全部条件编译组的信息（按起始字节升序）。
+func Groups(src []byte) []GroupInfo {
+	groups := scanGroups(src)
+	out := make([]GroupInfo, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, GroupInfo{Start: g.start, Branches: len(g.branches), Depth: g.depth, Dead: g.dead})
+	}
+	return out
+}
+
 // scanGroups 扫描全部条件编译组（栈式配对）。
 func scanGroups(src []byte) []*group {
 	var groups []*group
@@ -250,6 +273,14 @@ func scanGroups(src []byte) []*group {
 func chooseBranch(g *group, src []byte, opts Options) int {
 	if g.dead {
 		return -1
+	}
+	// 逐组覆盖：仅目标组选指定分支，其余组按 Pass 策略。
+	if opts.GroupBranch > 0 && g.start == opts.GroupStart && opts.GroupBranch <= len(g.branches) {
+		i := opts.GroupBranch - 1
+		b := g.branches[i]
+		if bracketBalance(src, b.start, b.end) == 0 {
+			return i
+		}
 	}
 	// 指定分支序号：组内存在该分支且括号平衡时优先选它。
 	if opts.Branch > 0 && opts.Branch <= len(g.branches) {

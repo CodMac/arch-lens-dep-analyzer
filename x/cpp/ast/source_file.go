@@ -25,6 +25,9 @@ type SourceFile struct {
 	// 仅当 rawTree 不可用（有 ERROR）时才生成，用于补齐 #elif/#else 独有符号。
 	altTrees []*sitter.Tree
 	altRoots []coreast.Node
+	// altSpans 与 altRoots 对齐：每棵补充树只需遍历这些字节区间内的节点
+	// （即该分支相对主树新增可见的分支体），避免全树重复遍历。
+	altSpans [][][2]int
 }
 
 // NewSourceFile 创建 SourceFile 适配器（无预处理投影）。
@@ -59,10 +62,24 @@ func (sf *SourceFile) AddAltRoot(tree *sitter.Tree) {
 	}
 	sf.altTrees = append(sf.altTrees, tree)
 	sf.altRoots = append(sf.altRoots, Wrap(tree.RootNode()))
+	sf.altSpans = append(sf.altSpans, nil)
+}
+
+// AddAltRootSpans 追加一棵分支回补投影树及其「新增可见」字节区间。
+func (sf *SourceFile) AddAltRootSpans(tree *sitter.Tree, spans [][2]int) {
+	if tree == nil {
+		return
+	}
+	sf.altTrees = append(sf.altTrees, tree)
+	sf.altRoots = append(sf.altRoots, Wrap(tree.RootNode()))
+	sf.altSpans = append(sf.altSpans, spans)
 }
 
 // AltRoots 返回分支回补的补充投影树根节点列表。
 func (sf *SourceFile) AltRoots() []coreast.Node { return sf.altRoots }
+
+// AltRootSpans 返回与 AltRoots 对齐的遍历区间（nil 表示遍历整棵树）。
+func (sf *SourceFile) AltRootSpans() [][][2]int { return sf.altSpans }
 
 // Root 返回语法树根节点。
 func (sf *SourceFile) Root() coreast.Node {

@@ -193,7 +193,7 @@ func TestExtractorCppStructuredBindingDeclNotUse(t *testing.T) {
 		for _, r := range rels {
 			if r.Type == model.Use && r.Target != nil &&
 				r.Target.QualifiedName == name &&
-				r.Location != nil && r.Location.StartLine == 58 {
+				r.Location != nil && r.Location.StartLine == 61 {
 				t.Errorf("结构化绑定声明名 %s 不应产 USE", name)
 			}
 		}
@@ -201,7 +201,7 @@ func TestExtractorCppStructuredBindingDeclNotUse(t *testing.T) {
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Use && r.Target != nil &&
 			r.Target.QualifiedName == "var_user(int)::pair_like" &&
-			r.Location != nil && r.Location.StartLine == 58
+			r.Location != nil && r.Location.StartLine == 61
 	})
 }
 
@@ -465,6 +465,29 @@ func TestExtractorCppActions(t *testing.T) {
 	if throwCount != 3 {
 		t.Errorf("THROW count = %d, want 3 (new/call/var)", throwCount)
 	}
+
+	// --- most vexing parse：T x(Y(a)); 产 Y 的 CALL 与实参 a 的 USE ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::vexing_caller()" &&
+			r.Target.QualifiedName == "act::GetValue(int)"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::vexing_caller()" &&
+			r.Target.QualifiedName == "act::vexing_arg"
+	})
+
+	// --- 多参数 most vexing parse：T x(a, b); 产构造器 CALL 与各实参 USE ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::vexing_multi_caller()" &&
+			r.Target.QualifiedName == "act::MultiThing::MultiThing(int,int)"
+	})
+	for _, arg := range []string{"act::vexing_multi_caller()::mvp_left", "act::vexing_multi_caller()::mvp_right"} {
+		arg := arg
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source.QualifiedName == "act::vexing_multi_caller()" &&
+				r.Target.QualifiedName == arg
+		})
+	}
 }
 
 // TestExtractorCppCapture Lambda 捕获推导全形态。
@@ -572,6 +595,12 @@ func TestExtractorCppImplLink(t *testing.T) {
 		return r.Type == model.ImplLink && r.Source.QualifiedName == "impl::Service::inline_member(int)"
 	}) {
 		t.Errorf("inline member should not be ImplLink-paired")
+	}
+	// 定义文件未 include 声明所在头文件：同签名也不得跨 TU 配对。
+	if HasRel(ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink && r.Source.QualifiedName == "impl::orphan(int)"
+	}) {
+		t.Errorf("definition must not pair with declaration outside its include closure")
 	}
 }
 

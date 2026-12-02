@@ -834,6 +834,18 @@ func TestCollectorCppVariable(t *testing.T) {
 	AssertDef(t, gc, "var_user(int)::l_cast_init", model.Variable)
 	AssertNoKind(t, gc, "var_user(int)::l_cast_init", model.FunctionDecl)
 
+	// 具名类型实参 T x(Y(a)); 同样是变量构造，声明类型不含初始化器文本
+	AssertDef(t, gc, "var_user(int)::l_vexing", model.Variable)
+	AssertNoKind(t, gc, "var_user(int)::l_vexing", model.FunctionDecl)
+	AssertMores(t, gc, "var_user(int)::l_vexing", constants.VariableRawType, "Holder<int>")
+	AssertMores(t, gc, "var_user(int)::l_vexing", constants.VariableDeclType, "Holder<int>")
+
+	// 多参数 most vexing parse：T x(a, b); 实为变量构造，不是函数声明
+	AssertDef(t, gc, "multi_user(int,int)::mh", model.Variable)
+	AssertNoKind(t, gc, "multi_user(int,int)::mh", model.FunctionDecl)
+	AssertMores(t, gc, "multi_user(int,int)::mh", constants.VariableRawType, "MultiHolder")
+	AssertMores(t, gc, "multi_user(int,int)::mh", constants.VariableDeclType, "MultiHolder")
+
 	// 结构化绑定：每个绑定名各产一个变量
 	AssertDef(t, gc, "var_user(int)::sb_first", model.Variable)
 	AssertDef(t, gc, "var_user(int)::sb_second", model.Variable)
@@ -2521,8 +2533,17 @@ var cppElementInventory = map[string][]string{
 	},
 	"variable": {
 		"FILE|collector/cpp/variable/var.cpp|collector/cpp/variable/var.cpp",
+		"FUNCTION_DECL|make_value(int)|collector/cpp/variable/var.cpp",
 		"FUNCTION|var_user(int)|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|Holder::Holder(T*)|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|MultiHolder::MultiHolder(int,int)|collector/cpp/variable/var.cpp",
+		"FUNCTION|multi_user(int,int)|collector/cpp/variable/var.cpp",
+		"STRUCT|MultiHolder|collector/cpp/variable/var.cpp",
+		"VARIABLE|multi_user(int,int)::a|collector/cpp/variable/var.cpp",
+		"VARIABLE|multi_user(int,int)::b|collector/cpp/variable/var.cpp",
+		"VARIABLE|multi_user(int,int)::mh|collector/cpp/variable/var.cpp",
 		"SCOPE_BLOCK|var_user(int)::block$1|collector/cpp/variable/var.cpp",
+		"STRUCT|Holder|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_aligned|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_arr2|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_arr|collector/cpp/variable/var.cpp",
@@ -2558,6 +2579,7 @@ var cppElementInventory = map[string][]string{
 		"VARIABLE|var_user(int)::l_ptr|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_ref|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::l_rref|collector/cpp/variable/var.cpp",
+		"VARIABLE|var_user(int)::l_vexing|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::local_constexpr|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::local_const|collector/cpp/variable/var.cpp",
 		"VARIABLE|var_user(int)::local_static|collector/cpp/variable/var.cpp",

@@ -78,6 +78,9 @@ type ActionRoots struct {
 	Raw coreast.Node
 	// Alts 分支回补树（仅当原始树有 ERROR 时存在）。
 	Alts []coreast.Node
+	// AltSpans 与 Alts 对齐：每棵补充树只需遍历这些字节区间内的节点
+	// （该分支相对主树新增可见的分支体）；nil 表示遍历整棵树。
+	AltSpans [][][2]int
 	// Dead #if 0 死区区间（按 Start 升序），死区内的动作不产关系。
 	Dead []preproc.Region
 }

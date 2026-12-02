@@ -135,17 +135,19 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 	// 单大写字母（T/B/E…）也可能是真实类型或别名，必须先展开/查找，
 	// 只有确实解析不到时才按模板类型变量处理。
 	origBase := base
-	base = b.expandAlias(gc, fCtx, ownerQN, base, 8)
-	if base == "" {
-		return rawType
-	}
 	// using 声明引入的类型（using ns::Type; Type x;）：按目标限定名解析。
+	// 必须先于别名展开：否则全局短名别名（其它文件的 typedef）会抢先命中，
+	// 使 using 引入的外部类型被错误绑定到同名源码类型。
 	if !strings.Contains(base, helper.QNSep) {
 		if ua, ok := fCtx.(cppctx.UsingAware); ok {
 			if target, found := ua.UsingAlias(base); found && target != "" {
 				base = target
 			}
 		}
+	}
+	base = b.expandAlias(gc, fCtx, ownerQN, base, 8)
+	if base == "" {
+		return rawType
 	}
 	if b.resolver.IsPrimitive(base) {
 		return base

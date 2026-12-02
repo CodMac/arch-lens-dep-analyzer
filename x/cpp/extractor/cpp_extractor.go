@@ -422,7 +422,14 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 
 	target := e.lookupTypeQN(gc, fCtx, qn)
 	if target == nil {
-		target = e.resolveTypeAt(gc, fCtx, node, raw)
+		// Binder 已解析出 QN 但源码集内无定义（外部符号，如 caffe.pb.h 不在源码集）：
+		// 保留该 QN 作为外部符号，不能用原始短名重新解析（会丢掉命名空间）。
+		// qn==raw 时说明未做归一化（基本类型/未解析短名），仍走原文解析。
+		if qn != "" && qn != raw && !strings.Contains(qn, " ") {
+			target = helper.NewExternalElement(model.Class, helper.BaseTypeName(qn), qn)
+		} else {
+			target = e.resolveTypeAt(gc, fCtx, node, raw)
+		}
 	}
 	if target == nil || target.Kind == model.Primitive || target.Kind == model.Namespace {
 		return nil
@@ -532,6 +539,8 @@ func (e *Extractor) extractActions(fCtx core.FileContext, gc core.GlobalContext)
 	ac.sources, ac.scopes = buildSpanIndexes(fCtx)
 
 	roots := []coreast.Node{fCtx.Root()}
+	var alts []coreast.Node
+	var altSpans [][][2]int
 	if ar, ok := fCtx.(interface{ ActionRoots() cppctx.ActionRoots }); ok {
 		r := ar.ActionRoots()
 		if r.Primary != nil {
@@ -540,14 +549,64 @@ func (e *Extractor) extractActions(fCtx core.FileContext, gc core.GlobalContext)
 		if r.Raw != nil {
 			roots = append(roots, r.Raw)
 		}
-		roots = append(roots, r.Alts...)
+		alts = r.Alts
+		altSpans = r.AltSpans
 		ac.deadRegions = r.Dead
 	}
 
 	for _, root := range roots {
 		ac.walk(root)
 	}
+	// 补充树只需遍历其相对主树新增可见的分支体区间，避免全树重复解析。
+	for i, root := range alts {
+		var spans [][2]int
+		if i < len(altSpans) {
+			spans = altSpans[i]
+		}
+		ac.walkSpanned(root, spans)
+	}
 	return ac.rels
+}
+
+// walkSpanned 遍历补充树：仅在 spans 覆盖的区间内解析动作。
+// 完全落在区间内的节点才处理；跨越区间边界的祖先节点只递归不下发动作。
+func (ac *actionCtx) walkSpanned(node coreast.Node, spans [][2]int) {
+	if node == nil {
+		return
+	}
+	if len(spans) == 0 {
+		ac.walk(node)
+		return
+	}
+	if !overlapsSpans(node, spans) {
+		return
+	}
+	if containedInSpans(node, spans) {
+		ac.process(node)
+	}
+	for i := 0; i < node.ChildCount(); i++ {
+		ac.walkSpanned(node.Child(i), spans)
+	}
+}
+
+func overlapsSpans(node coreast.Node, spans [][2]int) bool {
+	s, e := node.StartByte(), node.EndByte()
+	for _, sp := range spans {
+		if s < sp[1] && e > sp[0] {
+			return true
+		}
+	}
+	return false
+}
+
+func containedInSpans(node coreast.Node, spans [][2]int) bool {
+	s, e := node.StartByte(), node.EndByte()
+	for _, sp := range spans {
+		if s >= sp[0] && e <= sp[1] {
+			return true
+		}
+	}
+	return false
 }
 
 // inDeadZone 判断节点是否**完全**落在 #if 0 死区内。
@@ -572,6 +631,14 @@ func (ac *actionCtx) walk(node coreast.Node) {
 	if node == nil {
 		return
 	}
+	ac.process(node)
+	for i := 0; i < node.ChildCount(); i++ {
+		ac.walk(node.Child(i))
+	}
+}
+
+// process 对单个节点提取动作关系（不递归）。
+func (ac *actionCtx) process(node coreast.Node) {
 	switch node.Kind() {
 	case "call_expression":
 		ac.handleCall(node)
@@ -585,6 +652,8 @@ func (ac *actionCtx) walk(node coreast.Node) {
 		ac.handleAssign(node)
 	case "init_declarator":
 		ac.handleInit(node)
+	case "declaration":
+		ac.handleVexingInit(node)
 	case "throw_statement":
 		ac.handleThrow(node)
 	case "field_initializer":
@@ -599,9 +668,6 @@ func (ac *actionCtx) walk(node coreast.Node) {
 		ac.handleUse(node)
 	case "field_expression", "qualified_identifier":
 		ac.handleUseComposite(node)
-	}
-	for i := 0; i < node.ChildCount(); i++ {
-		ac.walk(node.Child(i))
 	}
 }
 
@@ -1013,6 +1079,53 @@ func (ac *actionCtx) handleInit(node coreast.Node) {
 			constants.RelRawText: typ.Name,
 			constants.RelAstKind: "init_declarator",
 		})
+	}
+}
+
+// handleVexingInit 处理 most vexing parse 形式的变量构造：
+// `T x(Y(a, b));` 被 tree-sitter 解析为函数声明，语义是变量 x 用 Y(a, b) 初始化。
+// 产出 Y 的 CALL 与各实参的 USE（collector 已把 x 重分类为 VARIABLE）。
+func (ac *actionCtx) handleVexingInit(node coreast.Node) {
+	decl := node.ChildByFieldName("declarator")
+	typeNode, args, ok := helper.VexingInit(decl, *ac.fCtx.SourceBytes())
+	if !ok {
+		return
+	}
+	source := ac.sourceOf(node)
+	if source == nil {
+		return
+	}
+	src := *ac.fCtx.SourceBytes()
+	// 多参数形态的 typeNode 是声明的类型（T x(a, b)），按栈对象构造解析构造器；
+	// 单参数形态的 typeNode 是函数类型参数（T x(Y(a))），按被调者解析。
+	var callee *model.CodeElement
+	if p := typeNode.Parent(); p != nil && p.Kind() == "declaration" {
+		typ := ac.resolveTypeAt(typeNode, helper.GetNodeContent(typeNode, src))
+		callee = ac.constructorOf(typ, args.NamedChildCount())
+	} else {
+		callee = ac.resolver.ResolveAction(ac.gc, ac.fCtx, typeNode, model.Call)
+	}
+	if callee != nil {
+		ac.add(model.Call, source, callee, typeNode, map[string]interface{}{
+			constants.RelRawText: helper.GetNodeContent(typeNode, src),
+			constants.RelAstKind: "vexing_init",
+		})
+	}
+	for i := 0; i < args.NamedChildCount(); i++ {
+		p := args.NamedChild(i)
+		if p == nil {
+			continue
+		}
+		argType := p.ChildByFieldName("type")
+		if argType == nil {
+			continue
+		}
+		if target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Use); target != nil {
+			ac.add(model.Use, source, target, argType, map[string]interface{}{
+				constants.RelRawText: helper.GetNodeContent(argType, src),
+				constants.RelAstKind: "identifier",
+			})
+		}
 	}
 }
 

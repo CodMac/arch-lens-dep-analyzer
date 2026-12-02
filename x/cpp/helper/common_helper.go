@@ -331,6 +331,95 @@ func BaseTypeName(s string) string {
 	return s
 }
 
+// VexingInit 识别 most vexing parse 的变量构造声明器：
+// `T x(Y(a, b));` 被 tree-sitter 解析为函数声明（唯一参数是「返回 Y、接收 a,b 的函数类型」），
+// 但 `Y(a, b)` 实为构造实参，`x` 是变量。返回参数类型节点（Y）与实参列表节点（(a, b)）。
+//
+// 仅当参数类型是具名类型（非基本类型）且实参非空时成立：真正的函数类型参数
+// （void f(int g(int)); / void f(int (int));）返回类型为基本类型，不受影响；
+// 空实参（T x(Y());）是经典的函数声明，也不在此列。
+func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bool) {
+	if fd == nil || fd.Kind() != "function_declarator" {
+		return nil, nil, false
+	}
+	pl := fd.ChildByFieldName("parameters")
+	if pl == nil || pl.NamedChildCount() == 0 {
+		return nil, nil, false
+	}
+	// 单参数形态：T x(Y(a)); —— 参数是「返回 Y、接收 a」的函数类型。
+	if pl.NamedChildCount() == 1 {
+		p := pl.NamedChild(0)
+		if p == nil || p.Kind() != "parameter_declaration" {
+			return nil, nil, false
+		}
+		t := p.ChildByFieldName("type")
+		if t == nil {
+			return nil, nil, false
+		}
+		switch t.Kind() {
+		case "type_identifier", "qualified_identifier", "template_type":
+		default:
+			return nil, nil, false
+		}
+		var afd coreast.Node
+		for i := 0; i < p.NamedChildCount(); i++ {
+			if ch := p.NamedChild(i); ch != nil && ch.Kind() == "abstract_function_declarator" {
+				afd = ch
+				break
+			}
+		}
+		if afd == nil {
+			return nil, nil, false
+		}
+		apl := afd.ChildByFieldName("parameters")
+		if apl == nil || apl.NamedChildCount() == 0 {
+			return nil, nil, false
+		}
+		return t, apl, true
+	}
+	// 多参数形态：T x(a, b, c); —— tree-sitter 把「全为裸标识符」的实参解析成
+	// 无名参数列表（每个 parameter_declaration 只有一个 type_identifier）。
+	// 该形态在块作用域实为变量构造；文件/类作用域的同形写法是函数原型，不重分类。
+	decl := fd.Parent()
+	if decl == nil || decl.Kind() != "declaration" || !inBlockScope(decl) {
+		return nil, nil, false
+	}
+	base := decl.ChildByFieldName("type")
+	if base == nil {
+		return nil, nil, false
+	}
+	switch base.Kind() {
+	case "type_identifier", "qualified_identifier", "template_type":
+	default:
+		return nil, nil, false
+	}
+	for i := 0; i < pl.NamedChildCount(); i++ {
+		p := pl.NamedChild(i)
+		if p == nil || p.Kind() != "parameter_declaration" || p.NamedChildCount() != 1 {
+			return nil, nil, false
+		}
+		if ch := p.NamedChild(0); ch == nil || ch.Kind() != "type_identifier" {
+			return nil, nil, false
+		}
+	}
+	return base, pl, true
+}
+
+// inBlockScope 判断声明节点是否位于函数体等块作用域内（而非文件/类作用域）。
+// 用于区分多参数 most vexing parse（块作用域变量构造）与函数原型。
+func inBlockScope(decl coreast.Node) bool {
+	for cur := decl.Parent(); cur != nil; cur = cur.Parent() {
+		switch cur.Kind() {
+		case "compound_statement":
+			return true
+		case "class_specifier", "struct_specifier", "union_specifier",
+			"translation_unit", "field_declaration", "namespace_definition":
+			return false
+		}
+	}
+	return false
+}
+
 // hasTopLevelScopeAfterParen 判断字符串在出现 `(` 之后是否还有括号深度为 0 的 `::`。
 // 用于区分函数类型文本（`void (int)`）与函数作用域前缀的限定名（`f()::T`）。
 func hasTopLevelScopeAfterParen(s string) bool {

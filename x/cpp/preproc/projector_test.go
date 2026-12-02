@@ -32,6 +32,39 @@ func TestProjectLengthPreserved(t *testing.T) {
 	}
 }
 
+// TestGroupOverrideNested 逐组覆盖：内层组的 #else 分支可在外层组保持首分支时选出。
+// 统一 Branch 序号会把外层组也切走，从而遮蔽内层候选分支。
+func TestGroupOverrideNested(t *testing.T) {
+	src := []byte("#ifdef OUTER\nint a;\n#ifdef INNER\nint b;\n#else\nint c;\n#endif\n#else\nint d;\n#endif\n")
+	var inner GroupInfo
+	found := false
+	for _, g := range Groups(src) {
+		if g.Depth == 1 {
+			inner, found = g, true
+		}
+	}
+	if !found {
+		t.Fatal("inner group not found")
+	}
+	res := ProjectWithOptions(src, Options{
+		Pass:         PassFirst,
+		GroupStart:   inner.Start,
+		GroupBranch:  2,
+		KeepIncludes: true,
+	})
+	out := string(res.Source)
+	for _, want := range []string{"int a;", "int c;"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("selected branch missing %q: %q", want, out)
+		}
+	}
+	for _, notWant := range []string{"int b;", "int d;"} {
+		if strings.Contains(out, notWant) {
+			t.Errorf("unselected branch leaked %q: %q", notWant, out)
+		}
+	}
+}
+
 // TestProjectLineStructurePreserved 投影后行数与每行长度必须不变。
 func TestProjectLineStructurePreserved(t *testing.T) {
 	src := loadFixture(t, "split_args.cpp")

@@ -4,6 +4,7 @@
 package linker
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
@@ -145,13 +146,20 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 		}
 	}
 
+	closures := newIncludeClosureCache(gc)
 	for sig, info := range index {
 		if len(info.defs) == 0 || len(info.decls) == 0 {
 			continue
 		}
 		// 同一函数可能在多个头文件重复声明，全部建链，避免只连第一个声明而丢失其余。
 		for _, def := range info.defs {
+			// 只与定义文件 include 闭包内的声明配对：C++ 定义必须能看到其声明，
+			// 否则会把不同翻译单元中同签名的独立函数（如各测试程序的 main）误配。
+			visible := closures.visible(def.Path)
 			for _, decl := range info.decls {
+				if !visible[decl.Path] {
+					continue
+				}
 				key := string(model.ImplLink) + ":" + def.QualifiedName + "->" + decl.QualifiedName + "@" + decl.Path
 				if _, exists := relMap[key]; exists {
 					continue
@@ -199,12 +207,17 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*mod
 		}
 	}
 
+	closures := newIncludeClosureCache(gc)
 	for sig, info := range index {
 		if len(info.defs) == 0 || len(info.decls) == 0 {
 			continue
 		}
 		for _, def := range info.defs {
+			visible := closures.visible(def.Path)
 			for _, decl := range info.decls {
+				if !visible[decl.Path] {
+					continue
+				}
 				key := string(model.ImplLink) + ":" + def.QualifiedName + "->" + decl.QualifiedName + "@" + decl.Path
 				if _, exists := relMap[key]; exists {
 					continue
@@ -219,6 +232,75 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*mod
 			}
 		}
 	}
+}
+
+// includeClosureCache 缓存每个文件的传递 include 闭包（含自身）。
+// ImplLink 只应在定义文件实际可见的声明范围内配对，避免跨翻译单元误配。
+type includeClosureCache struct {
+	files map[string]core.FileContext
+	cache map[string]map[string]bool
+}
+
+func newIncludeClosureCache(gc core.GlobalContext) *includeClosureCache {
+	return &includeClosureCache{
+		files: gc.FileContexts(),
+		cache: make(map[string]map[string]bool),
+	}
+}
+
+// visible 返回 from 文件通过 #include（传递）可达的文件集合，含 from 自身。
+func (c *includeClosureCache) visible(from string) map[string]bool {
+	if m, ok := c.cache[from]; ok {
+		return m
+	}
+	seen := make(map[string]bool)
+	queue := []string{from}
+	for len(queue) > 0 {
+		path := queue[0]
+		queue = queue[1:]
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		fc, ok := c.files[path]
+		if !ok {
+			continue
+		}
+		for _, imps := range fc.Imports() {
+			for _, imp := range imps {
+				if imp == nil {
+					continue
+				}
+				for _, included := range resolveIncludePath(c.files, imp.RawImportPath) {
+					if !seen[included] {
+						queue = append(queue, included)
+					}
+				}
+			}
+		}
+	}
+	c.cache[from] = seen
+	return seen
+}
+
+// resolveIncludePath 把 include 原始路径解析为项目内文件路径：
+// 先精确匹配，再按路径后缀匹配（`base.h` 命中 `collector/base.h`）。
+func resolveIncludePath(files map[string]core.FileContext, raw string) []string {
+	raw = filepath.ToSlash(raw)
+	if raw == "" {
+		return nil
+	}
+	if _, ok := files[raw]; ok {
+		return []string{raw}
+	}
+	var matches []string
+	suffix := "/" + raw
+	for path := range files {
+		if strings.HasSuffix(path, suffix) {
+			matches = append(matches, path)
+		}
+	}
+	return matches
 }
 
 // isDeclarationElem 判断元素是否标记为声明（extern 变量 / 前向声明等）。

@@ -248,6 +248,9 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	if ap, ok := src.(interface{ AltRoots() []coreast.Node }); ok {
 		roots.Alts = ap.AltRoots()
 	}
+	if ap, ok := src.(interface{ AltRootSpans() [][][2]int }); ok {
+		roots.AltSpans = ap.AltRootSpans()
+	}
 	if ps, ok := src.(interface{ Preproc() *preproc.Result }); ok {
 		if proj := ps.Preproc(); proj != nil {
 			roots.Dead = proj.Dead
@@ -1292,17 +1295,21 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 			continue
 		}
 		if isFunc, _ := classifyDeclarator(d, src); isFunc {
-			k := model.FunctionDecl
-			if isMethodContext(node, d, src) {
-				k = model.MethodDecl
+			// most vexing parse：`T x(Y(a));` 在块/文件作用域实为变量构造，
+			// 不是函数声明（类体内不允许括号初始化成员，故只在此处重分类）。
+			if _, _, vexing := helper.VexingInit(d, src); !vexing {
+				k := model.FunctionDecl
+				if isMethodContext(node, d, src) {
+					k = model.MethodDecl
+				}
+				elem := newElem(k, name, tmplParams)
+				elem.GetMores()[constants.FunctionIsDeclaration] = true
+				out = append(out, identified{elem: elem, declNode: d, sig: paramSignature(d, src), isDecl: true})
+				if kind == "" {
+					kind = k
+				}
+				continue
 			}
-			elem := newElem(k, name, tmplParams)
-			elem.GetMores()[constants.FunctionIsDeclaration] = true
-			out = append(out, identified{elem: elem, declNode: d, sig: paramSignature(d, src), isDecl: true})
-			if kind == "" {
-				kind = k
-			}
-			continue
 		}
 		out = append(out, identified{elem: newElem(model.Variable, name, tmplParams), declNode: d, isDecl: extern})
 		if kind == "" {
@@ -2524,6 +2531,11 @@ func declTypeText(node coreast.Node, name string, src []byte) string {
 		if inner := d.ChildByFieldName("declarator"); inner != nil {
 			d = inner
 		}
+	}
+	// most vexing parse（T x(Y(a));）：声明器是函数形态，但实为变量构造，
+	// 完整声明类型只取基类型，不含 "(Y(a))" 初始化器文本。
+	if _, _, vexing := helper.VexingInit(d, src); vexing {
+		return base
 	}
 	nn := declaratorNameNode(d)
 	if nn == nil {
