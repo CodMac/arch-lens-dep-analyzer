@@ -356,6 +356,7 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 行首连续对象式宏 + 内置/限定类型（`GTEST_NO_INLINE_ std::string`）置空；
   - 限定符后的函数式宏（`static GTEST_ADD_REF_(...)`）连同平衡括号置空；
   - 整行单个函数式宏调用且不带分号（`GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)`）置空；
+  - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`）置空；语句式宏（断言等）保留以维持调用关系；
   - 紧邻 `operator` 之前的对象式宏（`PUGIXML_FUNCTION operator&&`）置空；
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空。
 5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。
@@ -404,6 +405,8 @@ type expr struct {
 3. 成员查找沿类型继承链（`cpp.class.superclass`）递归。
 4. 接收者类型命中 typedef/using 别名时按 `cpp.type.underlying_with_qn` 展开为底层类型（`typedef generic::raw_protocol rp; rp::endpoint()` → `generic::raw_protocol::endpoint`），避免以别名自身 QN 拼出畸形成员 QN。
 5. `A::template f<X>` 的 `dependent_name` 与左嵌套限定名递归归一化，剥离 `template` 消歧符与模板实参；参数包展开（`Args...`）与函数类型文本（`void (...)`）不产外部类型目标。
+6. **命名空间接收者只在目标命名空间子树内查找**：`ns::f` / `ns::v` 先查精确 QN，再查 QN 前缀为 `ns::` 的候选（覆盖 inline namespace），**不回退全局短名**。否则源码内存在 `namespace std`（gtest 等）时，`std::set` 会命中其它文件的同名方法（如 `testing::internal::ThreadLocal::set`）。
+7. **限定名的构造器兜底按完整 QN 查类型**：`ns::T(...)` 用 `ns::T` 查类型，不能用短名 `T`；否则 `std::string` 会命中其它文件的同名类型（如 `testing::internal::string`），再因无构造器返回 nil，吞掉本应产出的外部函数兜底（`using std::string;` 的 USE 因此丢失）。
 
 `ResolveAction` 缩为「normalize → 按 relType 选 want」的薄分派；`ResolveVar`/`ResolveFunc` 公开 SPI 也构造 `expr` 后走同一查找路径，保证入口归一。
 
@@ -640,6 +643,7 @@ type expr struct {
   | `TestResolverCppUnknownReceiver` | 接收者类型未知时不回退非限定查找（`zz.freeFn`/`zz.baseField` 不误命中） |
   | `TestResolverCppReturnExternalChain` | 返回类型链式调用：外部返回类型归属外部类型，源码内返回类型仍优先 |
   | `TestResolverCppUsingAlias` | using 声明 / 命名空间别名参与解析（函数/变量/类型 + `na::f()`） |
+  | `TestResolverCppNamespaceReceiver` | 命名空间接收者只在目标命名空间子树内查找；限定名构造器兜底按完整 QN 查类型（`using std::set/string;` 不命中其它命名空间同名方法/类型） |
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |

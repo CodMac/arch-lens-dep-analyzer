@@ -238,7 +238,14 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 		}
 		// 构造器调用（T(...) 临时对象）：解析到真实的构造器元素（带参数列表）。
 		// 无显式构造器（隐式构造器 / typedef）时返回 nil：不产指向不存在元素的 CALL。
-		if t := r.lookupType(gc, fc, e.name); t != nil {
+		// 限定名（ns::T(...)）必须按完整 QN 查类型，不能退回短名：否则
+		// `std::string` 会命中其它文件的同名类型 `testing::internal::string`，
+		// 再因无构造器返回 nil，吞掉本应产出的外部函数兜底。
+		typeName := e.name
+		if recv := receiverQNText(e.recv); recv != "" {
+			typeName = helper.BuildQN(recv, e.name)
+		}
+		if t := r.lookupType(gc, fc, typeName); t != nil {
 			return r.lookupConstructor(gc, t, e.argc)
 		}
 		// 兜底：外部函数。仅当接收者是合法限定标识符（A::B）时才拼前缀；
@@ -668,9 +675,10 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			if elem := r.lookupMemberFunc(gc, fc, recvType, e.name, e.argc); elem != nil {
 				return elem
 			}
-			// 命名空间接收者：成员可能位于 inline namespace 内，保留作用域回退。
+			// 命名空间接收者：只在目标命名空间子树内查找（含 inline namespace），
+			// 不能退回全局短名，否则 `std::set` 会命中其它文件的同名方法。
 			if recvType.Kind == model.Namespace {
-				return r.lookupScopedFunc(gc, fc, e.node, e.name, e.argc)
+				return r.lookupNamespaceFunc(gc, recvType, e.name, e.argc)
 			}
 			// 外部接收者类型：产外部方法。
 			return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))
@@ -741,9 +749,10 @@ func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext
 			if elem := r.lookupMember(gc, fc, recvType, e.name); elem != nil {
 				return elem
 			}
-			// 命名空间接收者：成员可能位于 inline namespace 内，保留作用域回退。
+			// 命名空间接收者：只在目标命名空间子树内查找（含 inline namespace），
+			// 不能退回全局短名，否则会命中其它文件的同名成员。
 			if recvType.Kind == model.Namespace {
-				return r.lookupScopedSymbol(gc, fc, e.node, e.name)
+				return r.lookupNamespaceSymbol(gc, recvType, e.name)
 			}
 			return nil
 		}
@@ -1609,6 +1618,57 @@ func isGlobalVariable(e *model.CodeElement) bool {
 	}
 	isGlobal, _ := e.Extra.Mores[constants.VariableIsGlobal].(bool)
 	return isGlobal
+}
+
+// lookupNamespaceSymbol 在命名空间接收者（ns::v）下查找变量/枚举常量。
+// 只看 QN 前缀为 ns 的候选，保留 inline namespace 成员，避免全局短名污染。
+func (r *SymbolResolver) lookupNamespaceSymbol(gc core.GlobalContext, ns *model.CodeElement, name string) *model.CodeElement {
+	if ns == nil || ns.QualifiedName == "" {
+		return nil
+	}
+	prefix := ns.QualifiedName + helper.QNSep
+	for _, entry := range gc.FindAllByQualifiedName(helper.BuildQN(ns.QualifiedName, name)) {
+		switch entry.Element.Kind {
+		case model.Variable, model.Field, model.EnumConstant:
+			return entry.Element
+		}
+	}
+	for _, def := range sortedByQN(gc.FindByShortName(name)) {
+		if !strings.HasPrefix(def.Element.QualifiedName, prefix) {
+			continue
+		}
+		switch def.Element.Kind {
+		case model.Variable, model.Field, model.EnumConstant:
+			return def.Element
+		}
+	}
+	return nil
+}
+
+// lookupNamespaceFunc 在命名空间接收者（ns::f）下查找函数。
+// 只看 QN 前缀为 ns 的候选，保留 inline namespace 成员，避免全局短名污染。
+func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, ns *model.CodeElement, name string, argCount int) *model.CodeElement {
+	if ns == nil || ns.QualifiedName == "" {
+		return nil
+	}
+	if entries, ok := gc.FindOverloadCandidates(helper.BuildQN(ns.QualifiedName, name)); ok {
+		if e := pickOverload(entries, argCount); e != nil {
+			return e.Element
+		}
+	}
+	prefix := ns.QualifiedName + helper.QNSep
+	var funcs []*core.DefinitionEntry
+	for _, def := range gc.FindByShortName(name) {
+		if isFunctionKind(def.Element.Kind) && strings.HasPrefix(def.Element.QualifiedName, prefix) {
+			funcs = append(funcs, def)
+		}
+	}
+	if len(funcs) > 0 {
+		if e := pickOverload(sortedByQN(funcs), argCount); e != nil {
+			return e.Element
+		}
+	}
+	return nil
 }
 
 // lookupScopedFunc 沿作用域链查找函数/方法。

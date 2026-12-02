@@ -458,6 +458,8 @@ var declBodyKeywords = map[string]bool{
 	"typedef": true, "using": true, "template": true, "namespace": true,
 	"friend": true, "static": true, "const": true, "constexpr": true,
 	"extern": true,
+	// 访问说明符只可能出现在类声明体内（DISABLE_COPY_AND_ASSIGN 等）。
+	"private": true, "public": true, "protected": true,
 }
 
 // declLikeBody 判定宏展开体是否以声明开头；展开体若是另一个宏调用则递归判定。
@@ -481,6 +483,12 @@ func declLikeBody(body string, t *macroTable, visiting map[string]bool) bool {
 	if declBodyKeywords[tok] {
 		return true
 	}
+	// 形如 `TypeName(args); ...`：展开体是构造器/成员函数声明
+	// （如 DISABLE_COPY_AND_ASSIGN → `TypeName(const TypeName&); void operator=(...)`）。
+	// 首个 token 后紧跟 `(` 且体内含顶层 `;`，与表达式语句宏（do/if/assert）区分。
+	if i < len(b) && b[i] == '(' && hasTopLevelSemicolon(b) {
+		return true
+	}
 	// 展开体是另一个宏调用：递归到其展开体。
 	if t.fn[tok] {
 		j := i
@@ -489,6 +497,26 @@ func declLikeBody(body string, t *macroTable, visiting map[string]bool) bool {
 		}
 		if j < len(b) && b[j] == '(' {
 			return t.declLike(tok, visiting)
+		}
+	}
+	return false
+}
+
+// hasTopLevelSemicolon 判断文本是否含括号/花括号/方括号深度为 0 的 `;`。
+func hasTopLevelSemicolon(s string) bool {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ';':
+			if depth == 0 {
+				return true
+			}
 		}
 	}
 	return false

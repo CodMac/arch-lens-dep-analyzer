@@ -111,12 +111,13 @@ class C {
 // 而「语句式」函数宏（如断言）保留，以维持调用关系。
 func TestNormalizeDeclLikeFunctionMacro(t *testing.T) {
 	dir := t.TempDir()
-	h := writeFixture(t, dir, "decl.h", "#define DECLARE_PTR(op) struct ptr_##op { op* p; }\n#define DECLARE_CONST(t, n, v) static const t n = v\n#define ASSERT_EQ(a, b) do { } while (0)\n")
+	h := writeFixture(t, dir, "decl.h", "#define DECLARE_PTR(op) struct ptr_##op { op* p; }\n#define DECLARE_CONST(t, n, v) static const t n = v\n#define DISABLE_COPY_AND_ASSIGN(classname) \\\n private: \\\n  classname(const classname&); \\\n  classname& operator=(const classname&)\n#define ASSERT_EQ(a, b) do { } while (0)\n")
 	cpp := writeFixture(t, dir, "decl.cpp", `#include "decl.h"
 class C {
   DECLARE_PTR(Foo);
   DECLARE_CONST(int,
       foo = 1);
+  DISABLE_COPY_AND_ASSIGN(C);
   void f() { ASSERT_EQ(1, 2); }
 };
 `)
@@ -127,7 +128,7 @@ class C {
 	if len(out) != len(src) {
 		t.Fatalf("length changed")
 	}
-	if bytes.Contains(out, []byte("DECLARE_PTR")) || bytes.Contains(out, []byte("DECLARE_CONST")) {
+	if bytes.Contains(out, []byte("DECLARE_PTR")) || bytes.Contains(out, []byte("DECLARE_CONST")) || bytes.Contains(out, []byte("DISABLE_COPY_AND_ASSIGN")) {
 		t.Errorf("declaration macros (incl. multi-line) should be blanked: %q", out)
 	}
 	if !bytes.Contains(out, []byte("ASSERT_EQ")) {

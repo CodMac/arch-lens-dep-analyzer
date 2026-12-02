@@ -1058,6 +1058,35 @@ func TestResolverCppUnknownReceiver(t *testing.T) {
 	}
 }
 
+// TestResolverCppNamespaceReceiver 命名空间接收者只在目标命名空间子树内查找：
+// 源码内存在 std 命名空间时，`using std::set/string;` 不得退回全局短名命中
+// 其它命名空间的同名方法/类型（testing::internal::ThreadLocal::set / string）。
+func TestResolverCppNamespaceReceiver(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/ns_receiver", "*.h", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	// using 声明指向外部 std::set。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "app" &&
+			r.Target.QualifiedName == "std::set" && r.Target.IsFormExternal
+	})
+	// using std::string 不得命中同名的源码类型 testing::internal::string。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "app" &&
+			r.Target.QualifiedName == "std::string" && r.Target.IsFormExternal
+	})
+	// 不得命中其它命名空间里的同名方法/类型。
+	for _, r := range ec.Relations {
+		if r.Type != model.Use {
+			continue
+		}
+		switch r.Target.QualifiedName {
+		case "testing::internal::ThreadLocal::set(const int&)", "testing::internal::string":
+			t.Errorf("using std::set/string must not resolve to %s", r.Target.QualifiedName)
+		}
+	}
+}
+
 // TestResolverCppUsingAlias using 声明与命名空间别名参与解析：
 // 非限定名优先命中 using 引入的目标，na::f() 按别名目标命名空间解析。
 func TestResolverCppUsingAlias(t *testing.T) {
