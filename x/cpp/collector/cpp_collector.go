@@ -805,6 +805,13 @@ func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileCon
 	if !ok {
 		return
 	}
+	// `using namespace ns;` 引入整个命名空间，记录供 Resolver 做限定名/非限定名查找。
+	for i := 0; i < node.ChildCount(); i++ {
+		if ch := node.Child(i); ch != nil && ch.Kind() == "namespace" {
+			c.collectUsingNamespace(node, ua)
+			return
+		}
+	}
 	src := *fCtx.SourceBytes()
 	var qual coreast.Node
 	for i := 0; i < node.NamedChildCount(); i++ {
@@ -826,6 +833,31 @@ func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileCon
 		return
 	}
 	ua.AddUsingAlias(name, target)
+}
+
+// collectUsingNamespace 记录 `using namespace ns;` 引入的命名空间。
+func (c *Collector) collectUsingNamespace(node coreast.Node, ua cppctx.UsingAware) {
+	src := *ua.SourceBytes()
+	var target coreast.Node
+	for i := 0; i < node.NamedChildCount(); i++ {
+		ch := node.NamedChild(i)
+		if ch == nil {
+			continue
+		}
+		switch ch.Kind() {
+		case "namespace_identifier", "nested_namespace_specifier", "identifier":
+			target = ch
+		}
+	}
+	if target == nil {
+		return
+	}
+	var segs []string
+	collectNamespaceSegments(target, src, &segs)
+	if len(segs) == 0 {
+		return
+	}
+	ua.AddUsingNamespace(strings.Join(segs, helper.QNSep))
 }
 
 // collectNamespaceAlias 记录 `namespace alias = target;` 的命名空间别名。
@@ -872,7 +904,7 @@ func collectNamespaceSegments(node coreast.Node, src []byte, out *[]string) {
 	if node == nil {
 		return
 	}
-	if node.Kind() == "namespace_identifier" {
+	if node.Kind() == "namespace_identifier" || node.Kind() == "identifier" {
 		if s := strings.TrimSpace(node.Utf8Text(src)); s != "" {
 			*out = append(*out, s)
 		}

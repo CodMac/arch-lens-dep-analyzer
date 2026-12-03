@@ -27,6 +27,9 @@ int g_m1, g_m2, *g_m3;
 int g_brace{5};
 int g_paren(6);
 
+template <class T> struct Holder { Holder(T*); };
+int make_value(int);
+
 void var_user(int param) {
     /* 局部变量 */
     int local;
@@ -60,8 +63,17 @@ void var_user(int param) {
     /* 转换表达式实参：实为变量构造，不是函数声明（most vexing parse） */
     int l_cast_init(static_cast<int&&>(local));
 
+    /* 具名类型实参：T x(Y(a)); 实为变量构造，不是函数声明 */
+    Holder<int> l_vexing(make_value(local));
+
     /* 块作用域 */
     {
         int inner_block;
     }
+}
+
+/* 多参数 most vexing parse：T x(a, b); 在块作用域实为变量构造 */
+struct MultiHolder { MultiHolder(int, int); };
+void multi_user(int a, int b) {
+    MultiHolder mh(a, b);
 }

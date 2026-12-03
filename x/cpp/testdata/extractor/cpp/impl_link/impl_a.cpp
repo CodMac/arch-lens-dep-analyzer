@@ -13,4 +13,7 @@ int Service::member(int x) { return x + 100; }
 
 int use_local(int x) { return file_local(x); }
 
+/* 未 include orphan.h：与 orphan.h 中的声明同签名，但不应跨 TU 配对。 */
+int orphan(int x) { return x + 7; }
+
 } // namespace impl

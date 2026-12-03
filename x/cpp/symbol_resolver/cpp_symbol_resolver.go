@@ -677,7 +677,11 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		return lambdaElementOf(fc, e.node)
 	}
 	if e.recv != nil {
-		if recvType := r.typeOf(gc, fc, e.recv); recvType != nil {
+		recvType := r.typeOf(gc, fc, e.recv)
+		if e.form == formScoped {
+			recvType = r.scopeReceiverType(gc, fc, e.recv)
+		}
+		if recvType != nil {
 			if elem := r.lookupMemberFunc(gc, fc, recvType, e.name, e.argc); elem != nil {
 				return elem
 			}
@@ -751,7 +755,11 @@ func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext
 		return nil
 	}
 	if e.recv != nil {
-		if recvType := r.typeOf(gc, fc, e.recv); recvType != nil {
+		recvType := r.typeOf(gc, fc, e.recv)
+		if e.form == formScoped {
+			recvType = r.scopeReceiverType(gc, fc, e.recv)
+		}
+		if recvType != nil {
 			if elem := r.lookupMember(gc, fc, recvType, e.name); elem != nil {
 				return elem
 			}
@@ -770,6 +778,24 @@ func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext
 		return nil
 	}
 	return r.lookupScopedSymbol(gc, fc, e.node, e.name)
+}
+
+// scopeReceiverType 解析限定名 `scope::name` 的 scope 类型。
+// 限定名左侧只能是命名空间/类（变量不能作嵌套名限定符），因此不能走
+// 「变量优先」的 typeOf，否则同名变量会遮蔽命名空间（如 db::GetDB 中的 db）。
+func (r *SymbolResolver) scopeReceiverType(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+	if e == nil {
+		return nil
+	}
+	if e.form == formIdent {
+		if target := namespaceAliasTarget(fc, e.name); target != "" {
+			if t := r.lookupType(gc, fc, target); t != nil {
+				return r.expandAliasType(gc, fc, t)
+			}
+		}
+		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, helper.BaseTypeName(e.name)))
+	}
+	return r.typeOf(gc, fc, e)
 }
 
 // typeOf 返回表达式的静态类型（链式接收者传播的递归入口）。
@@ -1211,6 +1237,7 @@ var pointerWrappers = map[string]bool{
 	"std::shared_ptr": true, "shared_ptr": true,
 	"std::weak_ptr": true, "weak_ptr": true,
 	"std::optional": true, "optional": true,
+	"boost::scoped_ptr": true, "scoped_ptr": true,
 }
 
 // unwrapPointerWrapper 返回智能指针/optional 的首个模板实参；非包装类型返回空。
@@ -1229,6 +1256,14 @@ func unwrapPointerWrapper(raw string) string {
 // =============================================================================
 // 类型/成员查找
 // =============================================================================
+
+// usingNamespaces 返回文件通过 `using namespace` 引入的命名空间。
+func usingNamespaces(fc core.FileContext) []string {
+	if ua, ok := fc.(cppctx.UsingAware); ok {
+		return ua.UsingNamespaces()
+	}
+	return nil
+}
 
 // usingTarget 返回 using 声明引入的短名对应的目标限定名。
 func usingTarget(fc core.FileContext, name string) string {
@@ -1355,6 +1390,17 @@ func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, 
 		for _, e := range entries {
 			if isTypeKind(e.Element.Kind) {
 				return e.Element
+			}
+		}
+	}
+	// using namespace 引入的命名空间：`using namespace caffe;` 后 `db::DB`
+	// 应解析为 `caffe::db::DB`，`db` 本身也应解析为 `caffe::db`。
+	// 放在文件内短名之后：同文件全局类型优先于 using 引入的同名类型。
+	for _, ns := range usingNamespaces(fc) {
+		cand := helper.BuildQN(ns, name)
+		for _, entry := range gc.FindAllByQualifiedName(cand) {
+			if isTypeKind(entry.Element.Kind) {
+				return entry.Element
 			}
 		}
 	}

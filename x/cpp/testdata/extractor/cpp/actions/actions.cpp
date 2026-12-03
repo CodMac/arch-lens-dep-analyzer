@@ -120,4 +120,32 @@ int iife() {
 
 int ns_table = []() consteval { return 7; }();
 
+/* --- most vexing parse：T x(Y(a)); 实为变量构造，产 Y 的 CALL 与 a 的 USE --- */
+struct Holder {
+    explicit Holder(int v) : value(v) {}
+    int value;
+};
+
+int GetValue(int v) { return v; }
+int vexing_arg = 1;
+
+void vexing_caller() {
+    Holder h(GetValue(vexing_arg));
+    (void)h;
+}
+
+/* --- 多参数 most vexing parse：T x(a, b); 实为变量构造，产构造器 CALL 与实参 USE --- */
+struct MultiThing {
+    MultiThing(int a, int b) : x(a), y(b) {}
+    int x;
+    int y;
+};
+
+void vexing_multi_caller() {
+    int mvp_left = 1;
+    int mvp_right = 2;
+    MultiThing thing(mvp_left, mvp_right);
+    (void)thing;
+}
+
 } // namespace act

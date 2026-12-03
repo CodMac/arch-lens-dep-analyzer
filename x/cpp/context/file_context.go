@@ -64,6 +64,12 @@ type UsingAware interface {
 
 	// AddNamespaceAlias 记录一条命名空间别名。
 	AddNamespaceAlias(alias, target string)
+
+	// UsingNamespaces 返回 using namespace 引入的命名空间（按出现顺序）。
+	UsingNamespaces() []string
+
+	// AddUsingNamespace 记录一条 using namespace 引入。
+	AddUsingNamespace(ns string)
 }
 
 // ActionRoots 汇总动作提取需要遍历的全部语法树根节点。
@@ -94,6 +100,7 @@ type FileContext struct {
 
 	usingAliases     map[string]string
 	namespaceAliases map[string]string
+	usingNamespaces  []string
 }
 
 // NewFileContext 创建 C/C++ 文件上下文。
@@ -137,6 +144,22 @@ func (fc *FileContext) AddNamespaceAlias(alias, target string) {
 		fc.namespaceAliases = make(map[string]string)
 	}
 	fc.namespaceAliases[alias] = target
+}
+
+// UsingNamespaces 返回 using namespace 引入的命名空间（按出现顺序）。
+func (fc *FileContext) UsingNamespaces() []string { return fc.usingNamespaces }
+
+// AddUsingNamespace 记录一条 using namespace 引入。
+func (fc *FileContext) AddUsingNamespace(ns string) {
+	if ns == "" {
+		return
+	}
+	for _, existing := range fc.usingNamespaces {
+		if existing == ns {
+			return
+		}
+	}
+	fc.usingNamespaces = append(fc.usingNamespaces, ns)
 }
 
 // SetActionRoots 设置动作提取需要遍历的语法树根节点。

@@ -441,12 +441,14 @@ type expr struct {
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
-| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | 解包首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional` 均适用 |
+| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | 解包首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用 |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
 | `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（按实参个数选重载，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
 | `[](int v){...}(3)` 立即调用 lambda | 段 1 保留 lambda 节点，段 2 直接命中对应 Lambda 元素 |
 
 解析顺序：段 1 已把接收者折叠为 `expr` 子树，段 2 的 `typeOf` 直接递归该子树；仅当接收者以纯文本形式（`formText`，公开 SPI 传入 `receiver` 字符串）出现时才走文本匹配（`this` / 类型名 / 简单变量）。裸标识符作接收者时**变量优先于同名类型**（`obj.method()` 语义）。
+
+限定名 `scope::name` 的左侧是嵌套名限定符，只能是命名空间/类，**不能是变量**：解析时走 `scopeReceiverType`（类型/命名空间优先），避免同名变量遮蔽命名空间（`db::GetDB` 中的 `db` 不应命中变量 `db` 的成员）。`using namespace ns;` 引入的命名空间参与类型查找：`db::DB` 会尝试 `ns::db::DB`，`db` 本身解析为 `ns::db`。
 
 已知边界：接收者为外部类型的方法时，返回类型无法解析（无源码符号），链在此处断开并退回短名兜底。
 
@@ -547,7 +549,7 @@ type expr struct {
 | NoiseFilter | `x/cpp/noise_filter/` | 复用 `core.DefaultNoiseFilter` 三态；ImplLink 恒保留 |
 | SymbolResolver | `x/cpp/symbol_resolver/` | 两段式：段 1 `normalize` 归一化为 `expr` + 段 2 `resolveExpr` 作用域链/继承链查找 + 链式接收者类型传播 |
 | SymbolBuilder | `x/cpp/symbol_builder/` | QN 用 `::` 拼接 |
-| FileContext | `x/cpp/context/` | 内嵌 `core.BaseFileContext` + 实现 `cppctx.NamespaceAware`（`Namespaces()`）、`cppctx.UsingAware`（using 声明/命名空间别名）+ `ActionRoots()`（主树/原始树/回补树 + 死区） |
+| FileContext | `x/cpp/context/` | 内嵌 `core.BaseFileContext` + 实现 `cppctx.NamespaceAware`（`Namespaces()`）、`cppctx.UsingAware`（using 声明/命名空间别名/using namespace）+ `ActionRoots()`（主树/原始树/回补树 + 死区） |
 | GlobalContext | `x/cpp/context/` | 内嵌 `core.BaseGlobalContext`；NAMESPACE 由 Collector 建元素；全量索引 `QN\|Kind\|Path`、主索引裸 QN 定义优先、重载索引收 Function 族 |
 
 ## 9. 测试现状
@@ -661,6 +663,7 @@ type expr struct {
   | `TestResolverCppUnknownReceiver` | 接收者类型未知时不回退非限定查找（`zz.freeFn`/`zz.baseField` 不误命中） |
   | `TestResolverCppReturnExternalChain` | 返回类型链式调用：外部返回类型归属外部类型，源码内返回类型仍优先 |
   | `TestResolverCppUsingAlias` | using 声明 / 命名空间别名参与解析（函数/变量/类型 + `na::f()`） |
+  | `TestResolverCppUsingNamespace` | `using namespace` 参与限定名解析（`db::DB`→`caffe::db::DB`）+ `boost::scoped_ptr` 解包 |
   | `TestResolverCppNamespaceReceiver` | 命名空间接收者只在目标命名空间子树内查找；限定名构造器兜底按完整 QN 查类型（`using std::set/string;` 不命中其它命名空间同名方法/类型） |
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |

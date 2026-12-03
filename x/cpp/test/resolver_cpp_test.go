@@ -403,6 +403,38 @@ func TestResolverCppSmartPtr(t *testing.T) {
 	}
 }
 
+// TestResolverCppUsingNamespace 覆盖 using namespace 与智能指针解包：
+// `using namespace caffe;` 后 db::X 解析到 caffe::db::X；
+// boost::scoped_ptr<T> 的成员调用解析到内层 T 的成员。
+func TestResolverCppUsingNamespace(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/using_ns")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	calls := []struct{ source, target string }{
+		{"use_using_ns(const char*)", "caffe::db::GetDB(const char*)"},
+		{"use_using_ns(const char*)", "caffe::db::DB::Open()"},
+		{"use_using_ns(const char*)", "caffe::db::DB::Close()"},
+		{"use_scoped_ptr(const char*)", "caffe::db::GetDB(const char*)"},
+		{"use_scoped_ptr(const char*)", "caffe::db::DB::Open()"},
+		{"use_scoped_ptr(const char*)", "caffe::db::DB::NewTransaction()"},
+		{"use_scoped_ptr(const char*)", "caffe::db::Transaction::Put()"},
+		{"use_scoped_ptr(const char*)", "caffe::db::Transaction::Commit()"},
+	}
+	for _, c := range calls {
+		source, target := c.source, c.target
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == source &&
+				r.Target.QualifiedName == target
+		})
+	}
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use &&
+			r.Source.QualifiedName == "use_using_ns(const char*)" &&
+			r.Target.QualifiedName == "caffe::db::Mode::NEW"
+	})
+}
+
 // TestResolverCppAutoDeduce 覆盖 auto/decltype 占位符声明类型推导：
 // auto s = make(); s.run() 按返回类型 Svc 解析，而非退化为短名碰运气。
 func TestResolverCppAutoDeduce(t *testing.T) {
@@ -1085,6 +1117,12 @@ func TestResolverCppNamespaceReceiver(t *testing.T) {
 			t.Errorf("using std::set/string must not resolve to %s", r.Target.QualifiedName)
 		}
 	}
+	// 变量声明类型同样按 using 目标解析为外部 std::string，而非同名的源码 typedef。
+	AssertMores(t, ec.GC, "app::g_name", constants.VariableTypeWithQN, "std::string")
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "app::g_name" &&
+			r.Target.QualifiedName == "std::string" && r.Target.IsFormExternal
+	})
 }
 
 // TestResolverCppUsingAlias using 声明与命名空间别名参与解析：
@@ -1432,4 +1470,42 @@ func TestResolverCppLocalTypeMember(t *testing.T) {
 	cppAssertResolve(t, gc, fc,
 		cppFindNode(t, root, content, "o.v"),
 		model.Use, "run_local()::Local::v", model.Field, false)
+}
+
+// TestResolverCppEnumInject 无作用域枚举的枚举项注入外层类作用域：
+// Caffe::CPU 应命中 Caffe::Brew::CPU（Brew 非 enum class）。
+func TestResolverCppEnumInject(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/enum_inject", "enum_inject.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	for _, tc := range []struct{ text, want string }{
+		{"Caffe::CPU", "ei::Caffe::Brew::CPU"},
+		{"Caffe::GPU", "ei::Caffe::Brew::GPU"},
+	} {
+		cppAssertResolve(t, gc, fc,
+			cppFindNode(t, root, content, tc.text),
+			model.Use, tc.want, model.EnumConstant, false)
+	}
+	// enum class 的枚举项不注入外层作用域。
+	cppAssertResolve(t, gc, fc,
+		cppFindNode(t, root, content, "Caffe::Scoped::A"),
+		model.Use, "ei::Caffe::Scoped::A", model.EnumConstant, false)
+}
+
+// TestResolverCppSubscriptElement 下标访问的静态类型是容器元素类型：
+// net->input_blobs()[0]->cpu_data() / v[0].cpu_data() 都应解析到 Blob 的成员。
+func TestResolverCppSubscriptElement(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/subscript_elem", "subscript_elem.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	for _, call := range []string{
+		"net->input_blobs()[0]->cpu_data()",
+		"blobs[0].cpu_data()",
+	} {
+		cppAssertResolve(t, gc, fc,
+			cppFindCall(t, root, content, call),
+			model.Call, "se::Blob::cpu_data() const", model.Method, false)
+	}
 }
