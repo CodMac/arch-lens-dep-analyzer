@@ -25,6 +25,17 @@ struct UdDerived : UdBase {
 
 namespace ud_alias = udns;
 
+namespace udns_outer {
+namespace inner {}
+}
+
+// 限定名别名：目标为源码内命名空间。
+namespace q_alias = udns_outer::inner;
+
+// 外部命名空间别名（简单名 / 限定名）不应被静默丢弃。
+namespace ext_alias = extns;
+namespace ext_alias2 = boost::python;
+
 void ud_fn() {
     using udns::ud_free;
 }

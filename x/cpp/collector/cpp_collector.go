@@ -1766,6 +1766,12 @@ func isTypeReference(node coreast.Node) bool {
 	case "translation_unit", "declaration_list":
 		// 顶层/命名空间内的前向声明：保留为元素（记 is_declaration）。
 		return false
+	case "field_declaration":
+		// 类内 `class Foo;`（无 declarator）是嵌套前向声明，保留为元素；
+		// `struct Foo bar;`（有 declarator）才是类型引用。
+		if p.ChildByFieldName("declarator") == nil {
+			return false
+		}
 	}
 	return true
 }

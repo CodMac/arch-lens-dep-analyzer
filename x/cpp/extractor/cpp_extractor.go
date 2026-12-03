@@ -1455,19 +1455,27 @@ func (ac *actionCtx) handleNamespaceAlias(node coreast.Node) {
 			seenEq = true
 		}
 	}
-	if rhs == nil || rhs.Kind() != "namespace_identifier" {
+	// 目标既可为简单名（google），也可为限定名（boost::python）。
+	if rhs == nil || (rhs.Kind() != "namespace_identifier" && rhs.Kind() != "nested_namespace_specifier") {
 		return
 	}
 	source := ac.scopeElementOf(node)
 	if source == nil {
 		return
 	}
-	name := rhs.Utf8Text(*ac.fCtx.SourceBytes())
-	entry, ok := ac.gc.FindByQualifiedName(name)
-	if !ok || entry.Element.Kind != model.Namespace {
+	name := strings.TrimSpace(rhs.Utf8Text(*ac.fCtx.SourceBytes()))
+	if name == "" {
 		return
 	}
-	ac.add(model.Use, source, entry.Element, node, map[string]interface{}{
+	// 源码内命名空间解析到元素；外部命名空间（google/boost::python）兜底为外部
+	// Namespace，与 `using namespace ns;` 一致，避免别名依赖被静默丢弃。
+	var target *model.CodeElement
+	if entry, ok := ac.gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Namespace {
+		target = entry.Element
+	} else {
+		target = helper.NewExternalElement(model.Namespace, name, name)
+	}
+	ac.add(model.Use, source, target, node, map[string]interface{}{
 		constants.RelRawText: name,
 		constants.RelAstKind: "namespace_alias_definition",
 	})

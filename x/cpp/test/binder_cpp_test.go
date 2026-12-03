@@ -139,6 +139,15 @@ func TestBinderCppTransitiveUsing(t *testing.T) {
 	AssertMores(t, gc, "caffe::Blob::shape_string() const", constants.FunctionReturnTypeWithQN, "std::string")
 }
 
+// TestBinderCppNestedForwardDecl 类内前向声明（class Opaque;）应保留为 Class 元素，
+// 字段类型 Opaque* 按 owner 词法作用域解析到 FwdOnly::Opaque。
+func TestBinderCppNestedForwardDecl(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/class", "*.cpp")
+	gc, _ := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "FwdOnly::ptr", constants.FieldTypeWithQN, "FwdOnly::Opaque")
+}
+
 // TestBinderCppUnnamedStructParam 无名形参 `struct S` 的标签是类型一部分，
 // 不是参数名：parameters_with_qn 应为 S，PARAMETER 目标应为源码 struct S。
 func TestBinderCppUnnamedStructParam(t *testing.T) {

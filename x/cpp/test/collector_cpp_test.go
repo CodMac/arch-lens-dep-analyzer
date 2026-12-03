@@ -286,6 +286,10 @@ func TestCollectorCppClass(t *testing.T) {
 	AssertFieldsOf(t, gc, "QualInit", []string{"a"})
 	AssertNoKind(t, gc, "QualInit::qi::V", model.Field)
 
+	// 类内前向声明（无类外定义）：保留为 Class 声明元素
+	AssertDef(t, gc, "FwdOnly::Opaque", model.Class)
+	AssertMores(t, gc, "FwdOnly::Opaque", constants.ClassIsDeclaration, true)
+
 	// 类外定义的嵌套类：QN 带完整限定，Name 只取末段
 	AssertDef(t, gc, "Outer2::Deferred", model.Class)
 	AssertFieldsOf(t, gc, "Outer2::Deferred", []string{"dv"})
@@ -1662,6 +1666,8 @@ var cppElementInventory = map[string][]string{
 		"CLASS|Abstract|collector/cpp/class/cls.cpp",
 		"CLASS|FinalClass|collector/cpp/class/cls.cpp",
 		"CLASS|FriendClass|collector/cpp/class/cls.cpp",
+		"CLASS|FwdOnly::Opaque|collector/cpp/class/cls.cpp",
+		"CLASS|FwdOnly|collector/cpp/class/cls.cpp",
 		"CLASS|Outer::Inner|collector/cpp/class/cls.cpp",
 		"CLASS|Outer::NestedClass|collector/cpp/class/cls.cpp",
 		"CLASS|Outer|collector/cpp/class/cls.cpp",
@@ -1675,6 +1681,7 @@ var cppElementInventory = map[string][]string{
 		"ENUM|qi::E|collector/cpp/class/cls.cpp",
 		"FIELD|FinalClass::fv|collector/cpp/class/cls.cpp",
 		"FIELD|FriendClass::fc|collector/cpp/class/cls.cpp",
+		"FIELD|FwdOnly::ptr|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::Inner::deep|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::NestedClass::nc|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::NestedStruct::ns|collector/cpp/class/cls.cpp",

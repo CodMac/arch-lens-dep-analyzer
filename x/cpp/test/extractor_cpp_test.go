@@ -841,6 +841,19 @@ func TestExtractorCppUsingDecl(t *testing.T) {
 		return r.Type == model.Use && r.Target.QualifiedName == "udns2" &&
 			r.Target.Kind == model.Namespace
 	})
+	// 限定名别名指向源码内命名空间。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Target.QualifiedName == "udns_outer::inner" &&
+			r.Target.Kind == model.Namespace && !r.Target.IsFormExternal
+	})
+	// 外部命名空间别名（简单名 / 限定名）兜底为外部 Namespace，不得静默丢弃。
+	for _, tgt := range []string{"extns", "boost::python"} {
+		tgt := tgt
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Target.QualifiedName == tgt &&
+				r.Target.Kind == model.Namespace && r.Target.IsFormExternal
+		})
+	}
 }
 
 // TestExtractorCppCallTemplateArg 调用表达式模板实参产 TYPE_ARG。

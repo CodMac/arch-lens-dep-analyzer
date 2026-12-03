@@ -488,6 +488,7 @@ type expr struct {
 - **多词基本类型**：`unsigned long long` / `long double` / `unsigned int` / `signed char` / `long long` 等由 `IsPrimitive` 按「全部 token ∈ 算术关键字集合」识别为 `PRIMITIVE`，不再落为外部类型；`const`/`volatile` 在 `BaseTypeName` 中剥离。
 - **模板类型参数不绑定同名 typedef**：`template <typename Dtype> class Blob` 中的 `Dtype` 由 `helper.TemplateParamNames` 从 `cpp.template.params` 解析（支持多参数、默认实参、`typename...`、concept 约束），Binder 命中后保留裸名，不展开到其它文件的同名 typedef（如 `python/caffe/_caffe.cpp` 的 `typedef float Dtype;`）。Extractor 在 PARAMETER / RETURN / TYPE_ARG 中同样跳过模板参数，避免 764 条误指向。
 - **传递 include 的命名空间感知 using**：本文件未直接 include 时，Binder/Resolver 沿 include BFS 查找传递头文件中的 `using X;`（`cppctx.TransitiveUsingTarget`）。using 声明记录所在命名空间 QN，仅当 `aliasNS == useNS` 或 `useNS` 以 `aliasNS::` 为前缀时可见；全局 using 对所有作用域可见。例如 blob.hpp 经 `common.hpp` 的 `using std::string;`（位于 `namespace caffe`）把 `string` 解析为 `std::string`，而非 gtest 的 `testing::internal::string`。
+- **命名空间别名依赖边**：`namespace a = ns;` / `namespace a = ns1::ns2;` 产声明作用域→目标的 USE；目标为源码命名空间时指向源码元素，外部命名空间（`google` / `boost::python`）兜底为外部 `NAMESPACE` 元素，不静默丢弃（与 `using namespace` 口径一致）。
 - 底层类型绑定写入 `cpp.type.underlying_with_qn`（`constants.TypeUnderlyingWithQN`）。
 
 ### 6.4 外部符号兜底
@@ -500,6 +501,7 @@ type expr struct {
   不复用 `model.NewExternalElement`（其按点号拆分，C++ QN 会拆错），使用 `x/cpp/helper.NewExternalElement`。
 - **已解析 QN 优先**：Binder 已给出限定 QN（如 `caffe::Datum`）但源码集内无定义时，外部兜底保留该 QN；不能用原始短名（`Datum`）重新解析，否则会丢掉命名空间。
 - using 目标不在源码内时，`lookupTypeAt` 直接返回目标限定名的外部符号，**不回退全局短名**（避免命中其它文件的同名类型）。
+- `using std::map;` 等外部 `using` 目标无源码种类信息，无法区分类型与函数，统一按外部 `FUNCTION` 兜底（`using std::isnan;` 等真函数恰好正确）；QN 与 USE 依赖边正确，目标 Kind 为已知边界。
 
 ## 7. 能力边界与统一口径
 
@@ -647,7 +649,7 @@ type expr struct {
   | `TestExtractorCppFreeOperator` | 自由函数二元运算符重载：`a + b` → `operator+(A, B)`（2 形参、形参类型近似匹配操作数） |
   | `TestExtractorCppStackCtorCall` | 栈对象构造 `T x(args)` / `T x{args}` → 构造器 CALL（按实参个数选重载） |
   | `TestExtractorCppDesignatedInit` | 指定初始化 `P p{.x=1}` → 字段 ASSIGN |
-  | `TestExtractorCppUsingDecl` | `using ns::f;` / `using Base::m;` / `namespace na = ns;` → USE |
+  | `TestExtractorCppUsingDecl` | `using ns::f;` / `using Base::m;` / `namespace na = ns;` → USE；限定名别名（`ns1::ns2`）指向源码命名空间，外部命名空间别名（`extns` / `boost::python`）兜底为外部 `NAMESPACE` |
   | `TestExtractorCppCallTemplateArg` | 调用表达式模板实参 `make_shared<Foo>()` → `TYPE_ARG Foo` |
   | `TestExtractorCppImplLinkSignature` | ImplLink 签名规范化：typedef 别名 / struct tag / 数组↔指针 / 基本类型拼写 / const&指针重载区分 |
   | `TestExtractorCppImplLinkMultiDecl` | 同一函数多声明全部建 ImplLink |

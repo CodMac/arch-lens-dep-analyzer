@@ -75,6 +75,13 @@ struct QualInit {
     int a = qi::V;
 };
 
+/* 类内前向声明（无类外定义）：应保留为 Class 声明元素，供字段类型解析。 */
+class FwdOnly {
+public:
+    class Opaque;
+    Opaque* ptr;
+};
+
 /* 类外定义的嵌套类：Name 取末段，QN 保留完整限定。 */
 class Outer2 {
 public:
