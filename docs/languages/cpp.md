@@ -464,7 +464,7 @@ type expr struct {
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
-| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | 解包首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用 |
+| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc` |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
 | `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
 | `[](int v){...}(3)` 立即调用 lambda | 段 1 保留 lambda 节点，段 2 直接命中对应 Lambda 元素 |
@@ -534,7 +534,7 @@ type expr struct {
 | P1 | Parser | **原始树含 ERROR 时降级** | 原始树有 `ERROR` 时无法作全分支树，退回逐分支投影；嵌套条件组合仍可能漏元素（实测 caffe 14 / protobuf 35 文件受影响） | 已知代价。路标 Phase 1：错误恢复容错（局部重解析 / 分支枚举补全） |
 | P1 | Binder / 索引 | **无 include 可见性（per-TU）** | 别名/类型查找全局生效，不检查 `#include` 关系；跨 TU 同名符号可能互相可见。与 §2.3.2 同源，属索引层设计边界 | 已知边界。路标 Phase 1：按 include 图裁剪可见性（先做头文件→源文件的直接可见集） |
 | P3 | Resolver | **外部类型链式部分恢复** | 外部类型方法已按内置返回类型表恢复部分链式传播（`s.substr(1).append()` → `std::string::append`）；表中未收录的方法（如容器 `at()`/`begin()` 返回元素或迭代器）仍断开退回短名 | 已知边界。路标 Phase 1：按需扩充返回类型表 |
-| P3 | Collector | **模板实例化仍共用元素** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素，QN 剥离模板实参；实例化实参记 `cpp.template.args` 供度量，不拆元素 | 既定边界 |
+| P3 | Collector | **模板实例化仍共用元素** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素，QN 剥离模板实参；实例化实参记 `cpp.template.args` 供度量，不拆元素。同一规则作用于参数签名：`f(vector<A>)` 与 `f(vector<B>)` 归一为 `f(vector)` 而合并（`collector/cpp/param/signature.cpp` 锁定 `Blob<Dtype>*`→`Blob*`） | 既定边界 |
 | P3 | Collector | **模板特化不单独建模** | 显式/偏特化与主模板同 QN、成员并入主模板（不产 `$N`）；主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization` + `specialization_args` 以区分归属 | 既定边界 |
 | P3 | Resolver | **auto/decltype 推导边界** | 从变量初始化表达式推导占位符声明类型（`auto s = make()` → `Svc`）；无初始化器、推导失败或 `decltype(expr)` 无对应初始化器时回退短名查找 | 已知边界 |
 | P3 | Parser | **多遍解析成本** | 原始树有 ERROR 的文件仍需解析 N+1 遍；极端头文件（单文件 23 分支）耗时线性放大（raw 无 ERROR 时已跳过） | 已接受。路标 Phase 3：按需分支枚举 |
@@ -696,7 +696,7 @@ type expr struct {
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |
-  | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run` |
+  | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run`；`p.reset()`/`p.get()`/`p.use_count()`（`.`）命中包装类型 `std::shared_ptr::*`，不解包到 `Svc` |
   | `TestResolverCppExternalChain` | 外部类型链式调用：`s.substr(1).append()` 经内置返回类型表归属 `std::string::append` |
   | `TestResolverCppFuncPtrCall` | 函数指针变量调用：`fp(args)` 按初始化器 `= foo` / `= &foo` 解析到目标函数 |
   | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |

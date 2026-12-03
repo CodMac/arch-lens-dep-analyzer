@@ -20,4 +20,12 @@ void use_smart() {
     o->value();
 }
 
+// 点号访问的是智能指针包装类型自身的方法，不能解包到内层 Svc。
+void use_dot() {
+    std::shared_ptr<Svc> q;
+    q.reset();
+    q.get();
+    q.use_count();
+}
+
 } // namespace sp

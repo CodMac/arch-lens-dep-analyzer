@@ -401,6 +401,24 @@ func TestResolverCppSmartPtr(t *testing.T) {
 				r.Target.QualifiedName == target
 		})
 	}
+
+	// 点号访问智能指针自身的方法：不得解包到内层 Svc。
+	for _, target := range []string{"std::shared_ptr::reset", "std::shared_ptr::get", "std::shared_ptr::use_count"} {
+		target := target
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == "sp::use_dot()" &&
+				r.Target.QualifiedName == target
+		})
+	}
+	for _, bad := range []string{"sp::Svc::reset", "sp::Svc::get", "sp::Svc::use_count"} {
+		bad := bad
+		for _, r := range rels {
+			if r.Type == model.Call && r.Source.QualifiedName == "sp::use_dot()" && r.Target.QualifiedName == bad {
+				t.Errorf("dot access on shared_ptr must not unwrap to inner type: got %s", bad)
+			}
+		}
+	}
 }
 
 // TestResolverCppOverloadType 覆盖重载类型匹配：类型优先，个数兜底。

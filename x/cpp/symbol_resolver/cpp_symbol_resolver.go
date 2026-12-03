@@ -369,6 +369,7 @@ type expr struct {
 	argc     int            // formCall 的实参个数
 	args     []coreast.Node // formCall 的实参节点（重载类型匹配用）
 	global   bool           // 前导 `::`（全局作用域限定）
+	arrow    bool           // formMember 是否用 `->` 访问（`->` 才解包智能指针）
 }
 
 // normalize 将任意动作节点折叠为统一的 expr（段 1）。
@@ -399,10 +400,11 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 			name = helper.GetNodeContent(field, src)
 		}
 		return &expr{
-			form: formMember,
-			node: node,
-			recv: r.normalize(node.ChildByFieldName("argument"), src),
-			name: name,
+			form:  formMember,
+			node:  node,
+			recv:  r.normalize(node.ChildByFieldName("argument"), src),
+			name:  name,
+			arrow: fieldExprArrow(node),
 		}
 
 	case "qualified_identifier":
@@ -716,9 +718,11 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 	}
 	call := callInfoOf(e)
 	if e.recv != nil {
-		recvType := r.typeOf(gc, fc, e.recv)
+		var recvType *model.CodeElement
 		if e.form == formScoped {
 			recvType = r.scopeReceiverType(gc, fc, e.recv)
+		} else {
+			recvType = r.memberReceiverType(gc, fc, e)
 		}
 		if recvType != nil {
 			if elem := r.lookupMemberFunc(gc, fc, recvType, e.name, call); elem != nil {
@@ -794,9 +798,11 @@ func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext
 		return nil
 	}
 	if e.recv != nil {
-		recvType := r.typeOf(gc, fc, e.recv)
+		var recvType *model.CodeElement
 		if e.form == formScoped {
 			recvType = r.scopeReceiverType(gc, fc, e.recv)
+		} else {
+			recvType = r.memberReceiverType(gc, fc, e)
 		}
 		if recvType != nil {
 			if elem := r.lookupMember(gc, fc, recvType, e.name); elem != nil {
@@ -1131,6 +1137,64 @@ func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileConte
 		return nil
 	}
 	return helper.NewExternalElement(model.Class, base, base)
+}
+
+// fieldExprArrow 判断 field_expression 用的是 `->` 还是 `.`。
+func fieldExprArrow(node coreast.Node) bool {
+	for i := 0; i < node.ChildCount(); i++ {
+		if c := node.Child(i); c != nil && c.Kind() == "->" {
+			return true
+		}
+	}
+	return false
+}
+
+// memberReceiverType 解析成员访问的接收者类型。
+// `p->run()`（箭头）解包智能指针到内层类型；`p.reset()`（点号）访问的是包装
+// 类型自身的方法，不能解包，否则会把 `shared_ptr::reset` 误解析为内层类型的成员。
+func (r *SymbolResolver) memberReceiverType(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+	if e == nil || e.recv == nil {
+		return nil
+	}
+	t := r.typeOf(gc, fc, e.recv)
+	if t == nil {
+		return nil
+	}
+	if e.arrow {
+		return t
+	}
+	if w := r.wrapperTypeOf(gc, fc, e.recv); w != nil {
+		return w
+	}
+	return t
+}
+
+// wrapperTypeOf 若接收者的声明类型是智能指针/optional 包装，返回包装类型本身
+// （如 boost::shared_ptr），否则返回 nil。
+func (r *SymbolResolver) wrapperTypeOf(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+	v := r.resolveValue(gc, fc, e)
+	if v == nil || v.Extra == nil {
+		return nil
+	}
+	if unwrapPointerWrapper(declaredTypeWithArgs(v)) == "" {
+		return nil
+	}
+	qn := ""
+	if s, ok := v.Extra.Mores[constants.VariableTypeWithQN].(string); ok {
+		qn = s
+	}
+	if qn == "" {
+		if s, ok := v.Extra.Mores[constants.FieldTypeWithQN].(string); ok {
+			qn = s
+		}
+	}
+	if qn == "" {
+		return nil
+	}
+	if t := r.lookupType(gc, fc, qn); t != nil {
+		return t
+	}
+	return helper.NewExternalElement(model.Class, qn, qn)
 }
 
 // deducePlaceholderType 从变量初始化表达式推导 auto/decltype 的声明类型。
