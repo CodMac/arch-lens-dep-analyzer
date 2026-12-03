@@ -251,6 +251,101 @@ func IsPackExpansion(name string) bool {
 	return strings.HasSuffix(strings.TrimSpace(name), "...")
 }
 
+// TemplateParamNames 解析 `cpp.template.params` 文本（如 "<typename Dtype>"、
+// "<typename K, typename V = int, int N = 8>"）中的模板参数名集合。
+// 模板类型参数（Dtype/TypeParam/N）不是真实类型依赖，解析时应跳过，
+// 不能因为其它文件存在同名 typedef 就绑定过去。
+func TemplateParamNames(params string) map[string]bool {
+	params = strings.TrimSpace(params)
+	if params == "" || params == "<>" {
+		return nil
+	}
+	params = strings.TrimSuffix(strings.TrimPrefix(params, "<"), ">")
+	out := make(map[string]bool)
+	for _, part := range splitTopLevel(params, ',') {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		// 去掉默认实参（顶层 '='）。
+		if i := indexTopLevel(part, '='); i >= 0 {
+			part = strings.TrimSpace(part[:i])
+		}
+		if name := lastIdentifier(part); name != "" {
+			out[name] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// splitTopLevel 按顶层分隔符切分，忽略 <> () [] {} 内部的分隔符。
+func splitTopLevel(s string, sep byte) []string {
+	var out []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<', '(', '[', '{':
+			depth++
+		case '>', ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case sep:
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
+
+// indexTopLevel 返回顶层字符 c 的位置，找不到返回 -1。
+func indexTopLevel(s string, c byte) int {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<', '(', '[', '{':
+			depth++
+		case '>', ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case c:
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// lastIdentifier 返回文本中最后一个标识符（模板参数名）。
+func lastIdentifier(s string) string {
+	last := ""
+	cur := ""
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			cur += string(c)
+			continue
+		}
+		if cur != "" {
+			last = cur
+			cur = ""
+		}
+	}
+	if cur != "" {
+		last = cur
+	}
+	return last
+}
+
 // NewExternalElement 构造 C/C++ 外部符号（IsFormExternal=true）。
 // NamespaceQN 按 :: 拆分取前缀；无 :: 归 <external>。
 // 不复用 model.NewExternalElement（其按点号拆分，C++ QN 会拆错）。

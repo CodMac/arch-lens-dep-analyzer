@@ -38,10 +38,12 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 				continue
 			}
 			mores := elem.Extra.Mores
+			tparams, _ := mores[constants.TemplateParams].(string)
+			tparamNames := helper.TemplateParamNames(tparams)
 
 			// 1. 返回值
 			if raw, ok := mores[constants.FunctionReturnType].(string); ok && raw != "" {
-				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, raw); qn != "" {
+				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw); qn != "" {
 					mores[constants.FunctionReturnTypeWithQN] = qn
 				}
 			}
@@ -59,7 +61,7 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 					if typePart == "" {
 						continue
 					}
-					qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, typePart)
+					qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, typePart)
 					if qn == "" {
 						// 匿名内联类型无 QN，保留原始类型文本以免签名丢类型。
 						qn = typePart
@@ -75,14 +77,14 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 
 			// 3. 变量类型
 			if raw, ok := mores[constants.VariableRawType].(string); ok && raw != "" {
-				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, raw); qn != "" {
+				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw); qn != "" {
 					mores[constants.VariableTypeWithQN] = qn
 				}
 			}
 
 			// 4. 字段类型
 			if raw, ok := mores[constants.FieldRawType].(string); ok && raw != "" {
-				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, raw); qn != "" {
+				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw); qn != "" {
 					mores[constants.FieldTypeWithQN] = qn
 				}
 			}
@@ -98,7 +100,7 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 					// 函数指针别名的底层不是可解析的具名类型，别名自身即目标。
 					mores[constants.TypeUnderlyingWithQN] = elem.QualifiedName
 				} else {
-					mores[constants.TypeUnderlyingWithQN] = b.resolveToQN(gc, fCtx, elem.QualifiedName, raw)
+					mores[constants.TypeUnderlyingWithQN] = b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw)
 				}
 			}
 		}
@@ -108,7 +110,7 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 
 // resolveToQN 将 raw 类型字符串解析为 QN；基本类型原样返回。
 // ownerQN 用于短名的词法作用域上溯。
-func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, ownerQN, rawType string) string {
+func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, ownerQN, namespaceQN string, tparamNames map[string]bool, rawType string) string {
 	rawType = helper.NormalizeTypeText(rawType)
 	if rawType == "" {
 		return ""
@@ -130,6 +132,11 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 	if b.resolver.IsPrimitive(base) {
 		return base
 	}
+	// 模板类型参数（Dtype/TypeParam/N）不是真实类型依赖：保留原名，
+	// 不能因其它文件存在同名 typedef 就展开（如 python 的 caffe::Dtype）。
+	if tparamNames[base] {
+		return base
+	}
 
 	// typedef/using 别名链展开（最多 8 层，防环）。
 	// 单大写字母（T/B/E…）也可能是真实类型或别名，必须先展开/查找，
@@ -139,8 +146,16 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 	// 必须先于别名展开：否则全局短名别名（其它文件的 typedef）会抢先命中，
 	// 使 using 引入的外部类型被错误绑定到同名源码类型。
 	if !strings.Contains(base, helper.QNSep) {
+		found := false
 		if ua, ok := fCtx.(cppctx.UsingAware); ok {
-			if target, found := ua.UsingAlias(base); found && target != "" {
+			if target, ok := ua.UsingAlias(base); ok && target != "" {
+				base, found = target, true
+			}
+		}
+		// 本文件无 using 时，查传递 include 中命名空间匹配的 using
+		// （如 common.hpp 的 `using std::string;` 位于 namespace caffe）。
+		if !found {
+			if target := cppctx.TransitiveUsingTarget(gc, fCtx, base, namespaceQN); target != "" {
 				base = target
 			}
 		}

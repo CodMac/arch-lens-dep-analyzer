@@ -60,6 +60,12 @@ func (p *cppParser) ParseFile(path string) (coreast.SourceFile, error) {
 func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile, error) {
 	// 换行归一化：避免 CRLF/LF 检出差异传导到 AST 文本与 Mores 原文。
 	content = core.NormalizeEOL(content)
+	// 解析用源码：消除 tree-sitter C++ grammar 的「宏调用 + 换行 + <<」歧义。
+	// 归一化只替换空白字节，等长，故字节偏移对原始 content 仍然有效。
+	parseContent := content
+	if usesCppGrammar(path) {
+		parseContent = normalizeShiftCalls(content)
+	}
 	lang := sitter.NewLanguage(languageForPath(path))
 	if err := p.parser.SetLanguage(lang); err != nil {
 		return nil, err
@@ -75,7 +81,7 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 
 	// 条件编译投影：把未选中的 #if 分支按字节置空格（等长），
 	// 避免预处理分支劈裂语法结构导致 root-level ERROR。
-	proj := preproc.ProjectWithOptions(content, preproc.Options{
+	proj := preproc.ProjectWithOptions(parseContent, preproc.Options{
 		Pass:         preproc.PassFirst,
 		KeepIncludes: true,
 		Macros:       macros,
@@ -88,7 +94,7 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	//     保留全部分支体，rawTree 即「全分支树」，供 Collector/Extractor 补齐
 	//   - 需做与投影树相同的类型注解宏归一化，否则 `struct GTEST_API_ Foo`
 	//     会被解析成函数，产生错误元素（两棵树必须同口径）
-	rawSrc := preproc.NormalizeMacrosWith(content, macros, global)
+	rawSrc := preproc.NormalizeMacrosWith(parseContent, macros, global)
 	rawTree := p.parser.Parse(rawSrc, nil)
 	if rawTree == nil {
 		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
@@ -232,6 +238,215 @@ func maxTopSpan(root *sitter.Node) int {
 // Close 释放 parser 底层资源。
 func (p *cppParser) Close() {
 	p.parser.Close()
+}
+
+// usesCppGrammar 判断扩展名是否走 C++ grammar（.c 走 C grammar）。
+func usesCppGrammar(path string) bool {
+	return strings.ToLower(filepath.Ext(path)) != ".c"
+}
+
+// normalizeShiftCalls 消除 tree-sitter C++ grammar 的语法歧义：
+//
+//	CHECK_LE(num_axes(), 4)
+//	    << "msg";
+//
+// 这类「裸调用 + 换行 + <<」会被 grammar 误判为声明，整个调用在 AST 中退化成
+// 零宽 identifier，调用本身与其内部实参调用全部丢失。等价地给该调用补一层
+// 括号即可让 grammar 按表达式解析：
+//
+//	(CHECK_LE(num_axes(), 4)
+//	    ) << "msg";
+//
+// 括号通过**替换原有空白字节**写入，输出与输入等长，故所有节点的字节偏移、
+// 行号与原始源码保持一致；原始 content 仍用于文本/位置提取。
+// 仅处理裸标识符调用（成员/限定调用 grammar 本身可正确解析），并跳过注释、
+// 字符串、字符字面量与预处理指令行。
+func normalizeShiftCalls(src []byte) []byte {
+	n := len(src)
+	var out []byte
+	for i := 0; i < n; {
+		c := src[i]
+		if c == '/' && i+1 < n {
+			if src[i+1] == '/' {
+				i = skipLine(src, i)
+				continue
+			}
+			if src[i+1] == '*' {
+				i = skipBlockComment(src, i)
+				continue
+			}
+		}
+		if c == '"' || (c == '\'' && !isDigitSeparator(src, i)) {
+			i = skipQuoted(src, i, c)
+			continue
+		}
+		// 预处理指令行（#include/#define…）不参与归一化。
+		if c == '#' && atLineStart(src, i) {
+			i = skipLine(src, i)
+			continue
+		}
+		if !isIdentStart(c) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < n && isIdentPart(src[j]) {
+			j++
+		}
+		k := j
+		for k < n && (src[k] == ' ' || src[k] == '\t') {
+			k++
+		}
+		if k >= n || src[k] != '(' {
+			i = j
+			continue
+		}
+		close := matchParen(src, k)
+		if close < 0 {
+			i = j
+			continue
+		}
+		// 闭合括号之后必须跨至少一个换行才遇到 <<。
+		m, sawNL := close+1, false
+		for m < n && (src[m] == ' ' || src[m] == '\t' || src[m] == '\n') {
+			if src[m] == '\n' {
+				sawNL = true
+			}
+			m++
+		}
+		if !sawNL || m+1 >= n || src[m] != '<' || src[m+1] != '<' {
+			i = close + 1
+			continue
+		}
+		// 括号需占用两个既有空白字节：调用前一个、闭合括号后的缩进一个。
+		if i == 0 || (src[i-1] != ' ' && src[i-1] != '\t') {
+			i = close + 1
+			continue
+		}
+		pos := -1
+		for t := close + 1; t < m; t++ {
+			if src[t] == ' ' || src[t] == '\t' {
+				pos = t
+				break
+			}
+		}
+		if pos < 0 {
+			i = close + 1
+			continue
+		}
+		if out == nil {
+			out = append([]byte(nil), src...)
+		}
+		out[i-1] = '('
+		out[pos] = ')'
+		i = m + 2
+	}
+	if out == nil {
+		return src
+	}
+	return out
+}
+
+func isIdentStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isIdentPart(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+// atLineStart 判断 i 是否是行首（仅前面有空白）。
+func atLineStart(src []byte, i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		switch src[j] {
+		case '\n':
+			return true
+		case ' ', '\t':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isDigitSeparator 判断 i 处的单引号是否是数字分隔符（C++14 `1'000`），
+// 而非字符字面量起始。
+func isDigitSeparator(src []byte, i int) bool {
+	return i > 0 && src[i-1] >= '0' && src[i-1] <= '9'
+}
+
+// skipLine 跳过行注释/预处理指令至行尾（不含换行符），处理反斜杠续行。
+func skipLine(src []byte, i int) int {
+	for i < len(src) {
+		if src[i] == '\\' && i+1 < len(src) && src[i+1] == '\n' {
+			i += 2
+			continue
+		}
+		if src[i] == '\n' {
+			return i
+		}
+		i++
+	}
+	return len(src)
+}
+
+// skipBlockComment 跳过块注释，返回注释结束后的位置。
+func skipBlockComment(src []byte, i int) int {
+	i += 2
+	for i+1 < len(src) {
+		if src[i] == '*' && src[i+1] == '/' {
+			return i + 2
+		}
+		i++
+	}
+	return len(src)
+}
+
+// skipQuoted 跳过字符串/字符字面量（含转义），返回结束引号之后的位置。
+func skipQuoted(src []byte, i int, quote byte) int {
+	i++
+	for i < len(src) {
+		if src[i] == '\\' && i+1 < len(src) {
+			i += 2
+			continue
+		}
+		if src[i] == quote {
+			return i + 1
+		}
+		i++
+	}
+	return len(src)
+}
+
+// matchParen 从 '(' 起匹配到对应的 ')'，跳过字符串/字符/注释；返回 ')' 下标。
+func matchParen(src []byte, open int) int {
+	depth := 0
+	for i := open; i < len(src); i++ {
+		switch src[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		case '"':
+			i = skipQuoted(src, i, src[i]) - 1
+		case '\'':
+			if isDigitSeparator(src, i) {
+				continue
+			}
+			i = skipQuoted(src, i, src[i]) - 1
+		case '/':
+			if i+1 < len(src) && src[i+1] == '/' {
+				i = skipLine(src, i) - 1
+			} else if i+1 < len(src) && src[i+1] == '*' {
+				i = skipBlockComment(src, i) - 1
+			}
+		}
+	}
+	return -1
 }
 
 // languageForPath 根据文件扩展名选择 tree-sitter grammar 指针。

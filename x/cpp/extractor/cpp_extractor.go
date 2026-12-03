@@ -333,10 +333,17 @@ func (e *Extractor) resolveFriendFunc(gc core.GlobalContext, fCtx core.FileConte
 	return nil
 }
 
+// templateParamSet 返回元素模板参数名集合（Dtype/TypeParam/N 等）。
+func templateParamSet(mores map[string]any) map[string]bool {
+	raw, _ := mores[constants.TemplateParams].(string)
+	return helper.TemplateParamNames(raw)
+}
+
 // extractSignatureRels 提取 Parameter / Return 关系。
 func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
 	mores := elem.Extra.Mores
+	tparams := templateParamSet(mores)
 
 	if params, ok := mores[constants.FunctionParameters].([]string); ok {
 		qnParams, _ := mores[constants.FunctionParametersWithQN].([]string)
@@ -344,10 +351,14 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 			if p == "..." {
 				continue
 			}
+			// 模板类型参数不是真实类型依赖，不产 PARAMETER 关系。
+			if tparams[helper.BaseTypeName(paramTypeOnly(p))] {
+				continue
+			}
 			var target *model.CodeElement
 			if i < len(qnParams) {
 				// WithQN 元素形如 "QN name"（命名参数），查找前剥离末尾参数名。
-				if t := e.lookupTypeQN(gc, fCtx, paramTypeOnly(qnParams[i])); t != nil {
+				if t := e.lookupTypeQN(gc, fCtx, paramTypeOnly(qnParams[i]), tparams); t != nil {
 					target = t
 				}
 			}
@@ -368,8 +379,11 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 
 	if rt, ok := mores[constants.FunctionReturnType].(string); ok && rt != "" && rt != "void" {
 		var target *model.CodeElement
+		if tparams[helper.BaseTypeName(rt)] {
+			return rels
+		}
 		if qn, ok := mores[constants.FunctionReturnTypeWithQN].(string); ok && qn != "" {
-			target = e.lookupTypeQN(gc, fCtx, qn)
+			target = e.lookupTypeQN(gc, fCtx, qn, tparams)
 		}
 		if target == nil {
 			target = e.resolveTypeAt(gc, fCtx, node, rt)
@@ -388,6 +402,7 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
 	mores := elem.Extra.Mores
+	tparams := templateParamSet(mores)
 
 	var raw, qn string
 	switch elem.Kind {
@@ -419,8 +434,12 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	if qn == "" && isAnonymousTypeText(raw) {
 		return nil
 	}
+	// 模板类型参数不是真实类型依赖。
+	if tparams[helper.BaseTypeName(raw)] {
+		return nil
+	}
 
-	target := e.lookupTypeQN(gc, fCtx, qn)
+	target := e.lookupTypeQN(gc, fCtx, qn, tparams)
 	if target == nil {
 		// Binder 已解析出 QN 但源码集内无定义（外部符号，如 caffe.pb.h 不在源码集）：
 		// 保留该 QN 作为外部符号，不能用原始短名重新解析（会丢掉命名空间）。
@@ -445,6 +464,9 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 
 	// 模板实参：Foo<Bar, Baz> 的每个实参。
 	for _, arg := range helper.TemplateArgs(raw) {
+		if tparams[helper.BaseTypeName(arg)] {
+			continue
+		}
 		at := e.resolveTypeAt(gc, fCtx, node, arg)
 		if at == nil || at.Kind == model.Primitive {
 			continue
@@ -460,8 +482,12 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 // lookupTypeQN 按 QN 查找类型元素（含声明 kind 容忍）。
 // 单大写字母 QN 可能是模板类型变量：只接受本文件内的真实类型，
 // 避免模板参数 T 被其它文件的 struct T 污染。
-func (e *Extractor) lookupTypeQN(gc core.GlobalContext, fCtx core.FileContext, qn string) *model.CodeElement {
+func (e *Extractor) lookupTypeQN(gc core.GlobalContext, fCtx core.FileContext, qn string, tparams map[string]bool) *model.CodeElement {
 	if qn == "" {
+		return nil
+	}
+	// 模板类型参数不是真实类型依赖，不能绑定到其它文件的同名 typedef。
+	if tparams[helper.BaseTypeName(qn)] {
 		return nil
 	}
 	// 本文件内定义优先，避免跨文件同名 QN（多个样例各自定义 Color/Node/Widget）

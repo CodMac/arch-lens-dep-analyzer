@@ -727,7 +727,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 
 	// using 声明 / 命名空间别名：记录到文件上下文，供 Resolver 解析非限定名。
 	if node.Kind() == "using_declaration" {
-		c.collectUsingDeclaration(node, fCtx)
+		c.collectUsingDeclaration(node, fCtx, currentQN)
 		return
 	}
 	if node.Kind() == "namespace_alias_definition" {
@@ -800,7 +800,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 }
 
 // collectUsingDeclaration 记录 `using ns::name;` 引入的短名与目标限定名。
-func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileContext) {
+func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileContext, namespaceQN string) {
 	ua, ok := fCtx.(cppctx.UsingAware)
 	if !ok {
 		return
@@ -832,7 +832,7 @@ func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileCon
 	if name == "" || target == "" {
 		return
 	}
-	ua.AddUsingAlias(name, target)
+	ua.AddUsingAliasNS(name, target, namespaceQN)
 }
 
 // collectUsingNamespace 记录 `using namespace ns;` 引入的命名空间。

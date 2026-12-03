@@ -70,6 +70,10 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 	if helper.IsPackExpansion(base) {
 		return nil
 	}
+	// 模板声明引入的类型参数（Dtype/TypeParam/N）不是真实类型依赖。
+	if !strings.Contains(base, helper.QNSep) && templateParamAt(node, base, *fc.SourceBytes()) {
+		return nil
+	}
 	if r.IsPrimitive(base) {
 		return &model.CodeElement{Name: base, QualifiedName: base, Kind: model.Primitive, IsFormExternal: true}
 	}
@@ -1310,6 +1314,55 @@ func usingTarget(fc core.FileContext, name string) string {
 	return ""
 }
 
+// templateParamAt 判断 name 是否为 node 所在模板声明（类/函数模板）的参数。
+// 模板类型参数（Dtype/TypeParam/N）不是真实类型依赖，解析时应返回 nil，
+// 否则会被其它文件的同名 typedef 污染（如 caffe 的 Dtype）。
+func templateParamAt(node coreast.Node, name string, src []byte) bool {
+	if node == nil || name == "" {
+		return false
+	}
+	for anc := node; anc != nil; anc = anc.Parent() {
+		if anc.Kind() != "template_declaration" {
+			continue
+		}
+		for i := 0; i < anc.NamedChildCount(); i++ {
+			ch := anc.NamedChild(i)
+			if ch == nil || ch.Kind() != "template_parameter_list" {
+				continue
+			}
+			found := false
+			for j := 0; j < ch.NamedChildCount(); j++ {
+				p := ch.NamedChild(j)
+				if p == nil {
+					continue
+				}
+				if n := p.ChildByFieldName("name"); n != nil {
+					found = true
+					if strings.TrimSpace(n.Utf8Text(src)) == name {
+						return true
+					}
+				}
+			}
+			if found {
+				continue
+			}
+			// 退化：从参数文本解析（部分 grammar 无 name 字段）。
+			if helper.TemplateParamNames(ch.Utf8Text(src))[name] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// namespaceAt 返回节点所在元素的命名空间 QN（全局为空）。
+func namespaceAt(fc core.FileContext, node coreast.Node) string {
+	if e := enclosingScope(fc, node); e != nil {
+		return e.NamespaceQN
+	}
+	return ""
+}
+
 // expandNamespaceAlias 若限定名的首段是命名空间别名，替换为目标命名空间。
 // 例：alias_ns::inner::Deep → outer::middle::inner::Deep。
 func expandNamespaceAlias(fc core.FileContext, qn string) string {
@@ -1340,7 +1393,12 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 		for _, scope := range r.scopeChain(fc, node) {
 			// using 声明在声明所在作用域引入符号，优先于全局作用域（空 scope）。
 			if scope == "" {
-				if target := usingTarget(fc, name); target != "" && target != name {
+				target := usingTarget(fc, name)
+				if target == "" {
+					// 本文件无 using 时，查传递 include 中命名空间匹配的 using。
+					target = cppctx.TransitiveUsingTarget(gc, fc, name, namespaceAt(fc, node))
+				}
+				if target != "" && target != name {
 					if t := r.lookupTypeAt(gc, fc, node, target); t != nil {
 						return t
 					}
@@ -2019,6 +2077,8 @@ func (r *SymbolResolver) paramSigs(gc core.GlobalContext, fc core.FileContext, n
 	}
 	raw, _ := e.Extra.Mores[constants.FunctionParameters].([]string)
 	qn, _ := e.Extra.Mores[constants.FunctionParametersWithQN].([]string)
+	candTP, _ := e.Extra.Mores[constants.TemplateParams].(string)
+	candParams := helper.TemplateParamNames(candTP)
 	out := make([]typeSig, len(raw))
 	for i, p := range raw {
 		typePart, _ := helper.SplitParam(p)
@@ -2028,9 +2088,15 @@ func (r *SymbolResolver) paramSigs(gc core.GlobalContext, fc core.FileContext, n
 				baseQN = qp
 			}
 		}
+		// 候选自身的模板类型参数（Blob<Dtype> 的 Dtype）不能按调用点上下文再解析，
+		// 否则会被调用方同名的局部 typedef 污染。
+		lookupName := strings.TrimPrefix(baseQN, helper.QNSep)
+		if candParams[helper.BaseTypeName(lookupName)] {
+			out[i] = parseTypeSig(typePart, baseQN)
+			continue
+		}
 		// 去掉前导 `::` 后再判断是否为单段名：binder 在声明文件上下文无法解析
 		// 的 `string` 会被锚成全局 `::string`，但调用点上下文可能通过 using 可见。
-		lookupName := strings.TrimPrefix(baseQN, helper.QNSep)
 		if lookupName != "" && !strings.Contains(lookupName, helper.QNSep) {
 			if t := r.lookupTypeAt(gc, fc, node, helper.BaseTypeName(lookupName)); t != nil && t.QualifiedName != "" {
 				baseQN = t.QualifiedName

@@ -76,6 +76,72 @@ func (gc *GlobalContext) VisibleDefinitions(fromFile string) []*core.DefinitionE
 	return out
 }
 
+// ResolveInclude 把 include 原始路径解析为项目内文件路径（导出给 Resolver/Binder）。
+func ResolveInclude(files map[string]core.FileContext, raw string) []string {
+	return resolveInclude(files, raw)
+}
+
+// TransitiveUsingTarget 在 fromFile 的直接/传递 include 中查找 `using X;`
+// 声明，返回与 useNS 命名空间匹配的目标限定名。
+//
+// 典型场景：blob.hpp 未展开 include，但经 common.hpp 的 `using std::string;`
+// （位于 namespace caffe）可见 `string`；若只查本文件 using 会退化为全局短名，
+// 误命中 gtest 的 testing::internal::string。
+func TransitiveUsingTarget(gc core.GlobalContext, fromFile core.FileContext, name, useNS string) string {
+	if fromFile == nil || name == "" {
+		return ""
+	}
+	files := gc.FileContexts()
+	seen := map[string]bool{fromFile.FilePath(): true}
+	queue := []core.FileContext{fromFile}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, imps := range cur.Imports() {
+			for _, imp := range imps {
+				if imp == nil {
+					continue
+				}
+				for _, path := range resolveInclude(files, imp.RawImportPath) {
+					if seen[path] {
+						continue
+					}
+					seen[path] = true
+					inc, ok := files[path]
+					if !ok {
+						continue
+					}
+					ua, ok := inc.(UsingAware)
+					if !ok {
+						queue = append(queue, inc)
+						continue
+					}
+					target, found := ua.UsingAlias(name)
+					if !found || target == "" {
+						queue = append(queue, inc)
+						continue
+					}
+					aliasNS, _ := ua.UsingAliasNamespace(name)
+					if usingNamespaceVisible(aliasNS, useNS) {
+						return target
+					}
+					queue = append(queue, inc)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// usingNamespaceVisible 判断 using 声明所在命名空间 aliasNS 是否对 useNS 可见：
+// 全局 using 对所有作用域可见；命名空间 using 对其自身及内层命名空间可见。
+func usingNamespaceVisible(aliasNS, useNS string) bool {
+	if aliasNS == "" {
+		return true
+	}
+	return useNS == aliasNS || strings.HasPrefix(useNS, aliasNS+"::")
+}
+
 // resolveInclude 把 include 原始路径解析为项目内文件路径：
 // 先精确匹配，再按路径后缀匹配（`base.h` 命中 `collector/base.h`）。
 // 后缀匹配可能命中多个同名头文件，全部返回由调用方按集合处理。

@@ -59,6 +59,12 @@ type UsingAware interface {
 	// AddUsingAlias 记录一条 using 声明。
 	AddUsingAlias(name, target string)
 
+	// UsingAliasNamespace 返回 using 声明所在的命名空间 QN（全局为空）。
+	UsingAliasNamespace(name string) (string, bool)
+
+	// AddUsingAliasNS 记录一条带命名空间归属的 using 声明。
+	AddUsingAliasNS(name, target, namespaceQN string)
+
 	// NamespaceAlias 返回命名空间别名对应的目标命名空间名。
 	NamespaceAlias(alias string) (string, bool)
 
@@ -99,6 +105,7 @@ type FileContext struct {
 	actionRoots ActionRoots
 
 	usingAliases     map[string]string
+	usingAliasNS     map[string]string
 	namespaceAliases map[string]string
 	usingNamespaces  []string
 }
@@ -124,12 +131,27 @@ func (fc *FileContext) UsingAlias(name string) (string, bool) {
 	return t, ok
 }
 
-// AddUsingAlias 记录一条 using 声明。
+// AddUsingAlias 记录一条 using 声明（命名空间归属为空）。
 func (fc *FileContext) AddUsingAlias(name, target string) {
+	fc.AddUsingAliasNS(name, target, "")
+}
+
+// AddUsingAliasNS 记录一条带命名空间归属的 using 声明。
+func (fc *FileContext) AddUsingAliasNS(name, target, namespaceQN string) {
 	if fc.usingAliases == nil {
 		fc.usingAliases = make(map[string]string)
 	}
 	fc.usingAliases[name] = target
+	if fc.usingAliasNS == nil {
+		fc.usingAliasNS = make(map[string]string)
+	}
+	fc.usingAliasNS[name] = namespaceQN
+}
+
+// UsingAliasNamespace 返回 using 声明所在的命名空间 QN（全局为空）。
+func (fc *FileContext) UsingAliasNamespace(name string) (string, bool) {
+	ns, ok := fc.usingAliasNS[name]
+	return ns, ok
 }
 
 // NamespaceAlias 返回命名空间别名对应的目标命名空间名。

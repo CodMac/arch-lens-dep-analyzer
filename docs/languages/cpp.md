@@ -376,6 +376,22 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 
 宏名识别：本文件有 `#define` 时用宏表；宏定义在被包含头文件（本文件不可见）时，按「全大写且含下划线」的宏名形态兜底（`isMacroLikeName`）。
 
+### 5.8 「裸调用 + 换行 + `<<`」歧义归一化（`normalizeShiftCalls`）
+
+tree-sitter C++ grammar 存在一处歧义：语句首的裸调用若换行后才接 `<<`，会被误判为声明，整个调用在 AST 中退化成**零宽 identifier**，调用本身及其内部实参调用全部丢失。典型形态：
+
+```cpp
+CHECK_LE(num_axes(), 4)
+    << "msg";
+```
+
+解析前对 `.c` 以外的文件做**等长**归一化：用既有空白字节写入一对括号，使 grammar 按表达式解析（`(CHECK_LE(num_axes(), 4)\n    ) << "msg";`）。要点：
+
+- 只替换空白字节，输出与输入**等长**，所有节点字节偏移与行号对原始 `content` 仍然有效；`SourceFile.Content()` 保持原始源码，文本/位置提取不受影响。
+- 只处理裸标识符调用（成员/限定调用 grammar 本身可正确解析）；跳过注释、字符串、字符字面量与预处理指令行。
+- 该归一化同时修复了「宏调用丢失导致整段 `#else` 分支函数被吞」的连带问题（如 classification.cpp 的第二个 `main`）。
+- C grammar 无此歧义，`.c` 文件不做归一化。
+
 ## 6. QN 与解析规则
 
 ### 6.1 分隔符
@@ -470,6 +486,8 @@ type expr struct {
 - **匿名承载 typedef 不展开**：`typedef struct {...} Point;` 的底层文本是匿名结构体（`struct { int x; int y; }`），不是可解析的类型名；此时别名本身即目标类型，Binder 直接绑定到 `Point`。否则变量的 `cpp.variable.type_with_qn` 会退化为匿名结构体文本，`p.x` 的接收者类型解析失败后退回全局短名扫描，命中同名参数/变量（结果随并行收集顺序变化而不确定）。
 - **函数指针别名不展开**：`typedef void (*cb_t)(int);` 的底层记完整形态 `void (*)(int)`，Binder 识别函数指针形态后保留别名自身 QN（不退化为返回类型 `void`）；`cb_t` 变量的 `type_with_qn` 指向 `cb_t`。
 - **多词基本类型**：`unsigned long long` / `long double` / `unsigned int` / `signed char` / `long long` 等由 `IsPrimitive` 按「全部 token ∈ 算术关键字集合」识别为 `PRIMITIVE`，不再落为外部类型；`const`/`volatile` 在 `BaseTypeName` 中剥离。
+- **模板类型参数不绑定同名 typedef**：`template <typename Dtype> class Blob` 中的 `Dtype` 由 `helper.TemplateParamNames` 从 `cpp.template.params` 解析（支持多参数、默认实参、`typename...`、concept 约束），Binder 命中后保留裸名，不展开到其它文件的同名 typedef（如 `python/caffe/_caffe.cpp` 的 `typedef float Dtype;`）。Extractor 在 PARAMETER / RETURN / TYPE_ARG 中同样跳过模板参数，避免 764 条误指向。
+- **传递 include 的命名空间感知 using**：本文件未直接 include 时，Binder/Resolver 沿 include BFS 查找传递头文件中的 `using X;`（`cppctx.TransitiveUsingTarget`）。using 声明记录所在命名空间 QN，仅当 `aliasNS == useNS` 或 `useNS` 以 `aliasNS::` 为前缀时可见；全局 using 对所有作用域可见。例如 blob.hpp 经 `common.hpp` 的 `using std::string;`（位于 `namespace caffe`）把 `string` 解析为 `std::string`，而非 gtest 的 `testing::internal::string`。
 - 底层类型绑定写入 `cpp.type.underlying_with_qn`（`constants.TypeUnderlyingWithQN`）。
 
 ### 6.4 外部符号兜底
@@ -685,8 +703,11 @@ type expr struct {
   | `TestBinderCppConceptNotAlias` | concept 不进别名表、不产 `underlying_with_qn`；同名类型引用不被约束表达式污染 |
   | `TestBinderCppAliasScope` | 嵌套类同名别名遮蔽、跨文件同名 typedef 各按本文件展开、模板别名退化保留自身 QN |
   | `TestBinderCppMultiWordPrimitive` | 多词基本类型（`unsigned long long` 等）识别为 PRIMITIVE，`volatile` 剥离 |
+  | `TestBinderCppTemplateParamNoAlias` | 模板类型参数（`Dtype` 等多字符名）不绑定同名 typedef，`*_with_qn` 保留裸名 |
+  | `TestBinderCppTransitiveUsing` | 传递 include 的命名空间感知 using（`using std::string;` 位于 `namespace caffe`）参与类型解析 |
 
 - 包级单元测试（不依赖完整流水线）：
+  - `x/cpp/cpp_parser_test.go`：`TestParseFileNormalizesCRLF`（CRLF/LF 归一）、`TestParseFileRecoversShiftMacroCall`（「裸调用 + 换行 + `<<`」歧义恢复，且源码/行号不变）。
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
   - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏、函数式宏作类型名、operator/尾随宏等）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。

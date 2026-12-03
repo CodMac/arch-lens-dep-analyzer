@@ -117,6 +117,28 @@ func TestBinderCppMultiWordPrimitive(t *testing.T) {
 	}
 }
 
+// TestBinderCppTemplateParamNoAlias 模板类型参数（多字符名 Dtype）不绑定同名 typedef：
+// 返回值/参数/字段的 *_with_qn 保留裸名，而不是展开到同文件或其它文件的 typedef。
+func TestBinderCppTemplateParamNoAlias(t *testing.T) {
+	paths := ResolvePaths(t, "binder/cpp/template_param", "*.cpp")
+	gc, _ := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "Blob::asum_data() const", constants.FunctionReturnTypeWithQN, "Dtype")
+	AssertMores(t, gc, "Blob::scale_data(Dtype)", constants.FunctionParametersWithQN,
+		[]string{"Dtype scale_factor"})
+	AssertMores(t, gc, "Blob::data_", constants.FieldTypeWithQN, "Dtype")
+}
+
+// TestBinderCppTransitiveUsing 传递 include 的命名空间感知 using：
+// blob.hpp 经 base.hpp -> common.hpp 的 `using std::string;`（位于 namespace caffe）
+// 把 string 解析为 std::string，而不是退化为全局短名。
+func TestBinderCppTransitiveUsing(t *testing.T) {
+	paths := ResolvePaths(t, "binder/cpp/transitive_using", "*.hpp")
+	gc, _ := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "caffe::Blob::shape_string() const", constants.FunctionReturnTypeWithQN, "std::string")
+}
+
 // TestBinderCppUnnamedStructParam 无名形参 `struct S` 的标签是类型一部分，
 // 不是参数名：parameters_with_qn 应为 S，PARAMETER 目标应为源码 struct S。
 func TestBinderCppUnnamedStructParam(t *testing.T) {

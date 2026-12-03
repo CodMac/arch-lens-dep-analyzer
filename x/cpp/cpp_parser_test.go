@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 )
 
 // TestParseFileNormalizesCRLF 源码换行归一化：CRLF 与 LF 输入解析后内容一致，
@@ -36,5 +38,55 @@ func TestParseFileNormalizesCRLF(t *testing.T) {
 	}
 	if string(crlfFile.Content()) != string(lfFile.Content()) {
 		t.Fatalf("CRLF/LF content differ after normalization:\n%q\n%q", crlfFile.Content(), lfFile.Content())
+	}
+}
+
+// TestParseFileRecoversShiftMacroCall 覆盖 tree-sitter C++ grammar 的歧义：
+// `CHECK_LE(num_axes(), 4)\n    << "msg";` 会被误判为声明并整体丢弃。
+// 解析层用等长括号归一化恢复该调用，且不得改变原始源码与行号。
+func TestParseFileRecoversShiftMacroCall(t *testing.T) {
+	src := "int num_axes();\n" +
+		"void f(int x) {\n" +
+		"  CHECK_LE(num_axes(), 4)\n" +
+		"      << \"msg\";\n" +
+		"}\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.cpp")
+	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := (&CppParserFactory{}).NewParser()
+	defer parser.Close()
+	sf, err := parser.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sf.Content()) != src {
+		t.Fatalf("source content must stay unchanged, got %q", sf.Content())
+	}
+
+	calls := map[string]int{}
+	var walk func(n coreast.Node)
+	walk = func(n coreast.Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind() == "call_expression" {
+			if fn := n.ChildByFieldName("function"); fn != nil {
+				calls[strings.TrimSpace(fn.Utf8Text(sf.Content()))] = int(n.StartPoint().Row) + 1
+			}
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walk(n.Child(i))
+		}
+	}
+	walk(sf.Root())
+
+	if line, ok := calls["CHECK_LE"]; !ok || line != 3 {
+		t.Fatalf("CHECK_LE call not recovered on line 3: %v", calls)
+	}
+	if line, ok := calls["num_axes"]; !ok || line != 3 {
+		t.Fatalf("inner num_axes() call not recovered on line 3: %v", calls)
 	}
 }
