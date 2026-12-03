@@ -331,6 +331,62 @@ func BaseTypeName(s string) string {
 	return s
 }
 
+// SplitParam 将 "int x" / "const char* s" / "std::vector<int> v" 拆为类型与名称。
+// 名称恒为最后一个 token（若最后一个 token 是合法标识符且前面还有内容）。
+func SplitParam(p string) (typePart, namePart string) {
+	p = NormalizeTypeText(p)
+	if p == "" {
+		return "", ""
+	}
+	// 函数指针参数：int (*cb)(int) —— 名称在 (*name) 内。
+	if i := strings.Index(p, "(*"); i >= 0 {
+		rest := p[i+2:]
+		if j := strings.Index(rest, ")"); j > 0 {
+			return p[:i] + "(*)", rest[:j]
+		}
+	}
+	// struct/union/class/enum + 单个标签名（如无名形参 `struct S`）：
+	// 标签是类型的一部分，不是参数名。
+	if f := strings.Fields(p); len(f) == 2 && isTypeKeyword(f[0]) && isIdentifier(f[1]) {
+		return p, ""
+	}
+	idx := strings.LastIndexAny(p, " \t")
+	if idx < 0 {
+		return p, ""
+	}
+	candidate := strings.TrimSpace(p[idx+1:])
+	if candidate == "" || !isIdentifier(candidate) {
+		return p, ""
+	}
+	return strings.TrimSpace(p[:idx]), candidate
+}
+
+// isTypeKeyword 判断是否为 C/C++ 类型关键字。
+func isTypeKeyword(s string) bool {
+	switch s {
+	case "struct", "union", "class", "enum":
+		return true
+	}
+	return false
+}
+
+// isIdentifier 判断是否为合法 C/C++ 标识符。
+func isIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			continue
+		}
+		if i > 0 && r >= '0' && r <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // VexingInit 识别 most vexing parse 的变量构造声明器：
 // `T x(Y(a, b));` 被 tree-sitter 解析为函数声明（唯一参数是「返回 Y、接收 a,b 的函数类型」），
 // 但 `Y(a, b)` 实为构造实参，`x` 是变量。返回参数类型节点（Y）与实参列表节点（(a, b)）。

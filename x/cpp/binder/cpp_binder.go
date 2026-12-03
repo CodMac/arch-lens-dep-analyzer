@@ -55,7 +55,7 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 						qnParams[i] = p
 						continue
 					}
-					typePart, namePart := splitParam(p)
+					typePart, namePart := helper.SplitParam(p)
 					if typePart == "" {
 						continue
 					}
@@ -280,45 +280,6 @@ func (b *Binder) findAliasElem(gc core.GlobalContext, fCtx core.FileContext, own
 	return found
 }
 
-// splitParam 将 "int x" / "const char* s" / "std::vector<int> v" 拆为类型与名称。
-// 名称恒为最后一个 token（若最后一个 token 是合法标识符且前面还有内容）。
-func splitParam(p string) (typePart, namePart string) {
-	p = helper.NormalizeTypeText(p)
-	if p == "" {
-		return "", ""
-	}
-	// 函数指针参数：int (*cb)(int) —— 名称在 (*name) 内。
-	if i := strings.Index(p, "(*"); i >= 0 {
-		rest := p[i+2:]
-		if j := strings.Index(rest, ")"); j > 0 {
-			return p[:i] + "(*)", rest[:j]
-		}
-	}
-	// struct/union/class/enum + 单个标签名（如无名形参 `struct S`）：
-	// 标签是类型的一部分，不是参数名。
-	if f := strings.Fields(p); len(f) == 2 && isTypeKeyword(f[0]) && isIdentifier(f[1]) {
-		return p, ""
-	}
-	idx := strings.LastIndexAny(p, " \t")
-	if idx < 0 {
-		return p, ""
-	}
-	candidate := strings.TrimSpace(p[idx+1:])
-	if candidate == "" || !isIdentifier(candidate) {
-		return p, ""
-	}
-	return strings.TrimSpace(p[:idx]), candidate
-}
-
-// isTypeKeyword 判断是否为 C/C++ 类型关键字。
-func isTypeKeyword(s string) bool {
-	switch s {
-	case "struct", "union", "class", "enum":
-		return true
-	}
-	return false
-}
-
 // inlineTypeTag 识别类型文本中的内联定义体（{ ... }）。
 // 返回 (标签名, 是否内联定义)；匿名内联类型（struct { ... }）标签名为空。
 // 例：struct NestedInner { int deep; } -> ("NestedInner", true)
@@ -364,21 +325,4 @@ func isFunctionPointerType(s string) bool {
 func isConcept(mores map[string]any) bool {
 	v, ok := mores[constants.TypeIsConcept].(bool)
 	return ok && v
-}
-
-// isIdentifier 判断是否为合法 C/C++ 标识符。
-func isIdentifier(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i, r := range s {
-		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-			continue
-		}
-		if i > 0 && r >= '0' && r <= '9' {
-			continue
-		}
-		return false
-	}
-	return true
 }

@@ -403,6 +403,36 @@ func TestResolverCppSmartPtr(t *testing.T) {
 	}
 }
 
+// TestResolverCppOverloadType 覆盖重载类型匹配：类型优先，个数兜底。
+func TestResolverCppOverloadType(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/overload_type")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	source := "ot::caller(int,const char*,const std::string&,Derived*,Base*)"
+	for _, target := range []string{
+		"ot::f(int)",
+		"ot::f(const char*)",
+		"ot::f(const std::string&)",
+		"ot::g(Derived*)",
+		"ot::g(Base*)",
+		"ot::h(int)",
+		"ot::h(int,int)",
+	} {
+		target := target
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == source &&
+				r.Target.QualifiedName == target
+		})
+	}
+	// 声明文件上下文未解析的 `::string`，按调用点 using 可见性再解析。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "use_cross_tu_using(const std::string&)" &&
+			r.Target.QualifiedName == "ot2::k(const string&)"
+	})
+}
+
 // TestResolverCppUsingNamespace 覆盖 using namespace 与智能指针解包：
 // `using namespace caffe;` 后 db::X 解析到 caffe::db::X；
 // boost::scoped_ptr<T> 的成员调用解析到内层 T 的成员。

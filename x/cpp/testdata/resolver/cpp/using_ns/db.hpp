@@ -17,6 +17,7 @@ class DB {
 
 enum Mode { READ, WRITE, NEW };
 
+DB* GetDB(char* backend);
 DB* GetDB(const char* backend);
 
 } }

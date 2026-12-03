@@ -1082,6 +1082,12 @@ func (ac *actionCtx) handleInit(node coreast.Node) {
 	}
 }
 
+// callWithArgsResolver 是可选能力：显式提供实参列表节点的调用解析。
+// most vexing parse 的调用在语法上没有 call_expression，需要单独传入实参节点。
+type callWithArgsResolver interface {
+	ResolveActionWithArgs(gc core.GlobalContext, fc core.FileContext, node coreast.Node, args coreast.Node, relType model.DependencyType) *model.CodeElement
+}
+
 // handleVexingInit 处理 most vexing parse 形式的变量构造：
 // `T x(Y(a, b));` 被 tree-sitter 解析为函数声明，语义是变量 x 用 Y(a, b) 初始化。
 // 产出 Y 的 CALL 与各实参的 USE（collector 已把 x 重分类为 VARIABLE）。
@@ -1102,6 +1108,8 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 	if p := typeNode.Parent(); p != nil && p.Kind() == "declaration" {
 		typ := ac.resolveTypeAt(typeNode, helper.GetNodeContent(typeNode, src))
 		callee = ac.constructorOf(typ, args.NamedChildCount())
+	} else if ar, ok := ac.resolver.(callWithArgsResolver); ok {
+		callee = ar.ResolveActionWithArgs(ac.gc, ac.fCtx, typeNode, args, model.Call)
 	} else {
 		callee = ac.resolver.ResolveAction(ac.gc, ac.fCtx, typeNode, model.Call)
 	}

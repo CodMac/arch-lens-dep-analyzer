@@ -145,7 +145,7 @@ func (r *SymbolResolver) ResolveBinaryOperator(gc core.GlobalContext, fc core.Fi
 		}
 	}
 	if leftType != nil && !leftType.IsFormExternal && leftType.Kind != model.Primitive {
-		if m := r.lookupMemberFunc(gc, fc, leftType, name, 1); m != nil {
+		if m := r.lookupMemberFunc(gc, fc, leftType, name, &callInfo{argc: 1}); m != nil {
 			return m
 		}
 	}
@@ -170,7 +170,7 @@ func isSourceOperandType(t *model.CodeElement) bool {
 
 // lookupFreeBinaryOperator 查找 2 形参的自由函数运算符，并按形参类型近似匹配操作数。
 func (r *SymbolResolver) lookupFreeBinaryOperator(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, leftType, rightType *model.CodeElement) *model.CodeElement {
-	cand := r.lookupScopedFunc(gc, fc, node, name, 2)
+	cand := r.lookupScopedFunc(gc, fc, node, name, &callInfo{argc: 2})
 	if cand == nil || cand.Extra == nil {
 		return nil
 	}
@@ -201,7 +201,32 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 	if e == nil {
 		return nil
 	}
+	return r.resolveActionExpr(gc, fc, node, e, relType, false)
+}
 
+// ResolveActionWithArgs 与 ResolveAction 相同，但显式提供实参列表节点。
+// 用于 most vexing parse 等语法上没有 call_expression 的调用形态。
+func (r *SymbolResolver) ResolveActionWithArgs(gc core.GlobalContext, fc core.FileContext, node coreast.Node, args coreast.Node, relType model.DependencyType) *model.CodeElement {
+	if node == nil {
+		return nil
+	}
+	src := *fc.SourceBytes()
+	e := r.normalize(node, src)
+	if e == nil {
+		return nil
+	}
+	argsProvided := false
+	if relType == model.Call && args != nil {
+		e.argc = args.NamedChildCount()
+		e.args = namedChildren(args)
+		argsProvided = true
+	}
+	return r.resolveActionExpr(gc, fc, node, e, relType, argsProvided)
+}
+
+// resolveActionExpr 是 ResolveAction/ResolveActionWithArgs 的共享实现。
+func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileContext, node coreast.Node, e *expr, relType model.DependencyType, argsProvided bool) *model.CodeElement {
+	src := *fc.SourceBytes()
 	switch relType {
 	case model.Call:
 		// static_cast<T>(x) 等显式转换：语义为 CAST 而非 CALL。
@@ -215,7 +240,7 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 			if t == nil || t.Kind == model.Primitive {
 				return nil
 			}
-			if elem := r.lookupMemberFunc(gc, fc, t, "operator()", r.argCount(node)); elem != nil {
+			if elem := r.lookupMemberFunc(gc, fc, t, "operator()", r.callInfoFromNode(node)); elem != nil {
 				return elem
 			}
 			if !t.IsFormExternal {
@@ -225,9 +250,15 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 				helper.BuildQN(t.QualifiedName, "operator()"))
 		}
 		// extractor 传入的是 call_expression 的 function 字段（非整个调用节点），
-		// 此时归一化结果不含实参个数，需从祖先调用节点补齐（重载挑选依赖它）。
-		if e.form != formCall {
+		// 此时归一化结果不含实参个数/实参节点，需从祖先调用节点补齐
+		// （重载挑选依赖它们）。
+		if e.form != formCall && !argsProvided {
 			e.argc = r.argCount(node)
+			if call := findAncestorOrSelf(node, "call_expression"); call != nil {
+				if args := call.ChildByFieldName("arguments"); args != nil {
+					e.args = namedChildren(args)
+				}
+			}
 		}
 		if elem := r.resolveExpr(gc, fc, e, wantFunc); elem != nil {
 			return elem
@@ -246,7 +277,7 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 			typeName = helper.BuildQN(recv, e.name)
 		}
 		if t := r.lookupType(gc, fc, typeName); t != nil {
-			return r.lookupConstructor(gc, t, e.argc)
+			return r.lookupConstructor(gc, fc, t, callInfoOf(e))
 		}
 		// 兜底：外部函数。仅当接收者是合法限定标识符（A::B）时才拼前缀；
 		// 否则（self_->x、foo().bar()、decltype(...) 等表达式）退化为裸名，
@@ -326,13 +357,14 @@ const (
 // 段 2 只依赖本结构，不再关心原始 AST 形态。
 type expr struct {
 	form     exprForm
-	node     coreast.Node // 表达式节点（可为 nil）
-	recv     *expr        // 接收者表达式（formMember / formScoped / formCall）
-	name     string       // 成员名 / 函数名 / 标识符
-	typeText string       // formNew / formCast 的类型文本
-	text     string       // formText 的接收者原文
-	argc     int          // formCall 的实参个数
-	global   bool         // 前导 `::`（全局作用域限定）
+	node     coreast.Node   // 表达式节点（可为 nil）
+	recv     *expr          // 接收者表达式（formMember / formScoped / formCall）
+	name     string         // 成员名 / 函数名 / 标识符
+	typeText string         // formNew / formCast 的类型文本
+	text     string         // formText 的接收者原文
+	argc     int            // formCall 的实参个数
+	args     []coreast.Node // formCall 的实参节点（重载类型匹配用）
+	global   bool           // 前导 `::`（全局作用域限定）
 }
 
 // normalize 将任意动作节点折叠为统一的 expr（段 1）。
@@ -422,6 +454,7 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 			callee.name = "lambda"
 			if args := node.ChildByFieldName("arguments"); args != nil {
 				callee.argc = args.NamedChildCount()
+				callee.args = namedChildren(args)
 			}
 			return callee
 		}
@@ -433,6 +466,7 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		callee.node = node
 		if args := node.ChildByFieldName("arguments"); args != nil {
 			callee.argc = args.NamedChildCount()
+			callee.args = namedChildren(args)
 		}
 		return callee
 
@@ -676,19 +710,20 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 	if e.node != nil && e.node.Kind() == "lambda_expression" {
 		return lambdaElementOf(fc, e.node)
 	}
+	call := callInfoOf(e)
 	if e.recv != nil {
 		recvType := r.typeOf(gc, fc, e.recv)
 		if e.form == formScoped {
 			recvType = r.scopeReceiverType(gc, fc, e.recv)
 		}
 		if recvType != nil {
-			if elem := r.lookupMemberFunc(gc, fc, recvType, e.name, e.argc); elem != nil {
+			if elem := r.lookupMemberFunc(gc, fc, recvType, e.name, call); elem != nil {
 				return elem
 			}
 			// 命名空间接收者：只在目标命名空间子树内查找（含 inline namespace），
 			// 不能退回全局短名，否则 `std::set` 会命中其它文件的同名方法。
 			if recvType.Kind == model.Namespace {
-				return r.lookupNamespaceFunc(gc, recvType, e.name, e.argc)
+				return r.lookupNamespaceFunc(gc, fc, recvType, e.name, call)
 			}
 			// 外部接收者类型：产外部方法。
 			return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))
@@ -714,18 +749,18 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 				}
 			}
 			if owner := r.declaredTypeOf(gc, fc, v); owner != nil {
-				if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", e.argc); elem != nil {
+				if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", call); elem != nil {
 					return elem
 				}
 			}
 			// 函数指针变量调用：fp(args)，按初始化器里绑定的函数解析。
-			if fp := r.functionPointerTarget(gc, fc, v, e.argc); fp != nil {
+			if fp := r.functionPointerTarget(gc, fc, v, call); fp != nil {
 				return fp
 			}
 		}
 		return nil
 	}
-	if elem := r.lookupScopedFunc(gc, fc, e.node, e.name, e.argc); elem != nil {
+	if elem := r.lookupScopedFunc(gc, fc, e.node, e.name, call); elem != nil {
 		return elem
 	}
 	// 变量持有 lambda（auto f = [](){...}; f();）：解析到 Lambda 元素。
@@ -737,12 +772,12 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		}
 		// 可调用对象（obj(args)）：解析到其类型的 operator() 重载。
 		if owner := r.declaredTypeOf(gc, fc, v); owner != nil {
-			if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", e.argc); elem != nil {
+			if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", call); elem != nil {
 				return elem
 			}
 		}
 		// 函数指针变量调用：fp(args)，按初始化器里绑定的函数解析。
-		if fp := r.functionPointerTarget(gc, fc, v, e.argc); fp != nil {
+		if fp := r.functionPointerTarget(gc, fc, v, call); fp != nil {
 			return fp
 		}
 	}
@@ -1145,7 +1180,7 @@ func initializerNodeOf(node coreast.Node, varName string, src []byte) coreast.No
 
 // functionPointerTarget 解析函数指针变量调用：从初始化器取绑定的函数名。
 // 仅处理 `fp = foo` / `fp = &foo` 形态；后续赋值重绑定不追踪。
-func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement, argc int) *model.CodeElement {
+func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement, call *callInfo) *model.CodeElement {
 	if v == nil || v.Extra == nil || v.Kind != model.Variable {
 		return nil
 	}
@@ -1170,7 +1205,7 @@ func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.Fi
 	if name == "" {
 		return nil
 	}
-	return r.lookupScopedFunc(gc, fc, init, name, argc)
+	return r.lookupScopedFunc(gc, fc, init, name, call)
 }
 
 // referencedFuncName 取初始化表达式引用的函数名（foo / &foo / ns::foo）。
@@ -1506,7 +1541,7 @@ func (r *SymbolResolver) matchInjectedEnumConstant(gc core.GlobalContext, entrie
 }
 
 // lookupMemberFunc 在类型（含基类）中查找方法。
-func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement, name string, argCount int) *model.CodeElement {
+func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement, name string, call *callInfo) *model.CodeElement {
 	for _, o := range r.typeChain(gc, fc, owner, 0) {
 		// 本文件内成员函数优先。
 		var localFuncs []*core.DefinitionEntry
@@ -1516,13 +1551,13 @@ func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileCon
 			}
 		}
 		if len(localFuncs) > 0 {
-			if e := pickOverload(localFuncs, argCount); e != nil {
+			if e := r.pickOverload(gc, fc, localFuncs, call); e != nil {
 				return e.Element
 			}
 		}
 		qn := helper.BuildQN(o.QualifiedName, name)
 		if entries, ok := gc.FindOverloadCandidates(qn); ok {
-			if e := pickOverload(entries, argCount); e != nil {
+			if e := r.pickOverload(gc, fc, entries, call); e != nil {
 				return e.Element
 			}
 		}
@@ -1532,7 +1567,7 @@ func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileCon
 
 // lookupConstructor 在类型中查找与实参个数匹配的构造器元素。
 // 仅 Class/Struct 有构造器语义；typedef（TYPE）等返回 nil。
-func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, t *model.CodeElement, argc int) *model.CodeElement {
+func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, fc core.FileContext, t *model.CodeElement, call *callInfo) *model.CodeElement {
 	if t == nil || (t.Kind != model.Class && t.Kind != model.Struct) {
 		return nil
 	}
@@ -1550,7 +1585,7 @@ func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, t *model.CodeE
 			sameFile = append(sameFile, e)
 		}
 	}
-	if e := pickOverload(sameFile, argc); e != nil {
+	if e := r.pickOverload(gc, fc, sameFile, call); e != nil {
 		return e.Element
 	}
 	return nil
@@ -1816,12 +1851,12 @@ func (r *SymbolResolver) lookupNamespaceSymbol(gc core.GlobalContext, ns *model.
 
 // lookupNamespaceFunc 在命名空间接收者（ns::f）下查找函数。
 // 只看 QN 前缀为 ns 的候选，保留 inline namespace 成员，避免全局短名污染。
-func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, ns *model.CodeElement, name string, argCount int) *model.CodeElement {
+func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, fc core.FileContext, ns *model.CodeElement, name string, call *callInfo) *model.CodeElement {
 	if ns == nil || ns.QualifiedName == "" {
 		return nil
 	}
 	if entries, ok := gc.FindOverloadCandidates(helper.BuildQN(ns.QualifiedName, name)); ok {
-		if e := pickOverload(entries, argCount); e != nil {
+		if e := r.pickOverload(gc, fc, entries, call); e != nil {
 			return e.Element
 		}
 	}
@@ -1833,7 +1868,7 @@ func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, ns *model.Co
 		}
 	}
 	if len(funcs) > 0 {
-		if e := pickOverload(sortedByQN(funcs), argCount); e != nil {
+		if e := r.pickOverload(gc, fc, sortedByQN(funcs), call); e != nil {
 			return e.Element
 		}
 	}
@@ -1841,12 +1876,12 @@ func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, ns *model.Co
 }
 
 // lookupScopedFunc 沿作用域链查找函数/方法。
-func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, argCount int) *model.CodeElement {
+func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, call *callInfo) *model.CodeElement {
 	for _, scope := range r.scopeChain(fc, node) {
 		// using 声明在声明所在作用域引入符号，优先于全局作用域（空 scope）。
 		if scope == "" {
 			if target := usingTarget(fc, name); target != "" && target != name {
-				if elem := r.lookupScopedFunc(gc, fc, node, target, argCount); elem != nil {
+				if elem := r.lookupScopedFunc(gc, fc, node, target, call); elem != nil {
 					return elem
 				}
 			}
@@ -1859,18 +1894,18 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 			}
 		}
 		if len(localFuncs) > 0 {
-			if e := pickOverload(localFuncs, argCount); e != nil {
+			if e := r.pickOverload(gc, fc, localFuncs, call); e != nil {
 				return e.Element
 			}
 		}
 		qn := helper.BuildQN(scope, name)
 		if entries, ok := gc.FindOverloadCandidates(qn); ok {
-			if e := pickOverload(entries, argCount); e != nil {
+			if e := r.pickOverload(gc, fc, entries, call); e != nil {
 				return e.Element
 			}
 		}
 	}
-	// 文件内短名（static 函数）。按实参个数挑选重载。
+	// 文件内短名（static 函数）。按类型/实参个数挑选重载。
 	if entries, ok := fc.FindByShortName(name); ok {
 		var funcs []*core.DefinitionEntry
 		for _, e := range entries {
@@ -1879,13 +1914,13 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 			}
 		}
 		if len(funcs) > 0 {
-			if e := pickOverload(funcs, argCount); e != nil {
+			if e := r.pickOverload(gc, fc, funcs, call); e != nil {
 				return e.Element
 			}
 		}
 	}
-	// 全局短名（跨文件）。按 QN 排序并按实参个数挑选重载，
-	// 避免结果依赖注册顺序、忽略实参个数。
+	// 全局短名（跨文件）。按 QN 排序后按类型/实参个数挑选重载，
+	// 避免结果依赖注册顺序、忽略实参类型。
 	var funcs []*core.DefinitionEntry
 	for _, def := range gc.FindByShortName(name) {
 		if isFunctionKind(def.Element.Kind) {
@@ -1893,15 +1928,393 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 		}
 	}
 	if len(funcs) > 0 {
-		if e := pickOverload(sortedByQN(funcs), argCount); e != nil {
+		if e := r.pickOverload(gc, fc, sortedByQN(funcs), call); e != nil {
 			return e.Element
 		}
 	}
 	return nil
 }
 
-// pickOverload 按实参个数挑选重载（定义优先）。
-func pickOverload(entries []*core.DefinitionEntry, argCount int) *core.DefinitionEntry {
+// =============================================================================
+// 重载类型匹配
+// =============================================================================
+
+// typeSig 是形参/实参的类型签名：base 为 QN 或基本类型，其余为声明修饰。
+type typeSig struct {
+	base     string
+	ptr      int
+	ref      bool
+	cvConst  bool
+	cvVol    bool
+	array    bool
+	unknown  bool
+	variadic bool
+}
+
+// callInfo 汇总一次调用的实参信息（惰性计算类型签名）。
+type callInfo struct {
+	argc      int
+	args      []coreast.Node
+	node      coreast.Node // 调用/被调者节点（按调用点上下文解析形参类型）
+	sigs      []typeSig
+	sigsReady bool
+}
+
+// callInfoOf 从归一化表达式构造 callInfo。
+func callInfoOf(e *expr) *callInfo {
+	if e == nil {
+		return nil
+	}
+	return &callInfo{argc: e.argc, args: e.args, node: e.node}
+}
+
+// callInfoFromNode 从调用节点（或其后代）构造 callInfo。
+func (r *SymbolResolver) callInfoFromNode(node coreast.Node) *callInfo {
+	if node == nil {
+		return nil
+	}
+	call := findAncestorOrSelf(node, "call_expression")
+	if call == nil {
+		return nil
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return &callInfo{node: call}
+	}
+	return &callInfo{argc: args.NamedChildCount(), args: namedChildren(args), node: call}
+}
+
+// parseTypeSig 解析类型文本为签名。baseQN 为已解析的 base QN（可空）。
+func parseTypeSig(raw, baseQN string) typeSig {
+	raw = helper.NormalizeTypeText(raw)
+	if raw == "" {
+		return typeSig{unknown: true}
+	}
+	if raw == "..." {
+		return typeSig{variadic: true}
+	}
+	sig := typeSig{
+		ptr:     strings.Count(raw, "*"),
+		ref:     strings.Contains(raw, "&"),
+		cvConst: strings.Contains(raw, "const"),
+		cvVol:   strings.Contains(raw, "volatile"),
+		array:   strings.Contains(raw, "["),
+	}
+	sig.base = strings.TrimSpace(baseQN)
+	if sig.base == "" {
+		sig.base = helper.BaseTypeName(raw)
+	}
+	if sig.base == "" || sig.base == "?" {
+		return typeSig{unknown: true}
+	}
+	return sig
+}
+
+// paramSigs 从函数元素的参数元数据提取形参签名。
+// 未限定的 base（如 `string`）按调用点上下文再解析一次：声明所在头文件的
+// 传递 include 中可能有 `using std::string;`，而该 using 不在本文件上下文里。
+func (r *SymbolResolver) paramSigs(gc core.GlobalContext, fc core.FileContext, node coreast.Node, e *model.CodeElement) []typeSig {
+	if e == nil || e.Extra == nil {
+		return nil
+	}
+	raw, _ := e.Extra.Mores[constants.FunctionParameters].([]string)
+	qn, _ := e.Extra.Mores[constants.FunctionParametersWithQN].([]string)
+	out := make([]typeSig, len(raw))
+	for i, p := range raw {
+		typePart, _ := helper.SplitParam(p)
+		baseQN := ""
+		if i < len(qn) {
+			if qp, _ := helper.SplitParam(qn[i]); qp != "" {
+				baseQN = qp
+			}
+		}
+		// 去掉前导 `::` 后再判断是否为单段名：binder 在声明文件上下文无法解析
+		// 的 `string` 会被锚成全局 `::string`，但调用点上下文可能通过 using 可见。
+		lookupName := strings.TrimPrefix(baseQN, helper.QNSep)
+		if lookupName != "" && !strings.Contains(lookupName, helper.QNSep) {
+			if t := r.lookupTypeAt(gc, fc, node, helper.BaseTypeName(lookupName)); t != nil && t.QualifiedName != "" {
+				baseQN = t.QualifiedName
+			}
+		}
+		out[i] = parseTypeSig(typePart, baseQN)
+	}
+	return out
+}
+
+// fullDeclTypeText 返回变量/字段的完整声明类型（含 cv/指针/引用/数组）。
+func fullDeclTypeText(v *model.CodeElement) string {
+	if v == nil || v.Extra == nil {
+		return ""
+	}
+	for _, k := range []string{constants.VariableDeclType, constants.FieldDeclType} {
+		if t, ok := v.Extra.Mores[k].(string); ok && t != "" {
+			return t
+		}
+	}
+	return declaredTypeWithArgs(v)
+}
+
+// baseQNText 返回变量/字段的 base 类型 QN。
+func baseQNText(v *model.CodeElement) string {
+	if v == nil || v.Extra == nil {
+		return ""
+	}
+	for _, k := range []string{constants.VariableTypeWithQN, constants.FieldTypeWithQN} {
+		if t, ok := v.Extra.Mores[k].(string); ok && t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// literalTypeSig 推断字面量的类型；非字面量返回 false。
+func literalTypeSig(node coreast.Node, src []byte) (typeSig, bool) {
+	switch node.Kind() {
+	case "string_literal", "concatenated_string", "raw_string_literal":
+		return typeSig{base: "char", ptr: 1, cvConst: true, array: true}, true
+	case "char_literal":
+		return typeSig{base: "char"}, true
+	case "number_literal":
+		text := strings.ToLower(strings.TrimSpace(node.Utf8Text(src)))
+		base := "int"
+		if !strings.HasPrefix(text, "0x") && (strings.Contains(text, ".") || strings.Contains(text, "e") || strings.HasSuffix(text, "f")) {
+			base = "double"
+		}
+		return typeSig{base: base}, true
+	case "true", "false":
+		return typeSig{base: "bool"}, true
+	case "nullptr":
+		return typeSig{base: "nullptr_t", ptr: 1}, true
+	}
+	return typeSig{}, false
+}
+
+// typeSigOfArg 推断实参节点的静态类型。
+func (r *SymbolResolver) typeSigOfArg(gc core.GlobalContext, fc core.FileContext, node coreast.Node, src []byte) typeSig {
+	if node == nil {
+		return typeSig{unknown: true}
+	}
+	// most vexing parse 的实参列表被解析为参数声明：取 type 字段继续推导。
+	if node.Kind() == "parameter_declaration" {
+		if t := node.ChildByFieldName("type"); t != nil {
+			return r.typeSigOfArg(gc, fc, t, src)
+		}
+		return typeSig{unknown: true}
+	}
+	if sig, ok := literalTypeSig(node, src); ok {
+		return sig
+	}
+	e := r.normalize(node, src)
+	if e == nil {
+		return typeSig{unknown: true}
+	}
+	return r.typeSigOfExpr(gc, fc, e, src)
+}
+
+// typeSigOfExpr 推断归一化表达式的静态类型。
+func (r *SymbolResolver) typeSigOfExpr(gc core.GlobalContext, fc core.FileContext, e *expr, src []byte) typeSig {
+	switch e.form {
+	case formIdent, formMember:
+		v := r.resolveValue(gc, fc, e)
+		if v == nil {
+			return typeSig{unknown: true}
+		}
+		if v.Kind == model.EnumConstant {
+			base := helper.PkgOf(v.QualifiedName)
+			if base == "" {
+				return typeSig{unknown: true}
+			}
+			return typeSig{base: base}
+		}
+		return parseTypeSig(fullDeclTypeText(v), baseQNText(v))
+	case formCall:
+		fn := r.resolveFunc(gc, fc, e)
+		if fn == nil || fn.Extra == nil {
+			return typeSig{unknown: true}
+		}
+		full, _ := fn.Extra.Mores[constants.FunctionReturnDeclType].(string)
+		base, _ := fn.Extra.Mores[constants.FunctionReturnTypeWithQN].(string)
+		return parseTypeSig(full, base)
+	case formNew:
+		if e.typeText == "" {
+			return typeSig{unknown: true}
+		}
+		sig := parseTypeSig(e.typeText, "")
+		sig.ptr++
+		return sig
+	case formCast:
+		return parseTypeSig(e.typeText, "")
+	case formSubscript:
+		return r.containerElementSig(gc, fc, e.recv, src)
+	case formText:
+		return parseTypeSig(e.text, "")
+	}
+	return typeSig{unknown: true}
+}
+
+// containerElementSig 返回下标表达式的元素类型签名（保留指针/引用修饰）。
+func (r *SymbolResolver) containerElementSig(gc core.GlobalContext, fc core.FileContext, recv *expr, src []byte) typeSig {
+	raw := r.rawTypeTextOf(gc, fc, recv)
+	if raw == "" {
+		return typeSig{unknown: true}
+	}
+	args := helper.TemplateArgs(raw)
+	if len(args) == 0 {
+		sig := parseTypeSig(raw, "")
+		if sig.ptr > 0 {
+			sig.ptr--
+			return sig
+		}
+		if sig.array {
+			sig.array = false
+			return sig
+		}
+		return typeSig{unknown: true}
+	}
+	idx := 0
+	switch helper.BaseTypeName(raw) {
+	case "std::map", "map", "std::unordered_map", "unordered_map",
+		"std::multimap", "multimap", "std::unordered_multimap", "unordered_multimap":
+		idx = 1
+	}
+	if idx >= len(args) {
+		return typeSig{unknown: true}
+	}
+	return parseTypeSig(args[idx], "")
+}
+
+// scoreParam 比较单个形参与实参签名。unknown 记 neutral（不淘汰）。
+func scoreParam(param, arg typeSig) (int, bool) {
+	if param.variadic {
+		return 1, true
+	}
+	if param.unknown || arg.unknown {
+		return 0, true
+	}
+	if arg.base == "nullptr_t" {
+		if param.ptr > 0 || param.base == "nullptr_t" {
+			return 2, true
+		}
+		return 0, false
+	}
+	if param.base != arg.base {
+		return 0, false
+	}
+	if param.ptr == arg.ptr && param.ref == arg.ref && param.cvConst == arg.cvConst {
+		return 4, true
+	}
+	if param.ptr == arg.ptr && param.ref && !arg.ref && param.cvConst {
+		return 3, true // T -> const T&
+	}
+	if param.ptr == arg.ptr && param.cvConst && !arg.cvConst {
+		return 3, true // T* -> const T*
+	}
+	if param.ptr == arg.ptr && param.ref && arg.ref {
+		return 3, true // T& -> const T&
+	}
+	if arg.array && param.ptr == 1 {
+		return 3, true // T[N] -> T*
+	}
+	if param.ptr == arg.ptr {
+		return 2, true // 仅 cv 差异
+	}
+	return 0, false
+}
+
+// scoreCandidate 计算候选重载的类型匹配总分；任一位置明确不兼容则淘汰。
+func scoreCandidate(params []typeSig, sigs []typeSig, argc int) (int, bool) {
+	if len(params) == 0 && argc == 0 {
+		return 1, true
+	}
+	variadic := len(params) > 0 && params[len(params)-1].variadic
+	if !variadic && len(params) != argc {
+		return 0, false
+	}
+	if variadic && argc < len(params)-1 {
+		return 0, false
+	}
+	total := 0
+	for i := 0; i < argc; i++ {
+		if i >= len(params) {
+			total++
+			continue
+		}
+		s, ok := scoreParam(params[i], sigs[i])
+		if !ok {
+			return 0, false
+		}
+		total += s
+	}
+	return total, true
+}
+
+// callArgSigs 惰性计算并缓存实参类型签名。
+func (r *SymbolResolver) callArgSigs(gc core.GlobalContext, fc core.FileContext, call *callInfo) []typeSig {
+	if call.sigsReady {
+		return call.sigs
+	}
+	src := *fc.SourceBytes()
+	call.sigs = make([]typeSig, len(call.args))
+	for i, n := range call.args {
+		call.sigs[i] = r.typeSigOfArg(gc, fc, n, src)
+	}
+	call.sigsReady = true
+	return call.sigs
+}
+
+// pickOverload 挑选重载：类型匹配优先，类型信息不足/并列时按实参个数兜底。
+func (r *SymbolResolver) pickOverload(gc core.GlobalContext, fc core.FileContext, entries []*core.DefinitionEntry, call *callInfo) *core.DefinitionEntry {
+	argc := 0
+	if call != nil {
+		argc = call.argc
+	}
+	if call != nil && len(call.args) > 0 {
+		sigs := r.callArgSigs(gc, fc, call)
+		known := false
+		for _, s := range sigs {
+			if !s.unknown {
+				known = true
+				break
+			}
+		}
+		if known {
+			var best []*core.DefinitionEntry
+			bestScore := -1
+			for _, e := range sortedByQN(entries) {
+				score, ok := scoreCandidate(r.paramSigs(gc, fc, call.node, e.Element), sigs, argc)
+				if !ok {
+					continue
+				}
+				switch {
+				case score > bestScore:
+					best, bestScore = []*core.DefinitionEntry{e}, score
+				case score == bestScore:
+					best = append(best, e)
+				}
+			}
+			if len(best) > 0 && bestScore > 0 {
+				if len(best) == 1 {
+					return best[0]
+				}
+				// 同一函数的声明与定义（QN 相同）并列时不算歧义，按定义优先。
+				sameQN := true
+				for _, e := range best[1:] {
+					if e.Element.QualifiedName != best[0].Element.QualifiedName {
+						sameQN = false
+						break
+					}
+				}
+				if sameQN {
+					return pickOverloadByCount(best, argc)
+				}
+			}
+		}
+	}
+	return pickOverloadByCount(entries, argc)
+}
+
+// pickOverloadByCount 按实参个数挑选重载（定义优先）。
+func pickOverloadByCount(entries []*core.DefinitionEntry, argCount int) *core.DefinitionEntry {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -1940,6 +2353,20 @@ func (r *SymbolResolver) argCount(node coreast.Node) int {
 		return 0
 	}
 	return args.NamedChildCount()
+}
+
+// namedChildren 返回节点的全部具名子节点。
+func namedChildren(node coreast.Node) []coreast.Node {
+	if node == nil {
+		return nil
+	}
+	out := make([]coreast.Node, 0, node.NamedChildCount())
+	for i := 0; i < node.NamedChildCount(); i++ {
+		if ch := node.NamedChild(i); ch != nil {
+			out = append(out, ch)
+		}
+	}
+	return out
 }
 
 // =============================================================================
