@@ -462,19 +462,28 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 		Mores: map[string]interface{}{constants.RelRawText: raw},
 	})
 
-	// 模板实参：Foo<Bar, Baz> 的每个实参。
+	// 模板实参：Foo<Bar, Baz> 的每个实参，含嵌套模板实参（vector<shared_ptr<X>> 的 X）。
+	rels = append(rels, e.extractTemplateArgRels(fCtx, gc, elem, node, raw, tparams)...)
+	return rels
+}
+
+// extractTemplateArgRels 递归提取模板实参依赖。
+// 顶层实参各产一条 TYPE_ARG，并继续展开实参自身的模板实参，避免
+// `vector<shared_ptr<Batch<Dtype>>>` 只命中 shared_ptr 而丢失内层 Batch。
+func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node, raw string, tparams map[string]bool) []*model.DependencyRelation {
+	var rels []*model.DependencyRelation
 	for _, arg := range helper.TemplateArgs(raw) {
 		if tparams[helper.BaseTypeName(arg)] {
 			continue
 		}
 		at := e.resolveTypeAt(gc, fCtx, node, arg)
-		if at == nil || at.Kind == model.Primitive {
-			continue
+		if at != nil && at.Kind != model.Primitive {
+			rels = append(rels, &model.DependencyRelation{
+				Type: model.TypeArg, Source: elem, Target: at,
+				Mores: map[string]interface{}{constants.RelRawText: arg},
+			})
 		}
-		rels = append(rels, &model.DependencyRelation{
-			Type: model.TypeArg, Source: elem, Target: at,
-			Mores: map[string]interface{}{constants.RelRawText: arg},
-		})
+		rels = append(rels, e.extractTemplateArgRels(fCtx, gc, elem, node, arg, tparams)...)
 	}
 	return rels
 }

@@ -447,6 +447,13 @@ func TestResolverCppSmartPtr(t *testing.T) {
 			t.Errorf("dot access on subscript shared_ptr must not unwrap to inner type: got %s", r.Target.QualifiedName)
 		}
 	}
+
+	// 嵌套模板实参：vector<shared_ptr<Svc>> 的 TYPE_ARG 必须递归命中内层 Svc。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg &&
+			r.Source.QualifiedName == "sp::use_subscript()::v" &&
+			r.Target.QualifiedName == "sp::Svc"
+	})
 }
 
 // TestResolverCppOverloadType 覆盖重载类型匹配：类型优先，个数兜底。

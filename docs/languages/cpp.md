@@ -194,7 +194,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | Override | 派生方法 → 基类方法（`virtual`/`override` 标记，沿基类链同名同参匹配），见 §7.2 说明 |
 | Parameter | 函数/方法形参类型（`cpp.rel.raw_text`） |
 | Return | 函数/方法返回类型（`void` 不产） |
-| TypeArg | 变量/字段类型 + 模板实参（`Foo<Bar>` 的 `Bar` 各产一条） |
+| TypeArg | 变量/字段类型 + 模板实参（`Foo<Bar>` 的 `Bar` 各产一条；嵌套模板实参递归展开，如 `vector<shared_ptr<X>>` 的 `X`） |
 | Friend | 友元声明（Source = 宿主类，Target = 友元类型/函数），见 §2.2.2 |
 | ImplLink | 声明-实现链接（定义 → 声明），见 §4 |
 
