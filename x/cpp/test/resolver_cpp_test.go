@@ -326,6 +326,17 @@ func TestResolverCppInherit(t *testing.T) {
 	}
 }
 
+// TestResolverCppFwdDeclDef 同 QN 的前向声明（derived.h）不能遮蔽定义（base.h）：
+// Derived::run 中 this->value() 必须解析到 Base::value() const。
+func TestResolverCppFwdDeclDef(t *testing.T) {
+	ec := RunPipeline(t, "x/cpp/testdata", ResolvePaths(t, "resolver/cpp/fwd_decl_def", "*.cpp", "*.h"), core.LevelRaw)
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "fd::Derived::run()" &&
+			r.Target.QualifiedName == "fd::Base::value() const"
+	})
+}
+
 // TestResolverCppScope 覆盖作用域链：相对限定名补全、嵌套类、块内遮蔽。
 func TestResolverCppScope(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/scope", "scope.cpp")
@@ -1572,5 +1583,20 @@ func TestResolverCppSubscriptElement(t *testing.T) {
 		cppAssertResolve(t, gc, fc,
 			cppFindCall(t, root, content, call),
 			model.Call, "se::Blob::cpu_data() const", model.Method, false)
+	}
+}
+
+// TestResolverCppIndirectCallNoPhantom 下标取出函数指针后的间接调用没有静态目标，
+// 不能拼出 `fns::` 这类空名幻影外部函数。
+func TestResolverCppIndirectCallNoPhantom(t *testing.T) {
+	paths := ResolveTree(t, "resolver/cpp/subscript_elem")
+	_, rels := RunExtraction(t, "x/cpp/testdata", paths)
+	for _, r := range rels {
+		if r.Type != model.Call || r.Source.QualifiedName != "se::indirect()" {
+			continue
+		}
+		if r.Target.Name == "" || strings.HasSuffix(r.Target.QualifiedName, "::") {
+			t.Errorf("indirect call produced phantom target: %q", r.Target.QualifiedName)
+		}
 	}
 }

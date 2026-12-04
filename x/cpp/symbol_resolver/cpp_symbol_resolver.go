@@ -253,6 +253,12 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 			return helper.NewExternalElement(model.Method, "operator()",
 				helper.BuildQN(t.QualifiedName, "operator()"))
 		}
+		// 被调者是无名表达式（如 `registry[type](param)`：map 下标取出函数指针后
+		// 间接调用）：没有静态可解析的目标，不产 CALL，避免拼出 `registry::` 这类
+		// 空名幻影外部函数。
+		if e.name == "" {
+			return nil
+		}
 		// extractor 传入的是 call_expression 的 function 字段（非整个调用节点），
 		// 此时归一化结果不含实参个数/实参节点，需从祖先调用节点补齐
 		// （重载挑选依赖它们）。
@@ -1629,7 +1635,16 @@ func localEntriesInScope(fc core.FileContext, scope, name string) []*core.Defini
 func sortedByQN(defs []*core.DefinitionEntry) []*core.DefinitionEntry {
 	out := append([]*core.DefinitionEntry(nil), defs...)
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].Element.QualifiedName < out[j].Element.QualifiedName
+		qi, qj := out[i].Element.QualifiedName, out[j].Element.QualifiedName
+		if qi != qj {
+			return qi < qj
+		}
+		// 同 QN（跨文件的前向声明 + 定义）：定义优先，避免同名声明遮蔽定义成员。
+		di, dj := cppctx.IsDeclaration(out[i].Element), cppctx.IsDeclaration(out[j].Element)
+		if di != dj {
+			return !di
+		}
+		return out[i].Element.Path < out[j].Element.Path
 	})
 	return out
 }

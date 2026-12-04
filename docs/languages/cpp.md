@@ -42,7 +42,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 |---|---|---|
 | File | `相对路径`（正斜杠） | 头文件与源文件各自是独立 File 元素 |
 | Namespace | `ns1` / `ns1::ns2` | 嵌套 namespace 逐级拆分，每级独立元素；匿名 namespace 记 `$anon`；**可重开**，同文件同名重开归一为同一 QN（不参与 `$N`） |
-| Struct / Class | `ns::类型名` | `struct`/`union` 均产 STRUCT（union 记 `cpp.struct.is_union`）；类内嵌套类型 `Outer::Inner` |
+| Struct / Class | `ns::类型名` | `struct`/`union` 均产 STRUCT（union 记 `cpp.struct.is_union`）；类内嵌套类型 `Outer::Inner`；前向声明（含 `template <typename T> class Foo;`）保留为元素并记 `cpp.class.is_declaration=true` |
 | Enum / EnumConstant | `ns::枚举名` / `ns::枚举名::常量` | `enum class` 记 `cpp.enum.is_scoped=true`；前向声明（`enum E : int;`）记 `cpp.enum.is_declaration=true`；底层类型记 `cpp.enum.underlying`（如 `"unsigned char"`）；常量显式值表达式原文记 `cpp.enum_constant.value`（如 `"1 << 0"`、`"F_READ \| F_WRITE"`） |
 | Function（定义） | `[ns::]函数名(参数类型列表)` | 有函数体 |
 | FunctionDecl（声明） | 同上 | 头文件原型 / 无函数体 declaration |
@@ -548,7 +548,7 @@ type expr struct {
 | P3 | Collector | **头文件重复包含** | 无 include guard 求解；同一头文件被多个源 include 时各产一条 Import | 既定口径 |
 | P3 | Linker | **链接规范不参与签名** | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 | 已知边界 |
 | P3 | Extractor | **`$N` 元素增量** | 原始树补齐多分支同名符号时产生 `$N` 变体（实测 caffe +16、cpp-httplib +2，其余 0）；属真实多分支定义 | 已接受 |
-| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪 | 已知边界 |
+| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影） | 已知边界 |
 
 > 说明：表中「既定口径/已知边界」是**有意为之**的取舍，不是待办；「未实现/待修/路标」才是后续优化对象。审计时若发现实现与 §7.1 口径不一致，按缺陷处理；若与 §7.2 描述一致，按边界接受。
 
@@ -610,7 +610,7 @@ type expr struct {
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
   | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；`raw_type` 仍为基类型 |
   | `TestCollectorCppReturnDeclType` | 完整返回类型 `return_decl_type`：`int*` / `const char*` / `S&` / `S&&` / `const S&` / 转换运算符 `operator S&`、`operator S*` / `operator=`；`return_type` 仍为基类型 |
-  | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类 |
+  | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类、类内/模板前向声明 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
   | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参，主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization`/`specialization_args`）、变量/字段实例化实参 `cpp.template.args`、别名模板、concept |
@@ -675,6 +675,7 @@ type expr struct {
   | `TestResolverCppOverload` | 按实参个数挑选重载（自由函数 + 成员方法，0/1/2 参） |
   | `TestResolverCppOverloadType` | 类型优先的重载选择：`int` / `const char*` / `std::string`、基类/派生类指针、1/2 参；声明+定义并列按定义优先；跨 TU `using std::string;` 的 `::string` 按调用点再解析 |
   | `TestResolverCppInherit` | 继承链查找：直接成员/一级基类/二级基类（菱形）/覆盖命中派生类 |
+  | `TestResolverCppFwdDeclDef` | 同 QN 前向声明不遮蔽定义：`Derived::run` 的 `this->value()` 命中 `Base::value()`（前向声明在 derived.h、定义在 base.h） |
   | `TestResolverCppScope` | 相对限定名补全、短名作用域上溯、嵌套类成员、块内遮蔽 |
   | `TestResolverCppExternal` | 外部类型方法归属（`std::string::size`）、模板变量不产依赖、基本类型 PRIMITIVE、外部类型 NamespaceQN |
   | `TestCollectorCppDisplayFields` | 展示层三字段：namespace 层级、嵌套类型 TypeQN、自由函数无宿主、跨文件类外定义、File 三字段空 |

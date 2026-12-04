@@ -290,6 +290,10 @@ func TestCollectorCppClass(t *testing.T) {
 	AssertDef(t, gc, "FwdOnly::Opaque", model.Class)
 	AssertMores(t, gc, "FwdOnly::Opaque", constants.ClassIsDeclaration, true)
 
+	// 模板前向声明（无类外定义）：保留为 Class 声明元素
+	AssertDef(t, gc, "TplFwd", model.Class)
+	AssertMores(t, gc, "TplFwd", constants.ClassIsDeclaration, true)
+
 	// 类外定义的嵌套类：QN 带完整限定，Name 只取末段
 	AssertDef(t, gc, "Outer2::Deferred", model.Class)
 	AssertFieldsOf(t, gc, "Outer2::Deferred", []string{"dv"})
@@ -1668,6 +1672,7 @@ var cppElementInventory = map[string][]string{
 		"CLASS|FriendClass|collector/cpp/class/cls.cpp",
 		"CLASS|FwdOnly::Opaque|collector/cpp/class/cls.cpp",
 		"CLASS|FwdOnly|collector/cpp/class/cls.cpp",
+		"CLASS|TplFwd|collector/cpp/class/cls.cpp",
 		"CLASS|Outer::Inner|collector/cpp/class/cls.cpp",
 		"CLASS|Outer::NestedClass|collector/cpp/class/cls.cpp",
 		"CLASS|Outer|collector/cpp/class/cls.cpp",

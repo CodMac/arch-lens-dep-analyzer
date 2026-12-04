@@ -1766,6 +1766,10 @@ func isTypeReference(node coreast.Node) bool {
 	case "translation_unit", "declaration_list":
 		// 顶层/命名空间内的前向声明：保留为元素（记 is_declaration）。
 		return false
+	case "template_declaration":
+		// 模板前向声明（template <typename T> class Foo;）：保留为元素。
+		// 有 body 的模板定义已在函数开头返回 false。
+		return false
 	case "field_declaration":
 		// 类内 `class Foo;`（无 declarator）是嵌套前向声明，保留为元素；
 		// `struct Foo bar;`（有 declarator）才是类型引用。

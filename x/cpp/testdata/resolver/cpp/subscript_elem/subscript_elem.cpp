@@ -20,4 +20,12 @@ void use_var() {
     blobs[0].cpu_data();
 }
 
+// 函数指针容器：下标取出函数指针后间接调用，无可静态解析的目标，不产 CALL。
+typedef int (*Fn)(int);
+
+void indirect() {
+    std::vector<Fn> fns;
+    fns[0](1);
+}
+
 } // namespace se

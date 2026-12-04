@@ -82,6 +82,10 @@ public:
     Opaque* ptr;
 };
 
+/* 模板前向声明（无类外定义）：应保留为 Class 声明元素。 */
+template <typename T>
+class TplFwd;
+
 /* 类外定义的嵌套类：Name 取末段，QN 保留完整限定。 */
 class Outer2 {
 public:
