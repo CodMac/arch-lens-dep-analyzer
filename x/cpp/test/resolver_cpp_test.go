@@ -419,6 +419,23 @@ func TestResolverCppSmartPtr(t *testing.T) {
 			}
 		}
 	}
+
+	// 下标元素是智能指针：v[0]->run() 解包到内层 Svc；v[0].reset() 仍是包装类型。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "sp::use_subscript()" &&
+			r.Target.QualifiedName == "sp::Svc::run()"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "sp::use_subscript()" &&
+			r.Target.QualifiedName == "std::shared_ptr::reset"
+	})
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source.QualifiedName == "sp::use_subscript()" && r.Target.QualifiedName == "sp::Svc::reset" {
+			t.Errorf("dot access on subscript shared_ptr must not unwrap to inner type: got %s", r.Target.QualifiedName)
+		}
+	}
 }
 
 // TestResolverCppOverloadType 覆盖重载类型匹配：类型优先，个数兜底。

@@ -464,7 +464,7 @@ type expr struct {
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
-| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc` |
+| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc`。下标元素同理：`vector<shared_ptr<Blob>> v; v[i]->m()` 解包到 `Blob::m`，`v[i].reset()` 仍是 `shared_ptr::reset` |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
 | `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
 | `[](int v){...}(3)` 立即调用 lambda | 段 1 保留 lambda 节点，段 2 直接命中对应 Lambda 元素 |
@@ -696,7 +696,7 @@ type expr struct {
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |
-  | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run`；`p.reset()`/`p.get()`/`p.use_count()`（`.`）命中包装类型 `std::shared_ptr::*`，不解包到 `Svc` |
+  | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run`；`p.reset()`/`p.get()`/`p.use_count()`（`.`）命中包装类型 `std::shared_ptr::*`，不解包到 `Svc`；下标元素 `v[0]->run()` 解包、`v[0].reset()` 不解包 |
   | `TestResolverCppExternalChain` | 外部类型链式调用：`s.substr(1).append()` 经内置返回类型表归属 `std::string::append` |
   | `TestResolverCppFuncPtrCall` | 函数指针变量调用：`fp(args)` 按初始化器 `= foo` / `= &foo` 解析到目标函数 |
   | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |

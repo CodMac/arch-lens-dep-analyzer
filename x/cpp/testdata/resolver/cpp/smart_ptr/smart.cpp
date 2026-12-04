@@ -1,6 +1,7 @@
 // 智能指针/optional 解包：p->run() 的接收者类型应为内层 Svc。
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace sp {
 
@@ -26,6 +27,13 @@ void use_dot() {
     q.reset();
     q.get();
     q.use_count();
+}
+
+// 下标元素是智能指针：v[0]->run() 解包到内层 Svc；v[0].reset() 仍是包装类型。
+void use_subscript() {
+    std::vector<std::shared_ptr<Svc> > v;
+    v[0]->run();
+    v[0].reset();
 }
 
 } // namespace sp

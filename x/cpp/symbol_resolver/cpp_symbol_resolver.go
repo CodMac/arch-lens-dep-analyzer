@@ -1008,23 +1008,10 @@ func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.Fi
 // elementTypeOf 返回容器下标访问的元素类型（vector<T> -> T，map<K,V> -> V）。
 // 需要带模板实参的原始类型文本：type_with_qn 已剥离实参，无法解包。
 func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContext, container *expr) *model.CodeElement {
-	raw := r.rawTypeTextOf(gc, fc, container)
-	args := helper.TemplateArgs(raw)
-	if len(args) == 0 {
+	inner := r.containerElementText(gc, fc, container)
+	if inner == "" {
 		return nil
 	}
-	idx := 0
-	switch helper.BaseTypeName(raw) {
-	case "std::map", "map", "std::unordered_map", "unordered_map",
-		"std::multimap", "multimap", "std::unordered_multimap", "unordered_multimap":
-		idx = 1
-	}
-	if idx >= len(args) {
-		return nil
-	}
-	inner := strings.TrimSpace(args[idx])
-	inner = strings.TrimPrefix(inner, "const ")
-	inner = strings.TrimSpace(inner)
 	inner = strings.TrimSuffix(inner, "*")
 	inner = strings.TrimSuffix(inner, "&")
 	base := helper.BaseTypeName(strings.TrimSpace(inner))
@@ -1035,6 +1022,28 @@ func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContex
 		return t
 	}
 	return helper.NewExternalElement(model.Class, base, base)
+}
+
+// containerElementText 返回容器下标访问的元素类型原文（保留模板实参与指针/引用修饰）。
+// 例如 vector<shared_ptr<Blob<Dtype>>> -> "shared_ptr<Blob<Dtype>>"。
+func (r *SymbolResolver) containerElementText(gc core.GlobalContext, fc core.FileContext, container *expr) string {
+	raw := r.rawTypeTextOf(gc, fc, container)
+	args := helper.TemplateArgs(raw)
+	if len(args) == 0 {
+		return ""
+	}
+	idx := 0
+	switch helper.BaseTypeName(raw) {
+	case "std::map", "map", "std::unordered_map", "unordered_map",
+		"std::multimap", "multimap", "std::unordered_multimap", "unordered_multimap":
+		idx = 1
+	}
+	if idx >= len(args) {
+		return ""
+	}
+	inner := strings.TrimSpace(args[idx])
+	inner = strings.TrimPrefix(inner, "const ")
+	return strings.TrimSpace(inner)
 }
 
 // rawTypeTextOf 返回表达式的静态类型原文（含模板实参），用于解包容器元素类型。
@@ -1161,12 +1170,41 @@ func (r *SymbolResolver) memberReceiverType(gc core.GlobalContext, fc core.FileC
 		return nil
 	}
 	if e.arrow {
+		// 下标元素为智能指针时（vector<shared_ptr<Blob>> 的 blobs_[i]->m()），
+		// typeOf 返回包装类型，需再解包一层到内层类型。
+		if w := r.arrowUnwrapTypeOf(gc, fc, e.recv); w != nil {
+			return w
+		}
 		return t
 	}
 	if w := r.wrapperTypeOf(gc, fc, e.recv); w != nil {
 		return w
 	}
 	return t
+}
+
+// arrowUnwrapTypeOf 若接收者的静态类型是智能指针/optional 包装，返回解包后的内层
+// 类型；否则返回 nil。用于 `->` 访问（含 `vec[i]->m()` 这类下标接收者）。
+func (r *SymbolResolver) arrowUnwrapTypeOf(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+	if e == nil {
+		return nil
+	}
+	raw := r.rawTypeTextOf(gc, fc, e)
+	if raw == "" && e.form == formSubscript {
+		raw = r.containerElementText(gc, fc, e.recv)
+	}
+	inner := unwrapPointerWrapper(raw)
+	if inner == "" {
+		return nil
+	}
+	base := helper.BaseTypeName(inner)
+	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) {
+		return nil
+	}
+	if t := r.lookupType(gc, fc, base); t != nil {
+		return t
+	}
+	return helper.NewExternalElement(model.Class, base, base)
 }
 
 // wrapperTypeOf 若接收者的声明类型是智能指针/optional 包装，返回包装类型本身
