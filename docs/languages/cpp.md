@@ -392,6 +392,21 @@ CHECK_LE(num_axes(), 4)
 - 该归一化同时修复了「宏调用丢失导致整段 `#else` 分支函数被吞」的连带问题（如 classification.cpp 的第二个 `main`）。
 - C grammar 无此歧义，`.c` 文件不做归一化。
 
+### 5.9 类外析构定义「析构名 + 模板实参」归一化（`normalizeDestructorTemplateArgs`）
+
+GCC/Clang 接受类外析构定义在析构名后重复模板实参：
+
+```cpp
+template <typename Dtype>
+HDF5DataLayer<Dtype>::~HDF5DataLayer<Dtype>() { }
+```
+
+tree-sitter C++ grammar 不允许 `destructor_name` 带模板实参，会把 `~HDF5DataLayer<Dtype>` 判为 `ERROR`，导致整个析构定义（含函数体）丢失。解析前对 `.c` 以外的文件做**等长**归一化：仅当 `~Ident<...>` 前为 `::`（类外定义）且其后紧跟 `(` 时，把 `<...>` 按字节置空格（保留换行），AST 恢复为 `destructor_name [~Ident]`。
+
+- 限定 `precededByScope`（前为 `::`）以排除 `~static_cast<Bits>(0)` 这类按位取反的转换表达式。
+- 等长替换，字节偏移与行号不变；析构名文本变为 `~Ident`，与头文件声明 QN 正常配对（ImplLink）。
+- 覆盖 caffe 中 `hdf5_data_layer.cpp`/`hdf5_output_layer.cpp`/`image_data_layer.cpp`/`window_data_layer.cpp` 等 4 处此前丢失的析构定义。
+
 ## 6. QN 与解析规则
 
 ### 6.1 分隔符
@@ -611,7 +626,7 @@ type expr struct {
   | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；`raw_type` 仍为基类型 |
   | `TestCollectorCppReturnDeclType` | 完整返回类型 `return_decl_type`：`int*` / `const char*` / `S&` / `S&&` / `const S&` / 转换运算符 `operator S&`、`operator S*` / `operator=`；`return_type` 仍为基类型 |
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类、类内/模板前向声明 |
-  | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表 |
+  | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表、类外析构定义带模板实参（`Boxed<T>::~Boxed<T>()`） |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
   | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参，主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization`/`specialization_args`）、变量/字段实例化实参 `cpp.template.args`、别名模板、concept |
   | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final；断言 `cpp.class.superclass`（纯基类名）与 `cpp.class.base_specs`（含 virtual/access 原文）、`cpp.class.is_final`、`cpp.function.is_override`/`is_final` |
@@ -710,7 +725,7 @@ type expr struct {
   | `TestBinderCppTransitiveUsing` | 传递 include 的命名空间感知 using（`using std::string;` 位于 `namespace caffe`）参与类型解析 |
 
 - 包级单元测试（不依赖完整流水线）：
-  - `x/cpp/cpp_parser_test.go`：`TestParseFileNormalizesCRLF`（CRLF/LF 归一）、`TestParseFileRecoversShiftMacroCall`（「裸调用 + 换行 + `<<`」歧义恢复，且源码/行号不变）。
+  - `x/cpp/cpp_parser_test.go`：`TestParseFileNormalizesCRLF`（CRLF/LF 归一）、`TestParseFileRecoversShiftMacroCall`（「裸调用 + 换行 + `<<`」歧义恢复，且源码/行号不变）、`TestParseFileRecoversDtorTemplateArgs`（类外析构定义带模板实参恢复，且源码不变）。
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
   - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏、函数式宏作类型名、operator/尾随宏等）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。

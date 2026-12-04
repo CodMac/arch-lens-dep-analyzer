@@ -90,3 +90,53 @@ func TestParseFileRecoversShiftMacroCall(t *testing.T) {
 		t.Fatalf("inner num_axes() call not recovered on line 3: %v", calls)
 	}
 }
+
+// TestParseFileRecoversDtorTemplateArgs 覆盖类外析构定义带模板实参：
+// `Foo<Dtype>::~Foo<Dtype>() {}` 会被 tree-sitter 判为 ERROR 而丢失整个定义。
+// 解析层用等长归一化恢复为 function_definition，且不得改变原始源码。
+func TestParseFileRecoversDtorTemplateArgs(t *testing.T) {
+	src := "template <typename Dtype>\n" +
+		"class Foo { public: ~Foo(); };\n" +
+		"template <typename Dtype>\n" +
+		"Foo<Dtype>::~Foo<Dtype>() {}\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.cpp")
+	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := (&CppParserFactory{}).NewParser()
+	defer parser.Close()
+	sf, err := parser.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sf.Content()) != src {
+		t.Fatalf("source content must stay unchanged, got %q", sf.Content())
+	}
+
+	var defs, dtors int
+	var walk func(n coreast.Node)
+	walk = func(n coreast.Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind() {
+		case "function_definition":
+			defs++
+		case "destructor_name":
+			dtors++
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walk(n.Child(i))
+		}
+	}
+	walk(sf.Root())
+
+	if defs != 1 {
+		t.Fatalf("expected 1 function_definition (out-of-class dtor), got %d", defs)
+	}
+	if dtors != 2 {
+		t.Fatalf("expected 2 destructor_name (decl + def), got %d", dtors)
+	}
+}

@@ -56,3 +56,20 @@ private:
 Widget::Widget() : value_(0), name_(nullptr) {}
 Widget::Widget(int v) : value_(v), name_(nullptr) {}
 Widget::~Widget() {}
+
+/* 类外析构定义带模板实参（GCC/Clang 扩展）：tree-sitter 需归一化才能解析。 */
+template <typename T>
+class Boxed {
+public:
+    Boxed();
+    ~Boxed();
+
+private:
+    T value_;
+};
+
+template <typename T>
+Boxed<T>::Boxed() {}
+
+template <typename T>
+Boxed<T>::~Boxed<T>() {}

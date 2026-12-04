@@ -60,11 +60,13 @@ func (p *cppParser) ParseFile(path string) (coreast.SourceFile, error) {
 func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile, error) {
 	// 换行归一化：避免 CRLF/LF 检出差异传导到 AST 文本与 Mores 原文。
 	content = core.NormalizeEOL(content)
-	// 解析用源码：消除 tree-sitter C++ grammar 的「宏调用 + 换行 + <<」歧义。
+	// 解析用源码：消除 tree-sitter C++ grammar 的「宏调用 + 换行 + <<」歧义，
+	// 以及类外析构定义中析构名后的模板实参歧义。
 	// 归一化只替换空白字节，等长，故字节偏移对原始 content 仍然有效。
 	parseContent := content
 	if usesCppGrammar(path) {
 		parseContent = normalizeShiftCalls(content)
+		parseContent = normalizeDestructorTemplateArgs(parseContent)
 	}
 	lang := sitter.NewLanguage(languageForPath(path))
 	if err := p.parser.SetLanguage(lang); err != nil {
@@ -345,6 +347,137 @@ func normalizeShiftCalls(src []byte) []byte {
 		return src
 	}
 	return out
+}
+
+// normalizeDestructorTemplateArgs 消除类外析构函数定义中析构名后的模板实参歧义：
+//
+//	Foo<Dtype>::~Foo<Dtype>() { }
+//
+// tree-sitter C++ grammar 会把 `~Foo<Dtype>` 解析成 ERROR（析构名后不允许模板实参），
+// 从而丢失整个定义。将析构名后的 `<...>` 等长置空格（保留换行），AST 恢复为
+// `destructor_name [~Foo]`，字节偏移与行号不变。
+func normalizeDestructorTemplateArgs(src []byte) []byte {
+	n := len(src)
+	var out []byte
+	for i := 0; i < n; {
+		c := src[i]
+		if c == '/' && i+1 < n {
+			if src[i+1] == '/' {
+				i = skipLine(src, i)
+				continue
+			}
+			if src[i+1] == '*' {
+				i = skipBlockComment(src, i)
+				continue
+			}
+		}
+		if c == '"' || (c == '\'' && !isDigitSeparator(src, i)) {
+			i = skipQuoted(src, i, c)
+			continue
+		}
+		if c == '#' && atLineStart(src, i) {
+			i = skipLine(src, i)
+			continue
+		}
+		if c != '~' {
+			i++
+			continue
+		}
+		// 仅处理类外定义的析构名（`Class:::~Foo<...>(`）；`~static_cast<Bits>(0)`
+		// 这类按位取反的转换表达式不属于目标，需排除。
+		if !precededByScope(i, src) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < n && (src[j] == ' ' || src[j] == '\t') {
+			j++
+		}
+		if j >= n || !isIdentStart(src[j]) {
+			i++
+			continue
+		}
+		k := j + 1
+		for k < n && isIdentPart(src[k]) {
+			k++
+		}
+		m := k
+		for m < n && (src[m] == ' ' || src[m] == '\t') {
+			m++
+		}
+		if m >= n || src[m] != '<' {
+			i = k
+			continue
+		}
+		close := matchAngle(src, m)
+		if close < 0 {
+			i = k
+			continue
+		}
+		p := close + 1
+		for p < n && (src[p] == ' ' || src[p] == '\t' || src[p] == '\n') {
+			p++
+		}
+		// 仅当析构名后的模板实参紧跟形参列表 `(` 时才归一化，避免误伤
+		// `~Foo<T>` 之外的其他用法。
+		if p >= n || src[p] != '(' {
+			i = close + 1
+			continue
+		}
+		if out == nil {
+			out = append([]byte(nil), src...)
+		}
+		for t := m; t <= close; t++ {
+			if out[t] != '\n' {
+				out[t] = ' '
+			}
+		}
+		i = close + 1
+	}
+	if out == nil {
+		return src
+	}
+	return out
+}
+
+// precededByScope 判断 i 位置之前（跳过空白）是否为 `::`，
+// 用于识别类外定义的析构名。
+func precededByScope(i int, src []byte) bool {
+	j := i - 1
+	for j >= 0 && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n') {
+		j--
+	}
+	if j < 1 || src[j] != ':' || src[j-1] != ':' {
+		return false
+	}
+	return true
+}
+
+// matchAngle 从 '<' 起匹配对应的 '>'，处理嵌套与 `>>`，跳过字符串/注释。
+func matchAngle(src []byte, open int) int {
+	depth := 0
+	for i := open; i < len(src); i++ {
+		switch src[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		case '"', '\'':
+			i = skipQuoted(src, i, src[i]) - 1
+		case '/':
+			if i+1 < len(src) {
+				if src[i+1] == '/' {
+					i = skipLine(src, i) - 1
+				} else if src[i+1] == '*' {
+					i = skipBlockComment(src, i) - 1
+				}
+			}
+		}
+	}
+	return -1
 }
 
 func isIdentStart(c byte) bool {

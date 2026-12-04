@@ -392,6 +392,12 @@ func TestCollectorCppCtorDtor(t *testing.T) {
 		t.Errorf("Widget::Widget() should resolve to definition METHOD, got %s", elem.Kind)
 	}
 
+	// 类外析构定义带模板实参 `Boxed<T>::~Boxed<T>()`：需归一化为可解析形态，
+	// 否则整个定义丢失（tree-sitter 把 `~Boxed<T>` 判为 ERROR）。
+	AssertDef(t, gc, "Boxed::Boxed()", model.Method)
+	AssertDef(t, gc, "Boxed::~Boxed()", model.Method)
+	AssertMores(t, gc, "Boxed::~Boxed()", constants.FunctionIsDestructor, true)
+
 	// 成员初始化列表的形参仍是变量元素
 	AssertDef(t, gc, "Widget::Widget(int)::v", model.Variable)
 
@@ -1751,17 +1757,21 @@ var cppElementInventory = map[string][]string{
 		"VARIABLE|dupzone::g()::x|collector/cpp/cond/dup.cpp",
 	},
 	"ctor_dtor": {
+		"CLASS|Boxed|collector/cpp/ctor_dtor/ctor.cpp",
 		"CLASS|Defaulted|collector/cpp/ctor_dtor/ctor.cpp",
 		"CLASS|Delegating|collector/cpp/ctor_dtor/ctor.cpp",
 		"CLASS|Deleted|collector/cpp/ctor_dtor/ctor.cpp",
 		"CLASS|Inline|collector/cpp/ctor_dtor/ctor.cpp",
 		"CLASS|Widget|collector/cpp/ctor_dtor/ctor.cpp",
+		"FIELD|Boxed::value_|collector/cpp/ctor_dtor/ctor.cpp",
 		"FIELD|Delegating::value_|collector/cpp/ctor_dtor/ctor.cpp",
 		"FIELD|Inline::a_|collector/cpp/ctor_dtor/ctor.cpp",
 		"FIELD|Inline::b_|collector/cpp/ctor_dtor/ctor.cpp",
 		"FIELD|Widget::name_|collector/cpp/ctor_dtor/ctor.cpp",
 		"FIELD|Widget::value_|collector/cpp/ctor_dtor/ctor.cpp",
 		"FILE|collector/cpp/ctor_dtor/ctor.cpp|collector/cpp/ctor_dtor/ctor.cpp",
+		"METHOD_DECL|Boxed::Boxed()|collector/cpp/ctor_dtor/ctor.cpp",
+		"METHOD_DECL|Boxed::~Boxed()|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD_DECL|Widget::Widget()|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD_DECL|Widget::Widget(Widget&&)|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD_DECL|Widget::Widget(const Widget&)|collector/cpp/ctor_dtor/ctor.cpp",
@@ -1771,6 +1781,8 @@ var cppElementInventory = map[string][]string{
 		"METHOD_DECL|Widget::operator=(Widget&&)|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD_DECL|Widget::operator=(const Widget&)|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD_DECL|Widget::~Widget()|collector/cpp/ctor_dtor/ctor.cpp",
+		"METHOD|Boxed::Boxed()|collector/cpp/ctor_dtor/ctor.cpp",
+		"METHOD|Boxed::~Boxed()|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD|Defaulted::Defaulted()|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD|Defaulted::Defaulted(const Defaulted&)|collector/cpp/ctor_dtor/ctor.cpp",
 		"METHOD|Defaulted::operator=(const Defaulted&)|collector/cpp/ctor_dtor/ctor.cpp",
