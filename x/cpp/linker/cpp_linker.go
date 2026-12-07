@@ -545,7 +545,11 @@ func (l *Linker) linkOverrides(gc core.GlobalContext, relMap map[string]*model.D
 		e := def.Element
 		switch e.Kind {
 		case model.Class, model.Struct:
-			classes[e.QualifiedName] = e
+			// 同 QN 可能同时存在定义与前向声明（跨文件）；声明不得覆盖定义，
+			// 否则后续 baseChain 读不到定义的 base_specs，OVERRIDE 丢失。
+			if prev, ok := classes[e.QualifiedName]; !ok || (isDeclarationElem(prev) && !isDeclarationElem(e)) {
+				classes[e.QualifiedName] = e
+			}
 		case model.Method, model.MethodDecl:
 			if owner := helper.PkgOf(e.QualifiedName); owner != "" {
 				methodsByClass[owner] = append(methodsByClass[owner], e)
@@ -643,15 +647,16 @@ func superClassesOf(e *model.CodeElement) []string {
 
 // resolveBaseQN 把基类名解析为全局类型 QN：先按当前 namespace 补全，再全局精确/短名。
 func resolveBaseQN(gc core.GlobalContext, ownerQN, base string) string {
-	base = helper.BaseTypeName(base)
+	// 基类名用 BaseClassName：保留嵌套基类的 `::Inner` 段（`Outer<T>::Inner`）。
+	base = helper.BaseClassName(base)
 	if base == "" {
 		return ""
 	}
-	if !strings.Contains(base, helper.QNSep) {
-		if ns := helper.PkgOf(ownerQN); ns != "" {
-			if entry, ok := gc.FindByQualifiedName(helper.BuildQN(ns, base)); ok && isTypeElem(entry.Element) {
-				return entry.Element.QualifiedName
-			}
+	// 相对名先按当前作用域补全（含相对限定名，如 `Holder<T>::Callback` → `st::Holder::Callback`），
+	// 再回退全局精确 QN。只对非限定名补全会漏掉嵌套基类，导致 OVERRIDE 丢失。
+	if ns := helper.PkgOf(ownerQN); ns != "" {
+		if entry, ok := gc.FindByQualifiedName(helper.BuildQN(ns, base)); ok && isTypeElem(entry.Element) {
+			return entry.Element.QualifiedName
 		}
 	}
 	if entry, ok := gc.FindByQualifiedName(base); ok && isTypeElem(entry.Element) {

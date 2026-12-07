@@ -69,6 +69,19 @@ func TestLinkerCppOverride(t *testing.T) {
 	}
 }
 
+// TestLinkerCppOverrideForwardDecl 同 QN 的前向声明位于定义文件之后时，
+// 不得遮蔽定义元素，否则基类链丢失导致 OVERRIDE 不产出。
+func TestLinkerCppOverrideForwardDecl(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/inherit_fwd", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Override &&
+			r.Source.QualifiedName == "FwdDerived::run()" &&
+			r.Target.QualifiedName == "FwdBase::run()"
+	})
+}
+
 // TestLinkerCppImplLinkDirection ImplLink 方向为定义 → 声明，且只声明不建链。
 func TestLinkerCppImplLinkDirection(t *testing.T) {
 	paths := ResolvePaths(t, "collector/base", "*.c", "*.h", "*.cpp")

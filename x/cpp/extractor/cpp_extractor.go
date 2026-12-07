@@ -244,7 +244,8 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 		if elem.Kind == model.Class || elem.Kind == model.Struct {
 			if supers, ok := mores[constants.ClassSuperClass].([]string); ok {
 				for _, s := range supers {
-					target := e.resolveTypeAt(gc, fCtx, entry.Node, s)
+					// 嵌套基类 `Outer<T>::Inner` 需保留 `::Inner`，否则会被截断成外层 `Outer`。
+					target := e.resolveTypeAt(gc, fCtx, entry.Node, helper.BaseClassName(s))
 					if target == nil {
 						continue
 					}

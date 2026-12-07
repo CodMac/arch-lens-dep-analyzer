@@ -32,6 +32,9 @@ void use_holder() {
     (void)h;
 }
 
+/* 嵌套基类（Holder<int>::Callback）的类外定义 */
+void NestedDerived::on_change() {}
+
 /* 嵌套命名空间类型 */
 void use_deep() {
     nested::Deep d;

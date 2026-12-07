@@ -190,8 +190,8 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 |---|---|
 | Import | 文件级 `#include`。`"foo.h"`（项目内）按路径后缀匹配 File 元素；`<stdio.h>`（系统）产外部 File 符号。`cpp.rel.include.is_system` 标记。C++20 `import foo;` / `import <x>;` / `import "x.h";` 同样合成 Import，`cpp.rel.import.is_module=true`；`export import` 另记 `cpp.rel.import.is_export=true` |
 | Contain | 层级拓扑：File → 顶层元素、Namespace → 子 Namespace、Namespace → File、类/结构体/枚举 → 成员、函数 → 局部变量/块/Lambda |
-| Extend | C++ 继承（`base_class_clause`），基类名按当前命名空间补全后解析 |
-| Override | 派生方法 → 基类方法（`virtual`/`override` 标记，沿基类链同名同参匹配），见 §7.2 说明 |
+| Extend | C++ 继承（`base_class_clause`），基类名按当前命名空间补全后解析。基类名用 `BaseClassName` 归一化：剥离模板实参但保留其后的 `::Inner` 段（`Outer<T>::Inner` → `Outer::Inner`），嵌套基类不被截断成外层模板 |
+| Override | 派生方法 → 基类方法（`virtual`/`override` 标记，沿基类链同名同参匹配）。类表按「同 QN 定义优先于前向声明」构建，前向声明不遮蔽定义、不丢失基类链 |
 | Parameter | 函数/方法形参类型（`cpp.rel.raw_text`） |
 | Return | 函数/方法返回类型（`void` 不产） |
 | TypeArg | 变量/字段类型 + 模板实参（`Foo<Bar>` 的 `Bar` 各产一条；嵌套模板实参递归展开，如 `vector<shared_ptr<X>>` 的 `X`） |
@@ -651,7 +651,8 @@ type expr struct {
   | `TestExtractorActions` | Call/Assign/Use/Cast（基础样例） |
   | `TestExtractorImplLink` | 跨文件签名配对、static 不配对、类外定义配对（基础样例） |
   | `TestExtractorContainNamespace` | namespace 层级拓扑 |
-  | `TestExtractorCppStructural` | 全形态：Import（项目内/系统/嵌套路径）、Contain（File/Namespace/类/函数 + 去重）、Extend（单/多继承）、Parameter/Return（源码类型 + void 不产）、TypeArg（字段/局部/全局 + 模板实参 + 基本类型不产） |
+  | `TestExtractorCppStructural` | 全形态：Import（项目内/系统/嵌套路径）、Contain（File/Namespace/类/函数 + 去重）、Extend（单/多继承 + 嵌套基类 `Holder<int>::Callback` 不被截断为 `Holder`）、Parameter/Return（源码类型 + void 不产）、TypeArg（字段/局部/全局 + 模板实参 + 基本类型不产）、Override（派生方法 → 嵌套基类方法） |
+  | `TestBaseClassNameNested` | 基类名归一化 `BaseClassName`：`Params<Dtype>` → `Params`、`Holder<int>::Callback` → `Holder::Callback`、`Outer<T>::Inner<U>` → `Outer::Inner` |
   | `TestExtractorCppActions` | 全形态：Call（自由/重载/命名空间限定/成员/指针成员/静态/const/operator()）、Create+构造器 CALL、Cast（C 风格 + 四种显式转换 + (void) 抑制）、Assign（初始化/赋值/字段/复合 + Mores）、Use（字段/变量）、Throw（new/T(...)/var 三形态） |
   | `TestExtractorCppCapture` | 值捕获/引用捕获/全捕获/嵌套 lambda/赋值推导/无捕获不产/lambda 内部变量不捕获/去重 |
   | `TestExtractorCppImplLink` | 1 头多源、签名、类外定义、static 不配对、只声明不配对、类内 inline 不配对 |
@@ -675,6 +676,7 @@ type expr struct {
   | `TestExtractorCppConversionOperator` | 转换运算符目标类型产 RETURN（源码类型/外部基本类型）；类外定义与类内声明共享带 cv 限定符 QN 并 ImplLink 配对 |
   | `TestLinkerCppTopology` | 文件/命名空间拓扑：File→顶层元素、Namespace→SubNamespace/File、类外定义文件根、类内成员非文件子节点 |
   | `TestLinkerCppOverride` | 派生方法 → 基类方法 OVERRIDE（virtual/override 标记、多级/多继承），非覆盖 final 方法不产 |
+  | `TestLinkerCppOverrideForwardDecl` | 同 QN 前向声明位于定义文件之后时不遮蔽定义，OVERRIDE 仍产出 |
   | `TestLinkerCppImplLinkDirection` | ImplLink 方向定义→声明 |
   | `TestLinkerCppVariableImplLink` | extern 全局变量声明/定义建 ImplLink（定义 .cpp → 声明 .h） |
   | `TestLinkerCppVariableImplLinkElaborated` | 变量 ImplLink 签名归一化 elaborated-type：声明 `extern struct ElabNode v;` 与定义 `ElabNode v;` 仍配对 |

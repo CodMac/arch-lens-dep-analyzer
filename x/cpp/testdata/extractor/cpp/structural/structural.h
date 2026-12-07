@@ -27,6 +27,16 @@ struct Holder {
     T item;
     Dep *dep;
     Holder<Dep> *nested;
+
+    /* 嵌套类：用于验证 `Holder<T>::Callback` 这类嵌套基类不被截断成外层 Holder。 */
+    struct Callback {
+        virtual void on_change() = 0;
+    };
+};
+
+/* Extend：模板外层 + 嵌套类基类（Holder<int>::Callback） */
+struct NestedDerived : public Holder<int>::Callback {
+    void on_change() override;
 };
 
 enum Kind {

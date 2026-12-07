@@ -92,6 +92,16 @@ func TestExtractorCppStructural(t *testing.T) {
 		return r.Type == model.Extend && r.Source.QualifiedName == "st::Leaf" &&
 			r.Target.QualifiedName == "st::Dep"
 	})
+	// --- Extend：模板外层 + 嵌套类基类，目标必须是嵌套类而非外层模板 ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Extend && r.Source.QualifiedName == "st::NestedDerived" &&
+			r.Target.QualifiedName == "st::Holder::Callback"
+	})
+	// --- Override：派生方法 → 嵌套基类方法（依赖上面的 EXTEND 目标正确） ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Override && r.Source.QualifiedName == "st::NestedDerived::on_change()" &&
+			r.Target.QualifiedName == "st::Holder::Callback::on_change()"
+	})
 
 	// --- Parameter：源码类型 + 基本类型 ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {

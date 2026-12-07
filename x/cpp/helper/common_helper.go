@@ -426,6 +426,14 @@ func BaseTypeName(s string) string {
 	return s
 }
 
+// BaseClassName 归一化 C++ 基类名：剥离模板实参但保留其后的 :: 限定段。
+// 与 BaseTypeName 不同，嵌套基类 `Outer<T>::Inner` 必须保留为 `Outer::Inner`，
+// 否则会被截断成外层 `Outer`，导致 EXTEND 目标错误、OVERRIDE 丢失。
+// 基类名不含指针/引用/cv，故只需处理模板实参与空白。
+func BaseClassName(s string) string {
+	return strings.TrimSpace(StripTemplateArgsKeepSuffix(NormalizeTypeText(s)))
+}
+
 // SplitParam 将 "int x" / "const char* s" / "std::vector<int> v" 拆为类型与名称。
 // 名称恒为最后一个 token（若最后一个 token 是合法标识符且前面还有内容）。
 func SplitParam(p string) (typePart, namePart string) {

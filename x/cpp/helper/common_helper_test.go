@@ -49,6 +49,22 @@ func TestBaseTypeNameExpressionType(t *testing.T) {
 	}
 }
 
+// TestBaseClassNameNested 验证嵌套基类保留 :: 限定段（不被截断成外层模板）。
+func TestBaseClassNameNested(t *testing.T) {
+	cases := map[string]string{
+		"Base":                    "Base",
+		"Params<Dtype>":           "Params",
+		"Holder<int>::Callback":   "Holder::Callback",
+		"Outer<T>::Inner<U>":      "Outer::Inner",
+		"Solver<Dtype>::Callback": "Solver::Callback",
+	}
+	for raw, want := range cases {
+		if got := BaseClassName(raw); got != want {
+			t.Errorf("BaseClassName(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
 // TestBaseTypeNameFunctionType 验证函数类型/成员函数指针类型不产出类型名。
 func TestBaseTypeNameFunctionType(t *testing.T) {
 	for _, s := range []string{
