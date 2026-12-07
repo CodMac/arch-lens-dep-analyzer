@@ -274,7 +274,9 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 			return elem
 		}
 		// 可调用对象（operator() 重载 / 函数指针变量）不建模为外部函数调用。
-		if r.lookupLocalVariable(gc, fc, e.node, e.name) != nil {
+		// 仅限非限定调用：限定调用（std::max(...)）按命名空间查找，局部同名
+		// 变量（如 `Dtype max = ...;`）不能遮蔽 `std::max`。
+		if e.recv == nil && r.lookupLocalVariable(gc, fc, e.node, e.name) != nil {
 			return nil
 		}
 		// 构造器调用（T(...) 临时对象）：解析到真实的构造器元素（带参数列表）。

@@ -495,6 +495,8 @@ type expr struct {
 
 已知边界：接收者为外部类型的方法时，返回类型无法解析（无源码符号），链在此处断开并退回短名兜底。
 
+限定调用（`std::max(...)`、`ns::f(...)`）按命名空间/类型作用域查找，局部同名变量（如 `Dtype max = ...;`）**不遮蔽**限定名；仅非限定调用 `f(...)` 才检查局部可调用变量并抑制外部函数兜底。
+
 ### 6.3 typedef / using 别名链
 
 - Collector 记录 `cpp.type.underlying`（底层类型文本）。
@@ -725,6 +727,7 @@ type expr struct {
   | `TestResolverCppExternalChain` | 外部类型链式调用：`s.substr(1).append()` 经内置返回类型表归属 `std::string::append` |
   | `TestResolverCppCondReceiver` | 三元条件表达式接收者：`(pick ? a : b)->value()` / `->data()` 按分支类型解析到 `Box::value` / `Box::data` |
   | `TestResolverCppFuncPtrCall` | 函数指针变量调用：`fp(args)` 按初始化器 `= foo` / `= &foo` 解析到目标函数 |
+  | `TestResolverCppQualifiedCallNotShadowedByLocal` | 限定调用 `std::max(...)` 不受局部同名变量 `max`/`min` 遮蔽，仍解析为外部 `std::max` |
   | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |
   | `TestBinderCppFunctionPointerAlias` | 函数指针别名不退化：`typedef void (*cb_t)(int)` 的别名自身即类型，变量 `type_with_qn` 指向别名 |
   | `TestResolverCppLocalVariableShadowsFunction` | 局部 lambda 变量遮蔽同名函数：`f()` 命中局部 Lambda，不回退其它文件的 `f(Color)` |

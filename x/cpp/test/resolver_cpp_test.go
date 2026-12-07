@@ -815,6 +815,17 @@ func TestResolverCppCondReceiver(t *testing.T) {
 	}
 }
 
+// TestResolverCppQualifiedCallNotShadowedByLocal 限定调用 std::max(...) 不受局部同名变量遮蔽。
+func TestResolverCppQualifiedCallNotShadowedByLocal(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/qual_shadow", "qual_shadow.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	for _, call := range []string{"std::max(lo, min)", "std::max(max, hi)"} {
+		cppAssertResolve(t, gc, fc, cppFindCall(t, root, content, call), model.Call, "std::max", model.Function, true)
+	}
+}
+
 // TestResolverCppThrow 覆盖 throw new T / throw T(...) / throw var。
 func TestResolverCppThrow(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/throw", "throw.cpp")
