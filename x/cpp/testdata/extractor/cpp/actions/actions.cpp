@@ -95,6 +95,11 @@ void assigner(Target *t, int n) {
     (void)local;
 }
 
+/* --- 括号解引用下标赋值：(*p)[0] = v --- */
+void deref_index_assign(int **p, int n) {
+    (*p)[0] = n;
+}
+
 /* --- Use 各形态 --- */
 int user(Target *t, int n) {
     int local = n;

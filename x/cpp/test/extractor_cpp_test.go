@@ -450,6 +450,11 @@ func TestExtractorCppActions(t *testing.T) {
 	if init == nil {
 		t.Errorf("initializer flag not recorded")
 	}
+	// 括号解引用下标赋值 (*p)[0] = v：assignRoot 穿透 parenthesized_expression 找到基对象 p。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Assign && r.Source.QualifiedName == "act::deref_index_assign(int**,int)" &&
+			r.Target.QualifiedName == "act::deref_index_assign(int**,int)::p"
+	})
 
 	// 赋值左值只产 ASSIGN，不产指向自身的 USE（避免重复）。
 	if HasRel(rels, func(r *model.DependencyRelation) bool {

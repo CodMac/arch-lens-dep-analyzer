@@ -1136,8 +1136,14 @@ func assignRoot(node coreast.Node) coreast.Node {
 	cur := node
 	for cur != nil {
 		switch cur.Kind() {
-		case "subscript_expression", "pointer_expression", "parenthesized_expression":
+		case "subscript_expression", "pointer_expression":
 			cur = cur.ChildByFieldName("argument")
+		case "parenthesized_expression":
+			// parenthesized_expression 无字段名，取唯一具名子节点。
+			if cur.NamedChildCount() == 0 {
+				return nil
+			}
+			cur = cur.NamedChild(0)
 		case "call_expression":
 			cur = cur.ChildByFieldName("function")
 		case "field_expression":
