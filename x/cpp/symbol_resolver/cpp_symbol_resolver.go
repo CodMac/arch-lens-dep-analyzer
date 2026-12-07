@@ -2293,6 +2293,34 @@ func (r *SymbolResolver) typeSigOfArg(gc core.GlobalContext, fc core.FileContext
 	if sig, ok := literalTypeSig(node, src); ok {
 		return sig
 	}
+	// 取地址/解引用：normalize 会剥掉 `&`/`*` 以便解析底层变量，但类型推断
+	// 必须保留指针层级，否则 `f(&local)` 的实参被当成值类型，与 `T*` 形参
+	// 不兼容而退化到按个数兜底、选错重载。
+	if node.Kind() == "pointer_expression" {
+		op := ""
+		if o := node.ChildByFieldName("operator"); o != nil {
+			op = strings.TrimSpace(o.Utf8Text(src))
+		}
+		arg := node.ChildByFieldName("argument")
+		sig := r.typeSigOfArg(gc, fc, arg, src)
+		if sig.unknown {
+			return sig
+		}
+		switch op {
+		case "&":
+			sig.ptr++
+			sig.ref = false
+		case "*":
+			if sig.ptr > 0 {
+				sig.ptr--
+			} else if sig.array {
+				sig.array = false
+			} else {
+				return typeSig{unknown: true}
+			}
+		}
+		return sig
+	}
 	e := r.normalize(node, src)
 	if e == nil {
 		return typeSig{unknown: true}

@@ -497,6 +497,12 @@ func TestResolverCppOverloadType(t *testing.T) {
 			r.Source.QualifiedName == "ot::caller_default(const std::string&)" &&
 			r.Target.QualifiedName == "ot::t(const std::string&,int)"
 	})
+	// 取地址实参：&local 推断为 int*，命中 t(int*) 而非个数兜底。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "ot::caller_addr(int)" &&
+			r.Target.QualifiedName == "ot::t(int*)"
+	})
 }
 
 // TestResolverCppUsingNamespace 覆盖 using namespace 与智能指针解包：

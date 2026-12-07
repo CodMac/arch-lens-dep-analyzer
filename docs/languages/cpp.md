@@ -459,7 +459,7 @@ type expr struct {
 
 **重载选择**：候选集按「类型优先、个数兜底」挑选。
 
-1. **实参类型签名**：`callInfo` 收集实参节点与个数。变量/字段取 `cpp.variable.decl_type` / `cpp.field.decl_type`（完整类型，含 `const/*/&/[]`），base 取 `*_type_with_qn`；函数调用取 `cpp.function.return_decl_type`，**外部方法调用**（无源码元数据）查内置返回类型表 `builtinExternalReturnTypes`（如 `s.c_str()` → `const char*`）；字面量按 `const char*` / `int` / `double` / `bool` / `nullptr_t` 推断；下标元素取容器元素类型。most vexing parse 没有 `call_expression`，由 extractor 通过 `ResolveActionWithArgs` 显式透传参数列表节点。
+1. **实参类型签名**：`callInfo` 收集实参节点与个数。变量/字段取 `cpp.variable.decl_type` / `cpp.field.decl_type`（完整类型，含 `const/*/&/[]`），base 取 `*_type_with_qn`；函数调用取 `cpp.function.return_decl_type`，**外部方法调用**（无源码元数据）查内置返回类型表 `builtinExternalReturnTypes`（如 `s.c_str()` → `const char*`）；字面量按 `const char*` / `int` / `double` / `bool` / `nullptr_t` 推断；下标元素取容器元素类型；**取地址/解引用**（`&x` / `*p`）在 `normalize` 剥离运算符之外单独调整指针层级（`&x` 指针 +1、`*p` 指针 −1），否则 `f(&local)` 会被当成值类型而与 `T*` 形参不兼容、退化为个数兜底选错重载。most vexing parse 没有 `call_expression`，由 extractor 通过 `ResolveActionWithArgs` 显式透传参数列表节点。
 2. **形参类型签名**：`cpp.function.parameters` 提供原始文本（保留 cv/指针/引用/数组），`cpp.function.parameters_with_qn` 提供 base QN。声明文件上下文中未限定的 base（如 binder 锚成 `::string` 的 `string`）会按**调用点上下文**用 `lookupTypeAt` 再解析一次，以覆盖跨 TU 的 `using std::string;`。
 3. **评分**：精确匹配 4 分；`T`→`const T&`、`T*`→`const T*`、`T&`→`const T&`、`T[N]`→`T*` 各 3 分；仅 cv 差异 2 分；base 不同直接淘汰；类型未知记 neutral（不淘汰）。**尾部默认形参**：形参个数 ≥ 实参个数即视为候选（元数据不保留 `= default`，合法代码中少传的尾部形参必有默认值），只对已传实参评分；形参个数 < 实参个数明确淘汰。
 4. **选择顺序**：唯一最高分 → 同一函数声明/定义并列时按定义优先 → 否则回退实参个数（定义优先）→ 首个。类型信息全部未知时行为与旧版「按个数」一致。
@@ -696,7 +696,7 @@ type expr struct {
   | `TestResolverChain` | 链式接收者类型传播：`f()->g()` / `a.b.c` / `this->f()->g()` / 自由函数返回值 / 同名方法区分 |
   | `TestResolverCppForms` | 段 1 六种 exprForm：formIdent/formMember/formScoped/formCall/formNew/formCast |
   | `TestResolverCppOverload` | 按实参个数挑选重载（自由函数 + 成员方法，0/1/2 参） |
-  | `TestResolverCppOverloadType` | 类型优先的重载选择：`int` / `const char*` / `std::string`、基类/派生类指针、1/2 参；声明+定义并列按定义优先；跨 TU `using std::string;` 的 `::string` 按调用点再解析；外部方法调用实参（`s.c_str()`）经内置返回类型表推断为 `const char*`；尾部默认形参（`t(const std::string&, int n = 0)` 以 1 实参调用）仍参与类型匹配 |
+  | `TestResolverCppOverloadType` | 类型优先的重载选择：`int` / `const char*` / `std::string`、基类/派生类指针、1/2 参；声明+定义并列按定义优先；跨 TU `using std::string;` 的 `::string` 按调用点再解析；外部方法调用实参（`s.c_str()`）经内置返回类型表推断为 `const char*`；尾部默认形参（`t(const std::string&, int n = 0)` 以 1 实参调用）仍参与类型匹配；取地址实参 `t(&local)` 推断为 `int*` 命中 `t(int*)` 而非个数兜底 |
   | `TestResolverCppInherit` | 继承链查找：直接成员/一级基类/二级基类（菱形）/覆盖命中派生类 |
   | `TestResolverCppFwdDeclDef` | 同 QN 前向声明不遮蔽定义：`Derived::run` 的 `this->value()` 命中 `Base::value()`（前向声明在 derived.h、定义在 base.h） |
   | `TestResolverCppScope` | 相对限定名补全、短名作用域上溯、嵌套类成员、块内遮蔽 |

@@ -23,4 +23,10 @@ void caller_default(const std::string& s) {
   t(s);
 }
 
+// 取地址实参：&local 的静态类型是 int*，应命中 t(int*)，
+// 不能因剥掉 `&` 后按值类型不兼容而退化为个数兜底。
+void caller_addr(int local) {
+  t(&local);
+}
+
 } // namespace ot
