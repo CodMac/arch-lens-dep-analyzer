@@ -505,39 +505,34 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 	if pl == nil || pl.NamedChildCount() == 0 {
 		return nil, nil, false
 	}
-	// 单参数形态：T x(Y(a)); —— 参数是「返回 Y、接收 a」的函数类型。
+	// 单参数转换表达式形态：T x(Y(a)); —— 参数是「返回 Y、接收 a」的函数类型。
+	// 不匹配时继续走下方「裸标识符参数」分支（T x(a); 在块作用域实为变量构造）。
 	if pl.NamedChildCount() == 1 {
 		p := pl.NamedChild(0)
-		if p == nil || p.Kind() != "parameter_declaration" {
-			return nil, nil, false
-		}
-		t := p.ChildByFieldName("type")
-		if t == nil {
-			return nil, nil, false
-		}
-		switch t.Kind() {
-		case "type_identifier", "qualified_identifier", "template_type":
-		default:
-			return nil, nil, false
-		}
-		var afd coreast.Node
-		for i := 0; i < p.NamedChildCount(); i++ {
-			if ch := p.NamedChild(i); ch != nil && ch.Kind() == "abstract_function_declarator" {
-				afd = ch
-				break
+		if p != nil && p.Kind() == "parameter_declaration" {
+			t := p.ChildByFieldName("type")
+			if t != nil {
+				switch t.Kind() {
+				case "type_identifier", "qualified_identifier", "template_type":
+					var afd coreast.Node
+					for i := 0; i < p.NamedChildCount(); i++ {
+						if ch := p.NamedChild(i); ch != nil && ch.Kind() == "abstract_function_declarator" {
+							afd = ch
+							break
+						}
+					}
+					if afd != nil {
+						apl := afd.ChildByFieldName("parameters")
+						if apl != nil && apl.NamedChildCount() > 0 {
+							return t, apl, true
+						}
+					}
+				}
 			}
 		}
-		if afd == nil {
-			return nil, nil, false
-		}
-		apl := afd.ChildByFieldName("parameters")
-		if apl == nil || apl.NamedChildCount() == 0 {
-			return nil, nil, false
-		}
-		return t, apl, true
 	}
-	// 多参数形态：T x(a, b, c); —— tree-sitter 把「全为裸标识符」的实参解析成
-	// 无名参数列表（每个 parameter_declaration 只有一个 type_identifier）。
+	// 裸标识符参数形态：T x(a); / T x(a, b, c); —— tree-sitter 把「全为裸标识符」
+	// 的实参解析成无名参数列表（每个 parameter_declaration 只有一个 type_identifier）。
 	// 该形态在块作用域实为变量构造；文件/类作用域的同形写法是函数原型，不重分类。
 	decl := fd.Parent()
 	if decl == nil || decl.Kind() != "declaration" || !inBlockScope(decl) {

@@ -140,9 +140,10 @@ per-TU 可见性由 `core.FileVisibility` 提供：`x/cpp/context` 的 `VisibleD
 
 ### 2.3.3 most vexing parse（变量构造 vs 函数声明）
 
-`T x(Y(a, b));` 在块/文件作用域按 C++ 消歧规则实为**变量构造**（`x` 用 `Y(a, b)` 初始化），但 tree-sitter 会解析为函数声明。`helper.VexingInit` 识别两种形态：
+`T x(Y(a, b));` 在块/文件作用域按 C++ 消歧规则实为**变量构造**（`x` 用 `Y(a, b)` 初始化），但 tree-sitter 会解析为函数声明。`helper.VexingInit` 识别三种形态：
 
 - **单参数函数类型**：唯一参数是「返回 `Y`、接收 `a,b` 的函数类型」——参数类型是具名类型（`type_identifier`/`qualified_identifier`/`template_type`）且带**非空** `abstract_function_declarator`。
+- **单参数裸标识符**：`T x(a);` 的唯一参数是裸 `type_identifier`（无声明器），实为用变量 `a` 构造 `x`（如 `std::ifstream f(file);`、`vector<mwSize> dims(num_axes);`）。仅在**块作用域**成立，且声明类型必须是具名类型。
 - **多参数全裸标识符**：`T x(a, b, c);` 的每个参数都是裸 `type_identifier`（无声明器）。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
 
 - Collector 在 `declaration` 中把此类声明器重分类为 `VARIABLE`；`decl_type` 只取基类型，不含初始化器文本。类体内不允许括号初始化成员，故 `field_declaration` 不重分类。
@@ -483,7 +484,7 @@ type expr struct {
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
 | 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc`。下标元素同理：`vector<shared_ptr<Blob>> v; v[i]->m()` 解包到 `Blob::m`，`v[i].reset()` 仍是 `shared_ptr::reset` |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
-| `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
+| `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，含尾部默认形参——形参个数 ≥ 实参个数即候选，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
 | `[](int v){...}(3)` 立即调用 lambda | 段 1 保留 lambda 节点，段 2 直接命中对应 Lambda 元素 |
 
 解析顺序：段 1 已把接收者折叠为 `expr` 子树，段 2 的 `typeOf` 直接递归该子树；仅当接收者以纯文本形式（`formText`，公开 SPI 传入 `receiver` 字符串）出现时才走文本匹配（`this` / 类型名 / 简单变量）。裸标识符作接收者时**变量优先于同名类型**（`obj.method()` 语义）。
@@ -656,7 +657,7 @@ type expr struct {
   | `TestExtractorContainNamespace` | namespace 层级拓扑 |
   | `TestExtractorCppStructural` | 全形态：Import（项目内/系统/嵌套路径）、Contain（File/Namespace/类/函数 + 去重）、Extend（单/多继承 + 嵌套基类 `Holder<int>::Callback` 不被截断为 `Holder`）、Parameter/Return（源码类型 + void 不产）、TypeArg（字段/局部/全局 + 模板实参 + 基本类型不产）、Override（派生方法 → 嵌套基类方法） |
   | `TestBaseClassNameNested` | 基类名归一化 `BaseClassName`：`Params<Dtype>` → `Params`、`Holder<int>::Callback` → `Holder::Callback`、`Outer<T>::Inner<U>` → `Outer::Inner` |
-  | `TestExtractorCppActions` | 全形态：Call（自由/重载/命名空间限定/成员/指针成员/静态/const/operator()）、Create+构造器 CALL、Cast（C 风格 + 四种显式转换 + (void) 抑制）、Assign（初始化/赋值/字段/复合 + Mores）、Use（字段/变量/类内默认成员初始化值）、Throw（new/T(...)/var 三形态） |
+  | `TestExtractorCppActions` | 全形态：Call（自由/重载/命名空间限定/成员/指针成员/静态/const/operator()）、Create+构造器 CALL（含尾部默认形参 `new TailCtor(1)` → `TailCtor(int,int)`、单参数 vexing `SingleThing single(mvp_count)`）、Cast（C 风格 + 四种显式转换 + (void) 抑制）、Assign（初始化/赋值/字段/复合 + Mores）、Use（字段/变量/类内默认成员初始化值）、Throw（new/T(...)/var 三形态） |
   | `TestExtractorCppCapture` | 值捕获/引用捕获/全捕获/嵌套 lambda/赋值推导/无捕获不产/lambda 内部变量不捕获/去重 |
   | `TestExtractorCppImplLink` | 1 头多源、签名、类外定义、static 不配对、只声明不配对、类内 inline 不配对 |
   | `TestExtractorCppFriend` | `friend class` / `friend` 函数 → FRIEND 关系（宿主类 → 友元类型/函数） |

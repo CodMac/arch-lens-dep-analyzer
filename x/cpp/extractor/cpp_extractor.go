@@ -967,22 +967,37 @@ func (ac *actionCtx) constructorOf(t *model.CodeElement, argc int) *model.CodeEl
 }
 
 // pickConstructorOverload 按实参个数挑选构造器（定义优先，其次声明）。
+// 尾部默认形参：形参个数 ≥ 实参个数仍为候选（元数据不保留 `= default`），
+// 优先精确个数，其次取形参最少的多形参候选。
 func pickConstructorOverload(entries []*core.DefinitionEntry, argc int) *core.DefinitionEntry {
-	var fallback *core.DefinitionEntry
+	var exact, tail *core.DefinitionEntry
+	tailParams := 0
 	for _, e := range entries {
 		params, _ := e.Element.Extra.Mores[constants.FunctionParameters].([]string)
-		if len(params) != argc {
+		n := len(params)
+		if n == argc {
+			if e.Element.Kind != model.MethodDecl {
+				return e
+			}
+			if exact == nil {
+				exact = e
+			}
 			continue
 		}
-		if e.Element.Kind != model.MethodDecl {
-			return e
-		}
-		if fallback == nil {
-			fallback = e
+		if n > argc {
+			better := tail == nil || n < tailParams ||
+				(n == tailParams && e.Element.Kind != model.MethodDecl && tail.Element.Kind == model.MethodDecl)
+			if better {
+				tail = e
+				tailParams = n
+			}
 		}
 	}
-	if fallback != nil {
-		return fallback
+	if exact != nil {
+		return exact
+	}
+	if tail != nil {
+		return tail
 	}
 	// 无参数信息：定义优先，否则首个。
 	for _, e := range entries {

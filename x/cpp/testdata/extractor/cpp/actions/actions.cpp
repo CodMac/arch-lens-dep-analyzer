@@ -54,6 +54,15 @@ Widget *maker() {
     return a;
 }
 
+/* --- 构造器尾部默认形参：new T(a) 应选中 T(int,int=0) --- */
+struct TailCtor {
+    TailCtor(int a, int b = 0) : x(a), y(b) {}
+    int x;
+    int y;
+};
+
+TailCtor *tail_maker() { return new TailCtor(1); }
+
 /* --- Cast 各形态 --- */
 void caster(void *raw, Base *bp) {
     Target *c1 = (Target *)raw;            // C 风格
@@ -146,6 +155,18 @@ void vexing_multi_caller() {
     int mvp_right = 2;
     MultiThing thing(mvp_left, mvp_right);
     (void)thing;
+}
+
+/* --- 单参数裸标识符 most vexing parse：T x(a); 实为变量构造，产构造器 CALL 与实参 USE --- */
+struct SingleThing {
+    explicit SingleThing(int a) : x(a) {}
+    int x;
+};
+
+void vexing_single_caller() {
+    int mvp_count = 3;
+    SingleThing single(mvp_count);
+    (void)single;
 }
 
 } // namespace act

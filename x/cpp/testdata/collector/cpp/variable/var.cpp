@@ -77,3 +77,9 @@ struct MultiHolder { MultiHolder(int, int); };
 void multi_user(int a, int b) {
     MultiHolder mh(a, b);
 }
+
+/* 单参数裸标识符 most vexing parse：T x(a); 在块作用域实为变量构造 */
+struct SingleHolder { SingleHolder(int); };
+void single_user(int count) {
+    SingleHolder sh(count);
+}

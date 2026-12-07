@@ -860,6 +860,11 @@ func TestCollectorCppVariable(t *testing.T) {
 	AssertMores(t, gc, "multi_user(int,int)::mh", constants.VariableRawType, "MultiHolder")
 	AssertMores(t, gc, "multi_user(int,int)::mh", constants.VariableDeclType, "MultiHolder")
 
+	// 单参数裸标识符 most vexing parse：T x(a); 实为变量构造，不是函数声明
+	AssertDef(t, gc, "single_user(int)::sh", model.Variable)
+	AssertNoKind(t, gc, "single_user(int)::sh", model.FunctionDecl)
+	AssertMores(t, gc, "single_user(int)::sh", constants.VariableRawType, "SingleHolder")
+
 	// 结构化绑定：每个绑定名各产一个变量
 	AssertDef(t, gc, "var_user(int)::sb_first", model.Variable)
 	AssertDef(t, gc, "var_user(int)::sb_second", model.Variable)
@@ -2575,6 +2580,11 @@ var cppElementInventory = map[string][]string{
 		"VARIABLE|multi_user(int,int)::a|collector/cpp/variable/var.cpp",
 		"VARIABLE|multi_user(int,int)::b|collector/cpp/variable/var.cpp",
 		"VARIABLE|multi_user(int,int)::mh|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|SingleHolder::SingleHolder(int)|collector/cpp/variable/var.cpp",
+		"FUNCTION|single_user(int)|collector/cpp/variable/var.cpp",
+		"STRUCT|SingleHolder|collector/cpp/variable/var.cpp",
+		"VARIABLE|single_user(int)::count|collector/cpp/variable/var.cpp",
+		"VARIABLE|single_user(int)::sh|collector/cpp/variable/var.cpp",
 		"SCOPE_BLOCK|var_user(int)::block$1|collector/cpp/variable/var.cpp",
 		"STRUCT|Holder|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_aligned|collector/cpp/variable/var.cpp",

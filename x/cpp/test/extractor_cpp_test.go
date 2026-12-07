@@ -503,6 +503,22 @@ func TestExtractorCppActions(t *testing.T) {
 				r.Target.QualifiedName == arg
 		})
 	}
+
+	// --- 单参数裸标识符 most vexing parse：T x(a); 产构造器 CALL 与实参 USE ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::vexing_single_caller()" &&
+			r.Target.QualifiedName == "act::SingleThing::SingleThing(int)"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::vexing_single_caller()" &&
+			r.Target.QualifiedName == "act::vexing_single_caller()::mvp_count"
+	})
+
+	// --- 构造器尾部默认形参：new TailCtor(1) 选中 TailCtor(int,int=0) ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::tail_maker()" &&
+			r.Target.QualifiedName == "act::TailCtor::TailCtor(int,int)"
+	})
 }
 
 // TestExtractorCppCapture Lambda 捕获推导全形态。
