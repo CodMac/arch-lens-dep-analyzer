@@ -494,6 +494,7 @@ type expr struct {
 
 - Collector 记录 `cpp.type.underlying`（底层类型文本）。
 - **using 声明优先于别名展开**：`using ns::T; T x;` 先按 using 目标限定名解析，再展开别名链。否则全局短名别名（其它文件的同名 typedef）会抢先命中，把 using 引入的外部类型错误绑定到源码类型。
+- **前导 `::` 的 using 声明**：`using ::ns::T;` 中 tree-sitter 把外层 `qualified_identifier` 的 `name` 字段解析为内层限定名（`ns::T`），Collector 取最后一段作为短名、并去掉目标前导 `::`（`ns::T`）。否则别名不注册，裸名 `T` 会退化为全局短名命中其它文件的同名类型（如 gtest 的 `proto2::Message` 遮蔽 `google::protobuf::Message`）。
 - Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
 - **模板别名退化保护**：`template<class T> using Vec = T*;` 的底层展开为模板变量 `T`（无意义），此时保留别名自身 QN（`Vec`）而非 `T`。
@@ -725,6 +726,7 @@ type expr struct {
   | `TestBinderCppMultiWordPrimitive` | 多词基本类型（`unsigned long long` 等）识别为 PRIMITIVE，`volatile` 剥离 |
   | `TestBinderCppTemplateParamNoAlias` | 模板类型参数（`Dtype` 等多字符名）不绑定同名 typedef，`*_with_qn` 保留裸名 |
   | `TestBinderCppTransitiveUsing` | 传递 include 的命名空间感知 using（`using std::string;` 位于 `namespace caffe`）参与类型解析 |
+  | `TestBinderCppGlobalUsing` | 前导 `::` 的 using 声明（`using ::google::protobuf::Message;`）正确注册短名，裸名不退化命中其它文件的同名类型 |
 
 - 包级单元测试（不依赖完整流水线）：
   - `x/cpp/cpp_parser_test.go`：`TestParseFileNormalizesCRLF`（CRLF/LF 归一）、`TestParseFileRecoversShiftMacroCall`（「裸调用 + 换行 + `<<`」歧义恢复，且源码/行号不变）、`TestParseFileRecoversDtorTemplateArgs`（类外析构定义带模板实参恢复，且源码不变）。

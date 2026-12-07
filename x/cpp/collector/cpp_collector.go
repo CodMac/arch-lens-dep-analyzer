@@ -829,6 +829,13 @@ func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileCon
 	}
 	name := strings.TrimSpace(nameNode.Utf8Text(src))
 	target := strings.TrimSpace(qual.Utf8Text(src))
+	// 前导 `::` 全局限定（`using ::ns::T;`）：tree-sitter 把外层
+	// qualified_identifier 的 name 字段解析为内层限定名（`ns::T`），
+	// 需取最后一段作为短名；目标 QN 去掉前导 `::`，与源码内 QN 形式一致。
+	target = strings.TrimPrefix(target, "::")
+	if i := strings.LastIndex(name, helper.QNSep); i >= 0 {
+		name = name[i+len(helper.QNSep):]
+	}
 	if name == "" || target == "" {
 		return
 	}

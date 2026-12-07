@@ -139,6 +139,22 @@ func TestBinderCppTransitiveUsing(t *testing.T) {
 	AssertMores(t, gc, "caffe::Blob::shape_string() const", constants.FunctionReturnTypeWithQN, "std::string")
 }
 
+// TestBinderCppGlobalUsing 前导 `::` 的 using 声明（`using ::ns::T;`）：
+// tree-sitter 把外层 qualified_identifier 的 name 字段解析为内层限定名（`ns::T`），
+// 需取最后一段作为短名并去掉目标前导 `::`；否则别名不注册，裸名 T 会退化为
+// 全局短名命中其它文件的同名类型（如 gtest 的 proto2::Message）。
+func TestBinderCppGlobalUsing(t *testing.T) {
+	paths := ResolvePaths(t, "binder/cpp/global_using", "*.h")
+	gc, rels := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "caffe::use(Message*)", constants.FunctionParametersWithQN,
+		[]string{"google::protobuf::Message m"})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Parameter && r.Source.QualifiedName == "caffe::use(Message*)" &&
+			r.Target.QualifiedName == "google::protobuf::Message" && r.Target.IsFormExternal
+	})
+}
+
 // TestBinderCppNestedForwardDecl 类内前向声明（class Opaque;）应保留为 Class 元素，
 // 字段类型 Opaque* 按 owner 词法作用域解析到 FwdOnly::Opaque。
 func TestBinderCppNestedForwardDecl(t *testing.T) {
