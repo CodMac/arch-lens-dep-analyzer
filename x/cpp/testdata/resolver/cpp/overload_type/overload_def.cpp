@@ -14,4 +14,7 @@ void g(Derived*) {}
 void h(int) {}
 void h(int, int) {}
 
+void q(const char*) {}
+void q(const std::string&) {}
+
 } // namespace ot

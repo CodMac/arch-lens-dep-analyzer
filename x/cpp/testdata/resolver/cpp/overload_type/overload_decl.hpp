@@ -19,6 +19,10 @@ void g(Derived*);
 void h(int);
 void h(int, int);
 
+// 实参为外部方法调用（s.c_str() → const char*），验证内置返回类型表参与重载选择。
+void q(const char*);
+void q(const std::string&);
+
 } // namespace ot
 
 #endif // OVERLOAD_DECL_HPP_

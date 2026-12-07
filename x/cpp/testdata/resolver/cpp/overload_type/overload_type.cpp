@@ -13,4 +13,9 @@ void caller(int i, const char* s, const std::string& str, Derived* d, Base* b) {
   h(1, 2);
 }
 
+// 外部方法调用作实参：s.c_str() 的类型取自内置返回类型表（const char*）。
+void caller_external(const std::string& s) {
+  q(s.c_str());
+}
+
 } // namespace ot

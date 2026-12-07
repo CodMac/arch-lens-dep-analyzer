@@ -484,6 +484,13 @@ func TestResolverCppOverloadType(t *testing.T) {
 			r.Source.QualifiedName == "use_cross_tu_using(const std::string&)" &&
 			r.Target.QualifiedName == "ot2::k(const string&)"
 	})
+	// 外部方法调用作实参：s.c_str() 按内置返回类型表推断为 const char*，
+	// 从而命中 q(const char*) 而非退化为个数兜底选到 q(const std::string&)。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "ot::caller_external(const std::string&)" &&
+			r.Target.QualifiedName == "ot::q(const char*)"
+	})
 }
 
 // TestResolverCppUsingNamespace 覆盖 using namespace 与智能指针解包：

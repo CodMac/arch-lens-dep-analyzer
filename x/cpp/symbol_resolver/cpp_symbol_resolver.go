@@ -2312,7 +2312,18 @@ func (r *SymbolResolver) typeSigOfExpr(gc core.GlobalContext, fc core.FileContex
 		return parseTypeSig(fullDeclTypeText(v), baseQNText(v))
 	case formCall:
 		fn := r.resolveFunc(gc, fc, e)
-		if fn == nil || fn.Extra == nil {
+		if fn == nil {
+			return typeSig{unknown: true}
+		}
+		// 外部方法无源码元数据，查内置返回类型表恢复实参类型推断
+		// （如 `f(s.c_str())` 按 `const char*` 选择重载，而非退化为个数兜底）。
+		if fn.IsFormExternal {
+			if text, ok := builtinExternalReturnTypes[fn.QualifiedName]; ok {
+				return parseTypeSig(text, "")
+			}
+			return typeSig{unknown: true}
+		}
+		if fn.Extra == nil {
 			return typeSig{unknown: true}
 		}
 		full, _ := fn.Extra.Mores[constants.FunctionReturnDeclType].(string)
