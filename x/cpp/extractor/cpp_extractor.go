@@ -668,8 +668,17 @@ func (ac *actionCtx) walk(node coreast.Node) {
 		return
 	}
 	ac.process(node)
+	// 显式转换的模板实参是类型而非运行时表达式。tree-sitter 会把
+	// `static_cast<void (A::*)(const string&)>` 里的成员函数指针类型
+	// 解析成嵌套 call_expression（`void (A::*)`），若继续下钻会产出
+	// 指向 `void`/`int` 等基本类型的幻影 CALL。
+	skipTemplateArgs := node.Kind() == "template_function" && isCastCall(node, *ac.fCtx.SourceBytes())
 	for i := 0; i < node.ChildCount(); i++ {
-		ac.walk(node.Child(i))
+		ch := node.Child(i)
+		if skipTemplateArgs && ch != nil && ch.Kind() == "template_argument_list" {
+			continue
+		}
+		ac.walk(ch)
 	}
 }
 

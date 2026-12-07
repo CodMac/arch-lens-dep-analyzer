@@ -74,6 +74,15 @@ void caster(void *raw, Base *bp) {
     (void)c1; (void)c2; (void)c3; (void)c4; (void)c5;
 }
 
+/* --- 成员函数指针类型转换：类型内的 call_expression 不得产幻影 CALL --- */
+void member_cast(Target *t) {
+    int (Target::*getter)() const = &Target::get;
+    void (Target::*setter)(int) = &Target::set;
+    (void)static_cast<int (Target::*)() const>(getter);
+    (void)static_cast<void (Target::*)(int)>(setter);
+    (void)t;
+}
+
 /* --- Assign 各形态 --- */
 void assigner(Target *t, int n) {
     int local = n;                         // 初始化

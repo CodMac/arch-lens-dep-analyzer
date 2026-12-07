@@ -406,6 +406,16 @@ func TestExtractorCppActions(t *testing.T) {
 	}) {
 		t.Errorf("(void)x should not produce CAST")
 	}
+	// 成员函数指针类型转换：类型内的 call_expression 不得产指向基本类型的幻影 CALL
+	for _, prim := range []string{"void", "int"} {
+		prim := prim
+		if HasRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == "act::member_cast(Target*)" &&
+				r.Target.QualifiedName == prim
+		}) {
+			t.Errorf("member-function-pointer cast should not produce CALL to %q", prim)
+		}
+	}
 
 	// --- Assign：初始化 / 赋值 / 字段赋值 / 复合赋值 ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
