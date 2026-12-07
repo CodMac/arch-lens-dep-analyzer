@@ -860,6 +860,18 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 	if e == nil {
 		return nil
 	}
+	// 三元条件表达式接收者（(cond ? a : b)->m()）：取两个分支中可解析的静态类型。
+	// 典型形态 `(bottom.size() > 1 ? bottom[1] : blobs_[0].get())->cpu_data()`。
+	if e.node != nil && e.node.Kind() == "conditional_expression" {
+		for _, field := range []string{"consequence", "alternative"} {
+			if b := e.node.ChildByFieldName(field); b != nil {
+				if t := r.typeOf(gc, fc, r.normalize(b, *fc.SourceBytes())); t != nil {
+					return t
+				}
+			}
+		}
+		return nil
+	}
 	switch e.form {
 	case formNew, formCast:
 		if e.typeText == "" {

@@ -800,6 +800,21 @@ func TestResolverCppCast(t *testing.T) {
 	})
 }
 
+// TestResolverCppCondReceiver 三元条件表达式接收者按分支类型解析成员调用。
+func TestResolverCppCondReceiver(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/cond_recv", "cond_recv.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	cases := []struct{ call, want string }{
+		{"(pick ? a : b)->value()", "cr::Box::value() const"},
+		{"(pick ? a : b)->data()", "cr::Box::data()"},
+	}
+	for _, c := range cases {
+		cppAssertResolve(t, gc, fc, cppFindCall(t, root, content, c.call), model.Call, c.want, "", false)
+	}
+}
+
 // TestResolverCppThrow 覆盖 throw new T / throw T(...) / throw var。
 func TestResolverCppThrow(t *testing.T) {
 	gc, path := cppResolveGroup(t, "resolver/cpp/throw", "throw.cpp")

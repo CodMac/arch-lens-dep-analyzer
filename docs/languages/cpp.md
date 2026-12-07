@@ -479,6 +479,7 @@ type expr struct {
 | `makeL1(h)->g()` | 同上，自由函数返回值作接收者 |
 | `this->f()->g()` | `this` → 所属类，后续段按调用/字段继续传播 |
 | `*p` / `(expr)` | 归一化阶段剥去解引用/括号后递归 |
+| `(cond ? a : b)->m()` | 三元条件表达式接收者：依次尝试 `consequence` / `alternative` 分支的静态类型（两分支同类型时即该类型），如 `(bottom.size() > 1 ? bottom[1] : blobs_[0].get())->cpu_data()` → `Blob::cpu_data` |
 | `arr[i]` / `f()[0]` | 保留 `formSubscript`；静态类型取容器元素类型（`vector<T>`→`T`，`map<K,V>`→`V`）。容器原始类型文本取自变量声明或函数 `return_decl_type`（含模板实参），否则 `type_with_qn` 已剥离实参无法解包 |
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
@@ -722,6 +723,7 @@ type expr struct {
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |
   | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run`；`p.reset()`/`p.get()`/`p.use_count()`（`.`）命中包装类型 `std::shared_ptr::*`，不解包到 `Svc`；下标元素 `v[0]->run()` 解包、`v[0].reset()` 不解包 |
   | `TestResolverCppExternalChain` | 外部类型链式调用：`s.substr(1).append()` 经内置返回类型表归属 `std::string::append` |
+  | `TestResolverCppCondReceiver` | 三元条件表达式接收者：`(pick ? a : b)->value()` / `->data()` 按分支类型解析到 `Box::value` / `Box::data` |
   | `TestResolverCppFuncPtrCall` | 函数指针变量调用：`fp(args)` 按初始化器 `= foo` / `= &foo` 解析到目标函数 |
   | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |
   | `TestBinderCppFunctionPointerAlias` | 函数指针别名不退化：`typedef void (*cb_t)(int)` 的别名自身即类型，变量 `type_with_qn` 指向别名 |
