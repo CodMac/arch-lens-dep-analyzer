@@ -305,6 +305,12 @@ func TestExtractorCppMacroUse(t *testing.T) {
 				r.Target.Kind == model.Macro
 		})
 	}
+	// 函数式宏名裸用（无 `(`）不是宏调用，不应产 USE。
+	for _, r := range rels {
+		if r.Target != nil && r.Target.QualifiedName == "FUNC_ONLY" {
+			t.Fatalf("函数式宏裸用不应产关系，得到 %s -> %s", r.Type, r.Target.QualifiedName)
+		}
+	}
 }
 
 // TestExtractorCppActions Call / Create / Cast / Assign / Use / Throw 全形态。

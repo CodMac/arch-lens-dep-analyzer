@@ -207,7 +207,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
 | Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x` 与 `static_cast<T>(x)`；`(void)x` 抑制形态不产。显式转换的模板实参是**类型**而非运行时表达式，`walk` 跳过其 `template_argument_list`，避免 tree-sitter 把成员函数指针类型 `void (A::*)(const string&)` 解析成嵌套 `call_expression` 后产出指向 `void`/`int` 等基本类型的幻影 CALL |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
-| Use | `identifier` / `field_expression` / `qualified_identifier` / `field_declaration.default_value` | 变量/字段/枚举常量读取；类内默认成员初始化值（`static const T x = Enum::V;`）按字段为源产 USE，`type`/`declarator` 不产 |
+| Use | `identifier` / `field_expression` / `qualified_identifier` / `field_declaration.default_value` | 变量/字段/枚举常量读取；类内默认成员初始化值（`static const T x = Enum::V;`）按字段为源产 USE，`type`/`declarator` 不产。裸标识符解析不到源码符号时，仅回退匹配**对象式宏**（`cpp.macro.is_function_like=false`）；函数式宏名后无 `(` 不是宏调用，避免同名函数式宏（如 gtest `TEST`）被误判为使用 |
 | Throw | `throw_statement` | 异常类型（`throw new T` / `throw T(...)` / `throw var`） |
 | Capture | 由 Lambda 的 USE/ASSIGN 推导 | 目标为 Lambda 作用域外的局部变量 |
 
@@ -666,7 +666,7 @@ type expr struct {
   | `TestExtractorCppModule` | C++20 模块导入合成 IMPORT（`cpp.rel.import.is_module` / `is_export`） |
   | `TestExtractorCppNamespaceAliasType` | 命名空间别名前缀参与类型解析（`alias_ns::inner::Deep` → `outer::middle::inner::Deep`，TYPE_ARG + 成员 USE） |
   | `TestExtractorCppTypeArgScope` | 字段 TYPE_ARG 按使用位置作用域解析：嵌套同名类型 `Payload` 命中最近的 `Outer::Inner::Payload` |
-  | `TestExtractorCppMacroUse` | 宏不展开，但函数式/对象式宏的使用链接为 `USE → MACRO` |
+  | `TestExtractorCppMacroUse` | 宏不展开，但函数式/对象式宏的使用链接为 `USE → MACRO`；函数式宏名裸用（无 `(`）不产 USE |
   | `TestExtractorCppOperatorOverload` | 成员二元运算符重载：`a + b` → `T::operator+`；内置类型运算不产 CALL |
   | `TestExtractorCppFreeOperator` | 自由函数二元运算符重载：`a + b` → `operator+(A, B)`（2 形参、形参类型近似匹配操作数） |
   | `TestExtractorCppStackCtorCall` | 栈对象构造 `T x(args)` / `T x{args}` → 构造器 CALL（按实参个数选重载） |

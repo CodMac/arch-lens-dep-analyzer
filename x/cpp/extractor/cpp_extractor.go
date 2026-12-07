@@ -874,6 +874,20 @@ func (ac *actionCtx) lookupMacro(node coreast.Node) *model.CodeElement {
 	return nil
 }
 
+// lookupObjectMacro 按短名查找对象式宏（排除函数式宏）。
+// 裸标识符使用位置只可能是对象式宏：函数式宏名后无 `(` 时不是宏调用，
+// 否则同名函数式宏（如 gtest 的 TEST）会被误判为使用。
+func (ac *actionCtx) lookupObjectMacro(node coreast.Node) *model.CodeElement {
+	m := ac.lookupMacro(node)
+	if m == nil {
+		return nil
+	}
+	if fn, _ := m.GetMores()[constants.MacroIsFunctionLike].(bool); fn {
+		return nil
+	}
+	return m
+}
+
 // emitCallTemplateArgs 提取调用表达式模板实参的类型依赖（make_shared<Foo>() → TYPE_ARG Foo）。
 func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.Node) {
 	fn = callTemplateName(fn)
@@ -1584,7 +1598,7 @@ func (ac *actionCtx) handleUse(node coreast.Node) {
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, node, model.Use)
 	if target == nil {
 		// 对象式宏的使用：链接到 MACRO 元素。
-		if m := ac.lookupMacro(node); m != nil {
+		if m := ac.lookupObjectMacro(node); m != nil {
 			ac.add(model.Use, source, m, node, map[string]interface{}{
 				constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
 				constants.RelAstKind: "identifier",
