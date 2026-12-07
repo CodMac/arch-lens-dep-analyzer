@@ -1167,3 +1167,47 @@ func TestExtractorCppNamespaceAliasType(t *testing.T) {
 			r.Target.QualifiedName == "outer::middle::inner::Deep::d"
 	})
 }
+
+// TestExtractorCppCondDupDefinition 条件编译两分支对同一方法各定义一次：
+// 两个分支的顶层动作关系都要产出，但结构性关系（PARAMETER）只产一份。
+func TestExtractorCppCondDupDefinition(t *testing.T) {
+	paths := ResolveTree(t, "extractor/cpp/cond_dup")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+	const setupQN = "cd::Thing::setup(int)"
+
+	// 两分支各自的 CALL 都要出现（helper_a / helper_b 为外部函数）。
+	for _, name := range []string{"helper_a", "helper_b"} {
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call &&
+				r.Source.QualifiedName == setupQN &&
+				r.Target.QualifiedName == name && r.Target.IsFormExternal
+		})
+	}
+
+	// 两分支各自对 value_ 的赋值都保留（位置不同）。
+	assignLines := map[int]bool{}
+	for _, r := range ec.Relations {
+		if r.Type == model.Assign &&
+			r.Source.QualifiedName == setupQN &&
+			r.Target.QualifiedName == "cd::Thing::value_" && r.Location != nil {
+			assignLines[r.Location.StartLine] = true
+		}
+	}
+	if len(assignLines) != 2 {
+		t.Errorf("ASSIGN(value_) distinct lines = %d (%v), want 2 (both branches)", len(assignLines), assignLines)
+	}
+
+	// 结构性 PARAMETER 不随重复定义条目翻倍：类内声明 + 一个定义各一份，
+	// 若两个分支定义各产一份则会是 3。
+	paramCount := 0
+	for _, r := range ec.Relations {
+		if r.Type == model.Parameter &&
+			r.Source.QualifiedName == setupQN &&
+			r.Target.QualifiedName == "int" {
+			paramCount++
+		}
+	}
+	if paramCount != 2 {
+		t.Errorf("PARAMETER(setup -> int) count = %d, want 2 (decl + one definition, not per branch)", paramCount)
+	}
+}

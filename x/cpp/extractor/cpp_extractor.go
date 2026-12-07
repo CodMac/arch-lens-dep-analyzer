@@ -233,11 +233,20 @@ func (idx *fileIncludeIndex) lookup(raw, fromFile string) *model.CodeElement {
 // extractStructural 提取 Extend/Parameter/Return/TypeArg。
 func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalContext) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
+	// 条件编译两分支可对同一 QN+Kind 各注册一个定义条目（供动作区间索引把
+	// 两个 AST 节点都映射到该元素）。结构性关系按元素身份产出，同 QN+Kind
+	// 的重复条目只处理首个，避免签名/继承/类型依赖关系成倍重复。
+	seenElem := make(map[string]bool)
 	for _, entry := range fCtx.Definitions() {
 		elem := entry.Element
 		if elem.Extra == nil {
 			continue
 		}
+		elemKey := elem.QualifiedName + "|" + string(elem.Kind)
+		if seenElem[elemKey] {
+			continue
+		}
+		seenElem[elemKey] = true
 		mores := elem.Extra.Mores
 
 		// 继承（C++ base_class_clause）

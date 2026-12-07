@@ -106,6 +106,16 @@ type FileIndexPolicy interface {
 	IsDefinition(entry *DefinitionEntry) bool
 }
 
+// DuplicateDefinitionKeeper 是语言可选能力：同键（QN+Kind）已存在时，
+// 是否仍把新条目保留在**文件内定义列表**中。
+//
+// 仅用于文件内区间索引（如 C/C++ 条件编译同一函数在两个分支各定义一次时，
+// 让两个 AST 节点都能映射到同一元素、各自产出动作关系）；全局索引与导出
+// 仍按 QN+Kind+Path 去重，不会产生重复元素。
+type DuplicateDefinitionKeeper interface {
+	KeepDuplicateDefinition(old, new *DefinitionEntry) bool
+}
+
 // BaseFileContext 是 FileContext 的通用实现：提供索引/去重等语言无关机制。
 // 语言实现内嵌本结构复用基础能力，可按需覆盖方法。
 type BaseFileContext struct {
@@ -212,6 +222,14 @@ func (fc *BaseFileContext) AddDefinition(def *DefinitionEntry) {
 					}
 				}
 			}
+		} else if keeper, ok := fc.policy.(DuplicateDefinitionKeeper); ok && keeper.KeepDuplicateDefinition(old, def) {
+			// 同键的第二个定义（如条件编译两分支各定义一次）：保留为独立条目，
+			// 供文件内区间索引把两个 AST 节点都映射到该元素；declDefIndex 仍指向
+			// 首个条目，声明→定义替换语义不受影响，全局索引/导出按 QN+Kind+Path 去重。
+			fc.definitions = append(fc.definitions, def)
+			fc.shortNameMap[def.Element.Name] = append(fc.shortNameMap[def.Element.Name], def)
+			fc.qualifiedNameMap[def.Element.QualifiedName] = append(fc.qualifiedNameMap[def.Element.QualifiedName], def)
+			fc.kindMap[def.Element.Kind] = append(fc.kindMap[def.Element.Kind], def)
 		}
 		return
 	}

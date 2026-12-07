@@ -35,6 +35,20 @@ func (fileIndexPolicy) IsDefinition(entry *core.DefinitionEntry) bool {
 	return !IsDeclaration(entry.Element)
 }
 
+// KeepDuplicateDefinition 保留条件编译两分支的同 QN 定义（均为非声明），
+// 使两个 AST 节点都能映射到该元素、各自产出动作关系；全局索引仍去重。
+// 仅当两者对应不同的 AST 节点（字节区间不同）时保留，避免投影树与原始树
+// 对同一分支重复遍历产生相同节点的冗余条目。
+func (fileIndexPolicy) KeepDuplicateDefinition(old, new *core.DefinitionEntry) bool {
+	if IsDeclaration(old.Element) || IsDeclaration(new.Element) {
+		return false
+	}
+	if old.Node == nil || new.Node == nil {
+		return false
+	}
+	return old.Node.StartByte() != new.Node.StartByte() || old.Node.EndByte() != new.Node.EndByte()
+}
+
 // NamespaceAware 是 C/C++ 专属的可选能力接口：
 // 一文件可含多个命名空间，其余语言无需实现。
 type NamespaceAware interface {

@@ -303,7 +303,7 @@ tree-sitter **不做宏展开**，条件编译各分支在 AST 中互斥，且�
 
 ### 5.2 元素合并（Collector）
 
-Collector 依次遍历三组树根收集元素，`AddDefinition` 按 `QN + Kind + Path` 幂等去重：
+Collector 依次遍历三组树根收集元素，`AddDefinition` 按 `QN + Kind + Path` 幂等去重（全局索引/导出维度）：
 
 1. **主树**（投影树；退化时为原始树）
 2. **原始树**（`RawRoot()`，非 nil 时）——补齐嵌套组合与其余分支的元素
@@ -312,6 +312,7 @@ Collector 依次遍历三组树根收集元素，`AddDefinition` 按 `QN + Kind 
 原始树本身在语法未被劈裂时就是全分支树（实测 raw 无 ERROR 比例：caffe 93.8%、property_tree 79.5%、cJSON 51.9%、protobuf 45.3%、cpp-httplib 40.9%、DuckX 30.0%），因此**大多数文件无需逐分支再投影**。
 
 - 原始树补元素会引入 `$N` 变体（同一符号在两个分支各出现一次 → QN 消歧），这是真实的多分支定义，语义正确。
+- 类外定义（`void C::f(){}`）共享 QN、不参与 `$N` 消歧：两个分支对同一方法各定义一次时，文件内**保留两个定义条目**（`DuplicateDefinitionKeeper`，仅当两者对应不同 AST 字节区间），使两个分支的顶层语句都能经区间索引映射到该元素、各自产出动作关系。全局索引/导出仍按 `QN + Kind + Path` 去重，元素不翻倍；结构性关系（Extend/Parameter/Return/TypeArg/Friend）按元素身份只处理首个条目，不随定义条目翻倍。
 - 嵌套组合（`#ifdef OUTER` × `#ifdef INNER` 的 4 种组合）只有原始树能全覆盖；`Branch=N` 是统一序号，无法枚举笛卡尔积。
 
 ### 5.2.1 分支回补（Parser，兜底路径）
@@ -656,6 +657,7 @@ type expr struct {
   | `TestExtractorImplLink` | 跨文件签名配对、static 不配对、类外定义配对（基础样例） |
   | `TestExtractorContainNamespace` | namespace 层级拓扑 |
   | `TestExtractorCppStructural` | 全形态：Import（项目内/系统/嵌套路径）、Contain（File/Namespace/类/函数 + 去重）、Extend（单/多继承 + 嵌套基类 `Holder<int>::Callback` 不被截断为 `Holder`）、Parameter/Return（源码类型 + void 不产）、TypeArg（字段/局部/全局 + 模板实参 + 基本类型不产）、Override（派生方法 → 嵌套基类方法） |
+  | `TestExtractorCppCondDupDefinition` | 条件编译两分支对同一类外方法各定义一次：两分支顶层动作关系（CALL/ASSIGN）都产出，结构性 PARAMETER 不随重复定义条目翻倍 |
   | `TestBaseClassNameNested` | 基类名归一化 `BaseClassName`：`Params<Dtype>` → `Params`、`Holder<int>::Callback` → `Holder::Callback`、`Outer<T>::Inner<U>` → `Outer::Inner` |
   | `TestExtractorCppActions` | 全形态：Call（自由/重载/命名空间限定/成员/指针成员/静态/const/operator()）、Create+构造器 CALL（含尾部默认形参 `new TailCtor(1)` → `TailCtor(int,int)`、单参数 vexing `SingleThing single(mvp_count)`）、Cast（C 风格 + 四种显式转换 + (void) 抑制 + 成员函数指针类型转换不产幻影 CALL）、Assign（初始化/赋值/字段/复合 + Mores）、Use（字段/变量/类内默认成员初始化值）、Throw（new/T(...)/var 三形态） |
   | `TestExtractorCppCapture` | 值捕获/引用捕获/全捕获/嵌套 lambda/赋值推导/无捕获不产/lambda 内部变量不捕获/去重 |
