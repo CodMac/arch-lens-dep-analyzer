@@ -491,6 +491,12 @@ func TestResolverCppOverloadType(t *testing.T) {
 			r.Source.QualifiedName == "ot::caller_external(const std::string&)" &&
 			r.Target.QualifiedName == "ot::q(const char*)"
 	})
+	// 尾部形参带默认值：t(s) 只传 1 个实参，按首形参类型命中 2 形参重载。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "ot::caller_default(const std::string&)" &&
+			r.Target.QualifiedName == "ot::t(const std::string&,int)"
+	})
 }
 
 // TestResolverCppUsingNamespace 覆盖 using namespace 与智能指针解包：

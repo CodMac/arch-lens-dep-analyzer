@@ -18,4 +18,9 @@ void caller_external(const std::string& s) {
   q(s.c_str());
 }
 
+// 尾部形参带默认值：t(s) 只传 1 个实参，仍应命中 2 形参重载（第二形参默认）。
+void caller_default(const std::string& s) {
+  t(s);
+}
+
 } // namespace ot

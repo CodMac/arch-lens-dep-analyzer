@@ -17,4 +17,7 @@ void h(int, int) {}
 void q(const char*) {}
 void q(const std::string&) {}
 
+void t(int*) {}
+void t(const std::string&, int) {}
+
 } // namespace ot

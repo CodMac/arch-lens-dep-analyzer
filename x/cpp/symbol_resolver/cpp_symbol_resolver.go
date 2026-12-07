@@ -2421,7 +2421,9 @@ func scoreCandidate(params []typeSig, sigs []typeSig, argc int) (int, bool) {
 		return 1, true
 	}
 	variadic := len(params) > 0 && params[len(params)-1].variadic
-	if !variadic && len(params) != argc {
+	// 允许实参少于形参：尾部形参可能带默认值（元数据不保留 `= default`）。
+	// 合法代码中少传的尾部形参必有默认值；多传则明确不兼容。
+	if !variadic && len(params) < argc {
 		return 0, false
 	}
 	if variadic && argc < len(params)-1 {

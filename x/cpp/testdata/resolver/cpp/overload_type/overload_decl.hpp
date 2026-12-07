@@ -23,6 +23,10 @@ void h(int, int);
 void q(const char*);
 void q(const std::string&);
 
+// 尾部形参带默认值：少传实参时仍应作为候选。
+void t(int*);
+void t(const std::string&, int n = 0);
+
 } // namespace ot
 
 #endif // OVERLOAD_DECL_HPP_
