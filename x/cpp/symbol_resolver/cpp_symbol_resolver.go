@@ -699,6 +699,12 @@ func (r *SymbolResolver) resolveExpr(gc core.GlobalContext, fc core.FileContext,
 			if t := r.typeOf(gc, fc, e); t != nil {
 				return t
 			}
+			// 局部变量遮蔽同名类型：`(inner_dim) + x` 中 inner_dim 是变量，
+			// tree-sitter 会把 `(inner_dim) + ...` 误判为 C 风格转换。变量不是
+			// 类型，此处不产 CAST，避免指向外部类型 `inner_dim` 的幻影关系。
+			if r.lookupLocalVariable(gc, fc, e.node, e.name) != nil {
+				return nil
+			}
 			// 未命中源码类型：按原文产外部类型（Create/Cast 语义）。
 			raw := e.name
 			if e.node != nil {

@@ -24,4 +24,11 @@ Dtype cast_template(Dtype x) {
     return (Dtype)x + (Dtype)1.0;
 }
 
+/* 局部变量遮蔽同名类型：`(n) + x` 被 tree-sitter 误判为 C 风格转换，
+   变量不是类型，不应产 CAST。 */
+int cast_local_var(int x) {
+    int n = x + 1;
+    return x * (n) + x % (n);
+}
+
 } // namespace cst

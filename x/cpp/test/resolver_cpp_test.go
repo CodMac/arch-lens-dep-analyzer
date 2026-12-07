@@ -748,6 +748,23 @@ func TestResolverCppCast(t *testing.T) {
 	if tmplCast := gc.Resolver().ResolveAction(gc, fc, cppFindNode(t, root, content, "(Dtype)x"), model.Cast); tmplCast != nil {
 		t.Errorf("(Dtype)x cast = %q, want nil (template parameter shadows global typedef)", tmplCast.QualifiedName)
 	}
+	// 局部变量遮蔽同名类型：`(n) + x` 是括号表达式，不是 C 风格转换（不产 CAST）。
+	var varCastNode coreast.Node
+	cppWalk(root, func(n coreast.Node) {
+		if varCastNode != nil || n.Kind() != "cast_expression" {
+			return
+		}
+		if ty := n.ChildByFieldName("type"); ty != nil && strings.TrimSpace(ty.Utf8Text(content)) == "n" {
+			varCastNode = n
+		}
+	})
+	if varCastNode == nil {
+		t.Fatal("expected cast_expression node with type `n`")
+	}
+	// handleCast 传入的是转换的类型节点（此处为标识符 `n`）。
+	if varCast := gc.Resolver().ResolveAction(gc, fc, varCastNode.ChildByFieldName("type"), model.Cast); varCast != nil {
+		t.Errorf("(n) cast = %q, want nil (local variable shadows type)", varCast.QualifiedName)
+	}
 
 	// 头文件元素：多态基类析构 QN 与继承边。
 	AssertDef(t, gc, "cst::CastPoly::~CastPoly()", model.Method)
