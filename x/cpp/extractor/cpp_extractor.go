@@ -876,7 +876,8 @@ func (ac *actionCtx) lookupMacro(node coreast.Node) *model.CodeElement {
 
 // emitCallTemplateArgs 提取调用表达式模板实参的类型依赖（make_shared<Foo>() → TYPE_ARG Foo）。
 func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.Node) {
-	if fn == nil || fn.Kind() != "template_function" {
+	fn = callTemplateName(fn)
+	if fn == nil {
 		return
 	}
 	var args coreast.Node
@@ -903,6 +904,31 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 			constants.RelRawText: raw,
 		})
 	}
+}
+
+// callTemplateName 定位调用目标中的模板函数/方法节点。
+// 限定名（std::make_shared<Foo>）、成员调用（obj.method<Foo>）与显式
+// template 消歧（obj.template dep<Foo>）会把 template_function/template_method
+// 包在 qualified_identifier / field_expression / dependent_name 内。
+func callTemplateName(fn coreast.Node) coreast.Node {
+	if fn == nil {
+		return nil
+	}
+	switch fn.Kind() {
+	case "template_function", "template_method":
+		return fn
+	case "qualified_identifier", "field_expression", "dependent_name":
+		for i := 0; i < fn.NamedChildCount(); i++ {
+			c := fn.NamedChild(i)
+			if c == nil || c.Kind() == "template_argument_list" {
+				continue
+			}
+			if n := callTemplateName(c); n != nil {
+				return n
+			}
+		}
+	}
+	return nil
 }
 
 // isTypeElementKind 判断元素是否为类型（转换目标 / typedef 构造）。
