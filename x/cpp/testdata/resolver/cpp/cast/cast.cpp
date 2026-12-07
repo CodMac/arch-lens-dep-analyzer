@@ -18,4 +18,10 @@ void cast_all(void *raw, CastPoly *poly) {
     (void)r_cast;
 }
 
+/* 模板参数 Dtype 遮蔽同名全局 typedef：C 风格转换不应命中 cst::Dtype。 */
+template <typename Dtype>
+Dtype cast_template(Dtype x) {
+    return (Dtype)x + (Dtype)1.0;
+}
+
 } // namespace cst

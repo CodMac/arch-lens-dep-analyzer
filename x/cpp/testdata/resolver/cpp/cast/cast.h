@@ -20,6 +20,9 @@ struct CastPolyD : public CastPoly {
     int d;
 };
 
+/* 与模板参数同名的全局 typedef：模板内应被模板参数遮蔽。 */
+typedef float Dtype;
+
 } // namespace cst
 
 #endif // RESOLVER_CAST_H

@@ -738,6 +738,10 @@ func TestResolverCppCast(t *testing.T) {
 	if voidCast == nil || voidCast.QualifiedName != "void" {
 		t.Errorf("(void)c_style cast = %v, want void", voidCast)
 	}
+	// 模板参数 Dtype 遮蔽同名全局 typedef：C 风格转换解析为 nil（不产 CAST）。
+	if tmplCast := gc.Resolver().ResolveAction(gc, fc, cppFindNode(t, root, content, "(Dtype)x"), model.Cast); tmplCast != nil {
+		t.Errorf("(Dtype)x cast = %q, want nil (template parameter shadows global typedef)", tmplCast.QualifiedName)
+	}
 
 	// 头文件元素：多态基类析构 QN 与继承边。
 	AssertDef(t, gc, "cst::CastPoly::~CastPoly()", model.Method)

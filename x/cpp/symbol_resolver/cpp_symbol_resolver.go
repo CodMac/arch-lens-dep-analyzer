@@ -911,7 +911,13 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		if e.form == formMember {
 			return nil
 		}
-		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, helper.BaseTypeName(e.name)))
+		base := helper.BaseTypeName(e.name)
+		// 模板声明引入的类型参数遮蔽同名全局类型：`(Dtype)1.` 中的 Dtype
+		// 是模板参数，不应命中其它 TU 的 caffe::Dtype typedef。
+		if base != "" && !strings.Contains(base, helper.QNSep) && templateParamAt(e.node, base, *fc.SourceBytes()) {
+			return nil
+		}
+		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, base))
 	}
 	return nil
 }

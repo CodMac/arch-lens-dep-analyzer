@@ -505,7 +505,7 @@ type expr struct {
 - **匿名承载 typedef 不展开**：`typedef struct {...} Point;` 的底层文本是匿名结构体（`struct { int x; int y; }`），不是可解析的类型名；此时别名本身即目标类型，Binder 直接绑定到 `Point`。否则变量的 `cpp.variable.type_with_qn` 会退化为匿名结构体文本，`p.x` 的接收者类型解析失败后退回全局短名扫描，命中同名参数/变量（结果随并行收集顺序变化而不确定）。
 - **函数指针别名不展开**：`typedef void (*cb_t)(int);` 的底层记完整形态 `void (*)(int)`，Binder 识别函数指针形态后保留别名自身 QN（不退化为返回类型 `void`）；`cb_t` 变量的 `type_with_qn` 指向 `cb_t`。
 - **多词基本类型**：`unsigned long long` / `long double` / `unsigned int` / `signed char` / `long long` 等由 `IsPrimitive` 按「全部 token ∈ 算术关键字集合」识别为 `PRIMITIVE`，不再落为外部类型；`const`/`volatile` 在 `BaseTypeName` 中剥离。
-- **模板类型参数不绑定同名 typedef**：`template <typename Dtype> class Blob` 中的 `Dtype` 由 `helper.TemplateParamNames` 从 `cpp.template.params` 解析（支持多参数、默认实参、`typename...`、concept 约束），Binder 命中后保留裸名，不展开到其它文件的同名 typedef（如 `python/caffe/_caffe.cpp` 的 `typedef float Dtype;`）。Extractor 在 PARAMETER / RETURN / TYPE_ARG 中同样跳过模板参数，避免 764 条误指向。
+- **模板类型参数不绑定同名 typedef**：`template <typename Dtype> class Blob` 中的 `Dtype` 由 `helper.TemplateParamNames` 从 `cpp.template.params` 解析（支持多参数、默认实参、`typename...`、concept 约束），Binder 命中后保留裸名，不展开到其它文件的同名 typedef（如 `python/caffe/_caffe.cpp` 的 `typedef float Dtype;`）。Extractor 在 PARAMETER / RETURN / TYPE_ARG 中同样跳过模板参数，避免 764 条误指向。Resolver 的 `typeOf`（C 风格转换 `(Dtype)1.` / `(const Dtype*)` 走此路径）在 `lookupTypeAt` 前也用 `templateParamAt` 守卫，模板参数不命中其它 TU 的同名 typedef（否则产出指向 `caffe::Dtype` 等错误 CAST）。
 - **传递 include 的命名空间感知 using**：本文件未直接 include 时，Binder/Resolver 沿 include BFS 查找传递头文件中的 `using X;`（`cppctx.TransitiveUsingTarget`）。using 声明记录所在命名空间 QN，仅当 `aliasNS == useNS` 或 `useNS` 以 `aliasNS::` 为前缀时可见；全局 using 对所有作用域可见。例如 blob.hpp 经 `common.hpp` 的 `using std::string;`（位于 `namespace caffe`）把 `string` 解析为 `std::string`，而非 gtest 的 `testing::internal::string`。
 - **命名空间别名依赖边**：`namespace a = ns;` / `namespace a = ns1::ns2;` 产声明作用域→目标的 USE；目标为源码命名空间时指向源码元素，外部命名空间（`google` / `boost::python`）兜底为外部 `NAMESPACE` 元素，不静默丢弃（与 `using namespace` 口径一致）。
 - 底层类型绑定写入 `cpp.type.underlying_with_qn`（`constants.TypeUnderlyingWithQN`）。
@@ -706,7 +706,7 @@ type expr struct {
   | `TestCollectorCppCrossFileSameQN` | 跨文件同 QN+Kind 共存（`dup_files/a.cpp` 与 `b.cpp` 各定义 `main()`），全局索引按 Path 维度保留两者 |
   | `TestResolverCppLambdaVar` | lambda 变量调用、立即调用 lambda |
   | `TestResolverCppLocalTypeMember` | 函数内局部类型作接收者：成员调用/字段读取命中 `f()::Local::m`，不退化外部 `o::m` |
-  | `TestResolverCppCast` | C 风格 + static/dynamic/const/reinterpret_cast、`(void)` 抑制 |
+  | `TestResolverCppCast` | C 风格 + static/dynamic/const/reinterpret_cast、`(void)` 抑制、模板参数 `Dtype` 遮蔽同名全局 typedef（`(Dtype)x` 解析为 nil） |
   | `TestResolverCppThrow` | throw new T / throw T(...) / throw var |
   | `TestResolverCppScopedType` | 同名类型按使用作用域解析（`B` 内 `Foo` 命中 `B::Foo`，EXTEND/CREATE/CAST/THROW） |
   | `TestResolverCppThisPtr` | `this->` 按宿主类型与继承链解析（类内/类外定义，命中 `Base::*` 而非同名 `X::*`） |
