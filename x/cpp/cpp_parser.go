@@ -63,9 +63,11 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	// 解析用源码：消除 tree-sitter C++ grammar 的「宏调用 + 换行 + <<」歧义，
 	// 以及类外析构定义中析构名后的模板实参歧义。
 	// 归一化只替换空白字节，等长，故字节偏移对原始 content 仍然有效。
-	parseContent := content
+	// 另置空多行宏定义体内的注释，避免 preproc_arg 在注释处提前结束、
+	// 把宏体剩余部分解析成幻影声明。
+	parseContent := preproc.NormalizeMacroComments(content)
 	if usesCppGrammar(path) {
-		parseContent = normalizeShiftCalls(content)
+		parseContent = normalizeShiftCalls(parseContent)
 		parseContent = normalizeDestructorTemplateArgs(parseContent)
 	}
 	lang := sitter.NewLanguage(languageForPath(path))

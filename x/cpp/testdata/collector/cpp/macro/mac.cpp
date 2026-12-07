@@ -18,6 +18,15 @@
         (x)++;       \
     } while (0)
 
+/* 多行宏体内的块注释：tree-sitter 的 preproc_arg 会在注释处提前结束宏定义，
+   注释置空后宏体剩余部分不得被解析为源码。 */
+#define COMMENTED_MACRO(name) \
+    template <typename Dtype> \
+    void commented_##name(const int n) { \
+        /* comment inside macro body */ \
+        helper_##name(n); \
+    }
+
 /* 空宏 */
 #define EMPTY_MACRO
 

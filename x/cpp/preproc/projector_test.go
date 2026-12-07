@@ -524,6 +524,30 @@ func TestBlankMultilineDirective(t *testing.T) {
 	}
 }
 
+// TestNormalizeMacroComments 多行宏体内的块注释按字节置空（等长、保留换行），
+// 避免 tree-sitter 的 preproc_arg 在注释处提前结束宏定义、把续行解析成源码。
+func TestNormalizeMacroComments(t *testing.T) {
+	src := []byte("#define M(x) \\\n  a(x); \\\n  /* c */ \\\n  b(x);\nint tail;\n")
+	out := NormalizeMacroComments(src)
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("/* c */")) {
+		t.Errorf("block comment in macro body should be blanked")
+	}
+	if !bytes.Contains(out, []byte("b(x);")) {
+		t.Errorf("continuation after comment should survive")
+	}
+	if bytes.Count(out, []byte("\n")) != bytes.Count(src, []byte("\n")) {
+		t.Errorf("line structure should be preserved")
+	}
+	// 宏定义之外的注释不受影响。
+	out2 := NormalizeMacroComments([]byte("int x; /* keep */\n#define M 1\n"))
+	if !bytes.Contains(out2, []byte("/* keep */")) {
+		t.Errorf("comment outside macro should be preserved")
+	}
+}
+
 // TestPassLast 末分支策略（分支回补用）。
 func TestPassLast(t *testing.T) {
 	src := loadFixture(t, "split_args.cpp")

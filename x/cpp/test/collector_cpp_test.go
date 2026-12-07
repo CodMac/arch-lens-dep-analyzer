@@ -1178,6 +1178,14 @@ func TestCollectorCppMacro(t *testing.T) {
 	AssertDef(t, gc, "MULTI_LINE", model.Macro)
 	AssertMores(t, gc, "MULTI_LINE", constants.MacroIsFunctionLike, true)
 
+	// 多行宏体内的块注释不得截断宏体：注释后的续行仍属宏定义，
+	// 不能被解析成源码产生幻影声明。
+	commented := AssertDef(t, gc, "COMMENTED_MACRO", model.Macro)
+	if body, _ := commented.GetMores()[constants.MacroBody].(string); !strings.Contains(body, "helper_") {
+		t.Errorf("macro body should include continuation after block comment, got %q", body)
+	}
+	AssertNoDef(t, gc, "helper_")
+
 	// 空宏：有元素、无 body
 	AssertDef(t, gc, "EMPTY_MACRO", model.Macro)
 	AssertMores(t, gc, "EMPTY_MACRO", constants.MacroIsFunctionLike, false)
@@ -2272,6 +2280,7 @@ var cppElementInventory = map[string][]string{
 		"FUNCTION|use_macros()|collector/cpp/macro/mac.cpp",
 		"MACRO|ADD_MACRO|collector/cpp/macro/mac.cpp",
 		"MACRO|CAT_MACRO|collector/cpp/macro/mac.cpp",
+		"MACRO|COMMENTED_MACRO|collector/cpp/macro/mac.cpp",
 		"MACRO|EMPTY_MACRO|collector/cpp/macro/mac.cpp",
 		"MACRO|FEATURE_VAL$2|collector/cpp/macro/mac.cpp",
 		"MACRO|FEATURE_VAL|collector/cpp/macro/mac.cpp",

@@ -374,6 +374,8 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空。
 5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。
 
+此外，Parser 解析前调用 `preproc.NormalizeMacroComments`：把 `#define` 逻辑行（含 `\` 续行）内的注释按字节置空（等长、保留换行，跳过字符串/字符字面量）。tree-sitter 的 `preproc_arg` 在宏体内遇到块注释后不再把后续续行视为宏体，宏定义会提前结束、剩余宏体被当作源码解析成幻影声明/变量；置空后宏体可被完整识别，Collector 仍从原始源码按字节区间取宏体原文。该归一化只影响解析用源码，不改变元素/关系的字节坐标。
+
 宏名识别：本文件有 `#define` 时用宏表；宏定义在被包含头文件（本文件不可见）时，按「全大写且含下划线」的宏名形态兜底（`isMacroLikeName`）。
 
 ### 5.8 「裸调用 + 换行 + `<<`」歧义归一化（`normalizeShiftCalls`）
@@ -638,7 +640,7 @@ type expr struct {
   | `TestCollectorCppParam` | 值/指针/多级指针/左值引用/右值引用/const/数组/函数指针/默认值/可变参数/无名参数 |
   | `TestCollectorCppLambda` | 无捕获/值捕获/引用捕获/全捕获、generic、mutable、嵌套、作字段/实参/返回值；断言 `cpp.lambda.captures`/`capture_default`/`is_mutable`/`is_generic`/`is_variadic`、`cpp.field.lambda_qn`；参数包形参 `auto&&... xs` 收集为 Variable |
   | `TestCollectorCppScope` | 裸 block / if / else / for / range-for / while / do / switch case / try-catch / 嵌套 block / 块内重名 / 局部类型 |
-  | `TestCollectorCppMacro` | 对象宏/函数式宏/可变参数宏/多行宏/空宏/字符串化/连接/条件分支同名宏/#undef；断言 `cpp.macro.parameters`（x / a,b / fmt）与 `cpp.macro.is_variadic` |
+  | `TestCollectorCppMacro` | 对象宏/函数式宏/可变参数宏/多行宏（含宏体内块注释）/空宏/字符串化/连接/条件分支同名宏/#undef；断言 `cpp.macro.parameters`（x / a,b / fmt）与 `cpp.macro.is_variadic`，宏体注释后的续行仍属宏体 |
   | `TestCollectorCppConditional` | `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/嵌套取最内层/`#pragma` |
   | `TestConditionalNestedActions` | 嵌套 4 组合分支：4 个函数各产 1 条 CALL（原始树补齐） |
   | `TestConditionalNestedConditions` | 嵌套 4 组合的 `cpp.condition` 标签（`#ifdef INNER` / `#else`） |
@@ -732,7 +734,7 @@ type expr struct {
   - `x/cpp/cpp_parser_test.go`：`TestParseFileNormalizesCRLF`（CRLF/LF 归一）、`TestParseFileRecoversShiftMacroCall`（「裸调用 + 换行 + `<<`」歧义恢复，且源码/行号不变）、`TestParseFileRecoversDtorTemplateArgs`（类外析构定义带模板实参恢复，且源码不变）。
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
-  - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏、函数式宏作类型名、operator/尾随宏等）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。
+  - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏、函数式宏作类型名、operator/尾随宏等）；`TestNormalizeMacroComments`（宏体内块注释等长置空、保留续行与行结构，宏外注释不受影响）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。
 
 ## 10. 测试命令
 

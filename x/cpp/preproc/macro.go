@@ -35,6 +35,115 @@ var (
 	cxSealedRe = regexp.MustCompile(`(\b(?:class|struct)[ \t]+[A-Za-z_]\w*)[ \t]+(sealed)\b`)
 )
 
+// NormalizeMacroComments 将 `#define` 多行宏定义体内的注释按字节置空（保留换行），
+// 返回等长新切片。
+//
+// tree-sitter 的 preproc_arg 在宏体内遇到块注释后不再把后续续行视为宏体，
+// 导致宏定义在注释处提前结束、剩余宏体被当作源码解析成幻影声明/变量
+// （如 caffe math_functions.hpp 的 DEFINE_AND_INSTANTIATE_GPU_UNARY_FUNC）。
+// 注释在语法上等价于空白，置空后宏体可被完整识别；Collector 仍从原始源码
+// 按字节区间取宏体原文，不受影响。
+func NormalizeMacroComments(src []byte) []byte {
+	out := append([]byte(nil), src...)
+	pos := 0
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		t := bytes.TrimLeft(src[pos:eol], " \t")
+		if len(t) > 1 && t[0] == '#' {
+			rest := bytes.TrimLeft(t[1:], " \t")
+			if bytes.HasPrefix(rest, []byte("define")) {
+				end := blankMacroComments(out, src, pos)
+				if end < len(src) {
+					end++
+				}
+				pos = end
+				continue
+			}
+		}
+		pos = eol + 1
+	}
+	return out
+}
+
+// blankMacroComments 从 start（`#define` 行首）起扫描一个逻辑行，
+// 置空其中的注释，返回逻辑行终止换行的下标（未找到则为 len(src)）。
+func blankMacroComments(out, src []byte, start int) int {
+	inBlock := false
+	i := start
+	for i < len(src) {
+		c := src[i]
+		if inBlock {
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				out[i], out[i+1] = ' ', ' '
+				inBlock = false
+				i += 2
+				continue
+			}
+			if c != '\n' {
+				out[i] = ' '
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			i = skipQuoted(src, i)
+			continue
+		case '/':
+			if i+1 < len(src) && src[i+1] == '*' {
+				out[i], out[i+1] = ' ', ' '
+				inBlock = true
+				i += 2
+				continue
+			}
+			if i+1 < len(src) && src[i+1] == '/' {
+				for i < len(src) && src[i] != '\n' {
+					out[i] = ' '
+					i++
+				}
+				continue
+			}
+		case '\n':
+			j := i - 1
+			for j >= 0 && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
+				j--
+			}
+			if j >= 0 && src[j] == '\\' {
+				i++
+				continue
+			}
+			return i
+		}
+		i++
+	}
+	return i
+}
+
+// skipQuoted 跳过从 i 起的字符串/字符字面量（含转义），返回字面量之后的下标。
+func skipQuoted(src []byte, i int) int {
+	quote := src[i]
+	i++
+	for i < len(src) {
+		if src[i] == '\\' {
+			i += 2
+			continue
+		}
+		if src[i] == quote {
+			return i + 1
+		}
+		if src[i] == '\n' {
+			return i
+		}
+		i++
+	}
+	return i
+}
+
 // NormalizeMacros 仅做类型注解宏归一化（不投影条件分支），返回等长新切片。
 //
 // 供「原始树」解析使用：原始树保留全部分支（preproc_* 节点），但若不做宏归一化，
