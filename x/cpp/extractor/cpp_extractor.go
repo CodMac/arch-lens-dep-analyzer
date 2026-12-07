@@ -1573,11 +1573,26 @@ func (ac *actionCtx) handleUseComposite(node coreast.Node) {
 	})
 }
 
+// isFieldDefaultValue 判断节点是否为 field_declaration 的默认成员初始化值。
+// 类内 `static const T x = Enum::V;` 的 default_value 是真实使用位置，
+// 而同一 field_declaration 的 type/declarator 不是。
+func isFieldDefaultValue(node coreast.Node) bool {
+	p := node.Parent()
+	if p == nil || p.Kind() != "field_declaration" {
+		return false
+	}
+	dv := p.ChildByFieldName("default_value")
+	return dv != nil && dv.Equal(node)
+}
+
 // isCompositeUsePosition 判定复合左值节点是否处于「使用」位置。
 func isCompositeUsePosition(node coreast.Node) bool {
 	p := node.Parent()
 	if p == nil {
 		return false
+	}
+	if p.Kind() == "field_declaration" {
+		return isFieldDefaultValue(node)
 	}
 	switch p.Kind() {
 	case "assignment_expression":
@@ -1627,6 +1642,10 @@ func isUsePosition(node coreast.Node) bool {
 		if d := p.ChildByFieldName("declarator"); d != nil && d.Equal(node) {
 			return false
 		}
+	}
+	// field_declaration 的默认成员初始化值是使用位置，type/declarator 不是。
+	if p.Kind() == "field_declaration" {
+		return isFieldDefaultValue(node)
 	}
 	switch p.Kind() {
 	case "declaration", "field_declaration", "parameter_declaration",

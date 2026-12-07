@@ -40,6 +40,13 @@ public:
     int operator()(int x);
 };
 
+/* 类内默认成员初始化值：static const 字段以枚举常量初始化 */
+enum Mode { MODE_A, MODE_B };
+
+struct Config {
+    static const Mode default_mode = MODE_A;
+};
+
 /* 异常类型 */
 struct MyError {
     int code;

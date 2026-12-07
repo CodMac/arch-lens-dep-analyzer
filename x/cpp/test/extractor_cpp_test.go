@@ -459,6 +459,11 @@ func TestExtractorCppActions(t *testing.T) {
 		return r.Type == model.Use && r.Source.QualifiedName == "act::user(Target*,int)" &&
 			r.Target.QualifiedName == "act::user(Target*,int)::a"
 	})
+	// --- Use：类内默认成员初始化值（static const T x = Enum::V）---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::Config::default_mode" &&
+			r.Target.QualifiedName == "act::Mode::MODE_A"
+	})
 
 	// --- Throw：throw new T / throw T(...) / throw var ---
 	throwTargets := map[string]bool{}

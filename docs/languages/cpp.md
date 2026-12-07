@@ -206,7 +206,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
 | Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x` 与 `static_cast<T>(x)`；`(void)x` 抑制形态不产 |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
-| Use | `identifier` / `field_expression` / `qualified_identifier` | 变量/字段/枚举常量读取 |
+| Use | `identifier` / `field_expression` / `qualified_identifier` / `field_declaration.default_value` | 变量/字段/枚举常量读取；类内默认成员初始化值（`static const T x = Enum::V;`）按字段为源产 USE，`type`/`declarator` 不产 |
 | Throw | `throw_statement` | 异常类型（`throw new T` / `throw T(...)` / `throw var`） |
 | Capture | 由 Lambda 的 USE/ASSIGN 推导 | 目标为 Lambda 作用域外的局部变量 |
 
@@ -653,7 +653,7 @@ type expr struct {
   | `TestExtractorContainNamespace` | namespace 层级拓扑 |
   | `TestExtractorCppStructural` | 全形态：Import（项目内/系统/嵌套路径）、Contain（File/Namespace/类/函数 + 去重）、Extend（单/多继承 + 嵌套基类 `Holder<int>::Callback` 不被截断为 `Holder`）、Parameter/Return（源码类型 + void 不产）、TypeArg（字段/局部/全局 + 模板实参 + 基本类型不产）、Override（派生方法 → 嵌套基类方法） |
   | `TestBaseClassNameNested` | 基类名归一化 `BaseClassName`：`Params<Dtype>` → `Params`、`Holder<int>::Callback` → `Holder::Callback`、`Outer<T>::Inner<U>` → `Outer::Inner` |
-  | `TestExtractorCppActions` | 全形态：Call（自由/重载/命名空间限定/成员/指针成员/静态/const/operator()）、Create+构造器 CALL、Cast（C 风格 + 四种显式转换 + (void) 抑制）、Assign（初始化/赋值/字段/复合 + Mores）、Use（字段/变量）、Throw（new/T(...)/var 三形态） |
+  | `TestExtractorCppActions` | 全形态：Call（自由/重载/命名空间限定/成员/指针成员/静态/const/operator()）、Create+构造器 CALL、Cast（C 风格 + 四种显式转换 + (void) 抑制）、Assign（初始化/赋值/字段/复合 + Mores）、Use（字段/变量/类内默认成员初始化值）、Throw（new/T(...)/var 三形态） |
   | `TestExtractorCppCapture` | 值捕获/引用捕获/全捕获/嵌套 lambda/赋值推导/无捕获不产/lambda 内部变量不捕获/去重 |
   | `TestExtractorCppImplLink` | 1 头多源、签名、类外定义、static 不配对、只声明不配对、类内 inline 不配对 |
   | `TestExtractorCppFriend` | `friend class` / `friend` 函数 → FRIEND 关系（宿主类 → 友元类型/函数） |
