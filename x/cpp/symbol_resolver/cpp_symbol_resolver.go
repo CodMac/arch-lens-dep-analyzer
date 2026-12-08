@@ -71,7 +71,8 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 		return nil
 	}
 	// 模板声明引入的类型参数（Dtype/TypeParam/N）不是真实类型依赖。
-	if !strings.Contains(base, helper.QNSep) && templateParamAt(node, base, *fc.SourceBytes()) {
+	// 同时覆盖测试宏合成函数（TYPED_TEST 的 TypeParam）等作用域元素声明的参数。
+	if !strings.Contains(base, helper.QNSep) && r.templateParamAtElem(fc, node, base) {
 		return nil
 	}
 	if r.IsPrimitive(base) {
@@ -277,6 +278,12 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		// 仅限非限定调用：限定调用（std::max(...)）按命名空间查找，局部同名
 		// 变量（如 `Dtype max = ...;`）不能遮蔽 `std::max`。
 		if e.recv == nil && r.lookupLocalVariable(gc, fc, e.node, e.name) != nil {
+			return nil
+		}
+		// 模板类型参数的函数式转换（`T(x)`）：T 是未知类型，无显式构造器可解析，
+		// 与 typedef 构造一致不产关系。覆盖词法模板声明与测试宏合成函数
+		// （TYPED_TEST 的 TypeParam）。
+		if e.recv == nil && r.templateParamAtElem(fc, e.node, helper.BaseTypeName(e.name)) {
 			return nil
 		}
 		// 构造器调用（T(...) 临时对象）：解析到真实的构造器元素（带参数列表）。
@@ -934,7 +941,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		base := helper.BaseTypeName(e.name)
 		// 模板声明引入的类型参数遮蔽同名全局类型：`(Dtype)1.` 中的 Dtype
 		// 是模板参数，不应命中其它 TU 的 caffe::Dtype typedef。
-		if base != "" && !strings.Contains(base, helper.QNSep) && templateParamAt(e.node, base, *fc.SourceBytes()) {
+		if base != "" && !strings.Contains(base, helper.QNSep) && r.templateParamAtElem(fc, e.node, base) {
 			return nil
 		}
 		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, base))
@@ -1524,6 +1531,22 @@ func templateParamAt(node coreast.Node, name string, src []byte) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// templateParamAtElem 判断 name 是否为 node 所在模板声明的词法参数，或所在
+// 作用域元素（如 TYPED_TEST 合成函数）声明的模板参数。
+func (r *SymbolResolver) templateParamAtElem(fc core.FileContext, node coreast.Node, name string) bool {
+	if name == "" {
+		return false
+	}
+	if templateParamAt(node, name, *fc.SourceBytes()) {
+		return true
+	}
+	if e := enclosingScope(fc, node); e != nil && e.Extra != nil {
+		raw, _ := e.Extra.Mores[constants.TemplateParams].(string)
+		return helper.TemplateParamNames(raw)[name]
 	}
 	return false
 }

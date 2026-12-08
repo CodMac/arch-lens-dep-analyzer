@@ -1715,4 +1715,15 @@ func TestResolverCppTestMacroThis(t *testing.T) {
 				r.Source.QualifiedName, r.Target.QualifiedName)
 		}
 	}
+	// TYPED_TEST 测试体中的 TypeParam 是 fixture 的类型参数，不是真实类型依赖：
+	// 函数式转换 TypeParam(3) 不应产 CALL，局部变量类型也不应产 TYPE_ARG。
+	for _, r := range ec.Relations {
+		if r.Target == nil || r.Target.Name != "TypeParam" {
+			continue
+		}
+		if r.Type == model.Call || r.Type == model.TypeArg || r.Type == model.Cast {
+			t.Errorf("TypeParam in TYPED_TEST produced %s: %s -> %s",
+				r.Type, r.Source.QualifiedName, r.Target.QualifiedName)
+		}
+	}
 }

@@ -751,6 +751,15 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	if node.IsNamed() {
 		items, kind := c.identifyElements(node, fCtx, tmplParams)
 		if len(items) > 0 {
+			// 类型参数化测试宏（TYPED_TEST/TYPED_TEST_P）合成函数：测试体中的
+			// `TypeParam` 是 fixture 的类型参数。记录到函数及其局部变量，避免
+			// 把 TypeParam 当作外部类型（TYPE_ARG）或外部函数（CALL）。
+			if kind == model.Function && typedTestMacroOf(node, src) {
+				tmplParams = "<typename TypeParam>"
+				for i := range items {
+					items[i].elem.GetMores()[constants.TemplateParams] = tmplParams
+				}
+			}
 			cond := c.activeCondition(fCtx.FilePath(), node)
 			for i := range items {
 				it := &items[i]
@@ -2317,6 +2326,19 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 			}
 		}
 	}
+}
+
+// typedTestMacroOf 报告 node 是否为类型参数化测试宏（TYPED_TEST/TYPED_TEST_P）
+// 合成出的函数定义。其返回类型位保留宏名作为标记（见 preproc.normalizeTestMacros）。
+func typedTestMacroOf(node coreast.Node, src []byte) bool {
+	if node.Kind() != "function_definition" {
+		return false
+	}
+	t := node.ChildByFieldName("type")
+	if t == nil {
+		return false
+	}
+	return preproc.IsTypedTestMacroName(strings.TrimSpace(helper.GetNodeContent(t, src)))
 }
 
 func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, src []byte) {

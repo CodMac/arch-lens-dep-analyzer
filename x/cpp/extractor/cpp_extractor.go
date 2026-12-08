@@ -444,8 +444,9 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	if qn == "" && isAnonymousTypeText(raw) {
 		return nil
 	}
-	// 模板类型参数不是真实类型依赖。
-	if tparams[helper.BaseTypeName(raw)] {
+	// 模板类型参数不是真实类型依赖。raw 与 qn 都要检查：局部 typedef
+	// （`typedef TypeParam Dtype;`）展开后 qn 才是模板参数名。
+	if tparams[helper.BaseTypeName(raw)] || tparams[helper.BaseTypeName(qn)] {
 		return nil
 	}
 
@@ -904,12 +905,20 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 	if args == nil {
 		return
 	}
+	var tparams map[string]bool
+	if source != nil {
+		tparams = templateParamSet(source.GetMores())
+	}
 	for i := 0; i < args.NamedChildCount(); i++ {
 		arg := args.NamedChild(i)
 		if arg == nil || arg.Kind() != "type_descriptor" {
 			continue
 		}
 		raw := helper.GetNodeContent(arg, *ac.fCtx.SourceBytes())
+		// 模板类型参数（含 TYPED_TEST 的 TypeParam）不是真实类型依赖。
+		if tparams[helper.BaseTypeName(raw)] {
+			continue
+		}
 		target := ac.resolveTypeAt(arg, raw)
 		if target == nil || target.Kind == model.Primitive {
 			continue

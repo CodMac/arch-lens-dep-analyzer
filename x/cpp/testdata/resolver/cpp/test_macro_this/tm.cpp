@@ -19,3 +19,32 @@ TEST_F(Fixture, SecondCase) {
 }
 
 }  // namespace ns
+
+/* TYPED_TEST 测试体中的 TypeParam 是 fixture 的类型参数，不是外部函数：
+   TypeParam(3) 是函数式转换，不应产 CALL。 */
+struct TypedFixture {
+    int value_;
+};
+
+TYPED_TEST(TypedFixture, CastCase) {
+    const TypeParam tolerance = TypeParam(3);
+    (void)tolerance;
+}
+
+TYPED_TEST(TypedFixture, CallTemplateArgCase) {
+    int n = 0;
+    TypeParam v = make_value<TypeParam>(n);
+    (void)v;
+}
+
+TYPED_TEST(TypedFixture, TypedefCase) {
+    typedef TypeParam LocalT;
+    LocalT x = 0;
+    (void)x;
+}
+
+TYPED_TEST(TypedFixture, StaticCastCase) {
+    void* raw = 0;
+    TypeParam* p = static_cast<TypeParam*>(raw);
+    (void)p;
+}

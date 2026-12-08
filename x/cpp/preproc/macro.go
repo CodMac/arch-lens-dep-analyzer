@@ -1240,6 +1240,12 @@ func synthTestFuncDecl(macroName, args string, width int) string {
 // 合成函数的返回类型位保留该宏名作为标记，供 Collector 还原为 void。
 func IsTestMacroName(name string) bool { return testMacroNames[name] }
 
+// IsTypedTestMacroName 报告 name 是否为类型参数化测试宏（TYPED_TEST/TYPED_TEST_P）。
+// 这类宏的测试体里 `TypeParam` 是 fixture 的类型参数，不是外部函数/类型。
+func IsTypedTestMacroName(name string) bool {
+	return name == "TYPED_TEST" || name == "TYPED_TEST_P"
+}
+
 // standaloneMacroOcc 是「独占一行的对象式宏」出现点。
 type standaloneMacroOcc struct {
 	pos   int // 宏名起始字节
