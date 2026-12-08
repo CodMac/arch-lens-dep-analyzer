@@ -219,4 +219,12 @@ void vexing_indirect_caller() {
     (*vexing_rng_ptr())();
 }
 
+/* --- using 引入的外部类型构造调用：不得退化为全局短名命中同名函数 --- */
+int path(int v) { return v; }
+
+void using_ext_type_caller(int arg) {
+    using boost::filesystem::path;
+    path(arg);  // 外部类型 boost::filesystem::path 的临时对象构造，不是 path(int) 调用
+}
+
 } // namespace act

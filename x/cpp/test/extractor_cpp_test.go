@@ -592,6 +592,14 @@ func TestExtractorCppActions(t *testing.T) {
 		t.Fatalf("(*f())() should produce exactly 1 CALL to f, got %d", indirectCalls)
 	}
 
+	// --- using 引入的外部类型构造调用：不得退化为全局短名命中同名函数 ---
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source.QualifiedName == "act::using_ext_type_caller(int)" &&
+			r.Target.QualifiedName == "act::path(int)" {
+			t.Fatalf("using-declared external type cast must not resolve to same-named function act::path(int)")
+		}
+	}
+
 	// --- 构造器尾部默认形参：new TailCtor(1) 选中 TailCtor(int,int=0) ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::tail_maker()" &&

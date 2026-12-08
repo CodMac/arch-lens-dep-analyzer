@@ -789,6 +789,19 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		}
 		return nil
 	}
+	// using 声明引入的外部短名优先于全局短名：`using boost::filesystem::path; path(x)`
+	// 中 path 是外部类型，不能命中其它文件里同名的全局函数（gtest 的 FilePath::path）。
+	// 源码内函数目标按 QN 命中；源码内类型目标交给常规构造器解析。
+	if target := usingTarget(fc, e.name); target != "" {
+		if f := r.lookupScopedFunc(gc, fc, e.node, e.name, call); f != nil &&
+			(f.QualifiedName == target || strings.HasPrefix(f.QualifiedName, target+"(")) {
+			return f
+		}
+		if t := r.lookupType(gc, fc, target); t != nil && isTypeKind(t.Kind) {
+			return nil
+		}
+		return helper.NewExternalElement(model.Function, helper.BaseTypeName(target), target)
+	}
 	if elem := r.lookupScopedFunc(gc, fc, e.node, e.name, call); elem != nil {
 		return elem
 	}

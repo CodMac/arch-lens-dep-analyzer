@@ -504,6 +504,7 @@ type expr struct {
 
 - Collector 记录 `cpp.type.underlying`（底层类型文本）。
 - **using 声明优先于别名展开**：`using ns::T; T x;` 先按 using 目标限定名解析，再展开别名链。否则全局短名别名（其它文件的同名 typedef）会抢先命中，把 using 引入的外部类型错误绑定到源码类型。
+- **using 声明优先于全局短名（调用位置）**：`using ns::T; T(...)` / `using ns::f; f(...)` 的非限定调用必须解析到 using 目标，不能退化为全局短名。源码内目标交给 `resolveExpr`（函数/构造器）；外部目标以 using 目标限定名兜底为外部符号，避免命中其它文件的同名函数（如 `using boost::filesystem::path; path(...)` 命中 gtest 的 `path`）。
 - **前导 `::` 的 using 声明**：`using ::ns::T;` 中 tree-sitter 把外层 `qualified_identifier` 的 `name` 字段解析为内层限定名（`ns::T`），Collector 取最后一段作为短名、并去掉目标前导 `::`（`ns::T`）。否则别名不注册，裸名 `T` 会退化为全局短名命中其它文件的同名类型（如 gtest 的 `proto2::Message` 遮蔽 `google::protobuf::Message`）。
 - Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
