@@ -1311,6 +1311,11 @@ func TestResolverCppUsingAlias(t *testing.T) {
 		return r.Type == model.Call && r.Source.QualifiedName == "useAlias()" &&
 			r.Target.QualifiedName == "ns2::f(int)"
 	})
+	// using 目标为相对限定名：outer 内 using inner::g; g(1) → outer::inner::g(int)
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "outer::callg()" &&
+			r.Target.QualifiedName == "outer::inner::g(int)"
+	})
 
 	// 不应误命中 ns1 的同名符号。
 	for _, r := range ec.Relations {

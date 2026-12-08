@@ -227,4 +227,20 @@ void using_ext_type_caller(int arg) {
     path(arg);  // 外部类型 boost::filesystem::path 的临时对象构造，不是 path(int) 调用
 }
 
+/* --- 基本类型函数式转换 unsigned(x)/int(x)：不是函数调用 --- */
+int primitive_cast(int n) {
+    return int(n) + unsigned(n);
+}
+
+/* --- 构造器临时对象链式成员调用：T(n).m() 的接收者类型为 T --- */
+struct ChainCtor {
+    ChainCtor(int v) : x(v) {}
+    int get() const { return x; }
+    int x;
+};
+
+int chain_ctor_chain(int n) {
+    return ChainCtor(n).get();
+}
+
 } // namespace act

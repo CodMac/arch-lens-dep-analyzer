@@ -37,3 +37,16 @@ void mk() { T t; (void)t; }
 namespace na = ns2;
 
 int useAlias() { return na::f(1); }
+
+/* using 目标为相对限定名：using inner::g; 应解析到 outer::inner::g */
+namespace outer {
+
+namespace inner {
+int g(int x);
+}
+
+using inner::g;
+
+int callg() { return g(1); }
+
+} // namespace outer

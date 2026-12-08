@@ -91,6 +91,72 @@ func TestParseFileRecoversShiftMacroCall(t *testing.T) {
 	}
 }
 
+// TestParseFilePragmaInInitializerList 覆盖成员初始化列表中间夹 #pragma 的情形：
+// tree-sitter 会因预处理指令劈裂语法结构，把构造函数体误判为 namespace 结束，
+// 导致后续定义丢失外层 namespace 前缀。置空 #pragma 行后应恢复正确嵌套。
+func TestParseFilePragmaInInitializerList(t *testing.T) {
+	src := "namespace outer {\n" +
+		"namespace inner {\n" +
+		"struct S { S(); int a; };\n" +
+		"S::S()\n" +
+		"    : a(0)\n" +
+		"#ifdef _MSC_VER\n" +
+		"# pragma warning(push)\n" +
+		"#endif\n" +
+		"    {}\n" +
+		"void later() {}\n" +
+		"}\n" +
+		"}\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.cpp")
+	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := (&CppParserFactory{}).NewParser()
+	defer parser.Close()
+	sf, err := parser.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sf.Content()) != src {
+		t.Fatalf("source content must stay unchanged")
+	}
+
+	found := false
+	var walk func(n coreast.Node)
+	walk = func(n coreast.Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind() == "function_definition" {
+			if d := n.ChildByFieldName("declarator"); d != nil &&
+				strings.Contains(d.Utf8Text(sf.Content()), "later") {
+				found = true
+				ns := ""
+				for a := n.Parent(); a != nil; a = a.Parent() {
+					if a.Kind() == "namespace_definition" {
+						if nn := a.ChildByFieldName("name"); nn != nil {
+							ns = nn.Utf8Text(sf.Content())
+						}
+						break
+					}
+				}
+				if ns != "inner" {
+					t.Fatalf("later() must stay in namespace inner, got ancestor %q", ns)
+				}
+			}
+		}
+		for i := 0; i < n.ChildCount(); i++ {
+			walk(n.Child(i))
+		}
+	}
+	walk(sf.Root())
+	if !found {
+		t.Fatal("later() not parsed")
+	}
+}
+
 // TestParseFileRecoversDtorTemplateArgs 覆盖类外析构定义带模板实参：
 // `Foo<Dtype>::~Foo<Dtype>() {}` 会被 tree-sitter 判为 ERROR 而丢失整个定义。
 // 解析层用等长归一化恢复为 function_definition，且不得改变原始源码。

@@ -32,6 +32,16 @@ func TestProjectLengthPreserved(t *testing.T) {
 	}
 }
 
+// TestBlankPragmaLines 置空 #pragma 行：等长、保留换行，不影响其它行。
+func TestBlankPragmaLines(t *testing.T) {
+	src := []byte("int a;\n# pragma warning(push)\n#pragma once\nint b;\n")
+	want := []byte("int a;\n                      \n            \nint b;\n")
+	out := BlankPragmaLines(src)
+	if !bytes.Equal(out, want) {
+		t.Fatalf("got %q want %q", out, want)
+	}
+}
+
 // TestGroupOverrideNested 逐组覆盖：内层组的 #else 分支可在外层组保持首分支时选出。
 // 统一 Branch 序号会把外层组也切走，从而遮蔽内层候选分支。
 func TestGroupOverrideNested(t *testing.T) {

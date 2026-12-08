@@ -303,6 +303,7 @@ tree-sitter **不做宏展开**，条件编译各分支在 AST 中互斥，且�
 - `#if 0` 只丢弃**恒死的 `#if` 分支**；`#elif/#else` 分支无法静态判定真假，按「多收」原则保留（记入 `Dropped` 而非死区，由原始树补元素，组内 include 亦保留）。
 - 分支选择：优先选首个**括号平衡**的分支（避免 `#if` 劈裂的语法片段）；`Options.Branch=N` 可指定统一分支序号（1 起，零值表示按 `Pass` 策略）。
 - 续行处理：多行指令（`#if ... \`）与保留的多行宏（`#define M(x) \`）必须整组置空/整组保留，否则悬挂反斜杠会把后续行甚至 `#endif` 吞进宏体。
+- **`#pragma` 行统一置空**（`preproc.BlankPragmaLines`，等长）：`#pragma` 不定义符号，但当它出现在函数参数列表/成员初始化列表中间时（如 gtest 构造函数初始化列表里的 `# pragma warning(...)`），tree-sitter 会把构造函数体误判为 namespace 结束，导致其后的定义丢失外层 namespace 前缀（如 `testing::internal::X` 退化为 `testing::X`）。置空后投影树可正确解析。
 
 ### 5.2 元素合并（Collector）
 

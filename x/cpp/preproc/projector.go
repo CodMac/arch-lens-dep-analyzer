@@ -98,6 +98,23 @@ var keepRe = regexp.MustCompile(`^[ \t]*#[ \t]*(include|define|undef|pragma)\b`)
 // ifZeroRe 匹配语义上恒假的 #if 条件。
 var ifZeroRe = regexp.MustCompile(`^#[ 	]*if[ 	]+\(?[ 	]*0[ 	]*\)?[ 	]*(?://.*|/\*.*\*/)?[ 	]*$`)
 
+// pragmaRe 匹配行首的 #pragma 指令行（含 `# pragma` 写法）。
+var pragmaRe = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*pragma\b[^\n]*`)
+
+// BlankPragmaLines 把 #pragma 指令行按字节置空格（保留换行），返回等长新切片。
+// #pragma 不定义符号，但当它出现在函数参数列表/成员初始化列表等语法中间位置时，
+// tree-sitter 会因预处理指令劈裂语法结构（如把构造函数体误判为 namespace 结束）。
+// 置空后可让投影树正确解析，字节偏移与行列号不变。
+func BlankPragmaLines(src []byte) []byte {
+	return pragmaRe.ReplaceAllFunc(src, func(m []byte) []byte {
+		out := make([]byte, len(m))
+		for i := range out {
+			out[i] = ' '
+		}
+		return out
+	})
+}
+
 type branch struct {
 	start  int // 分支体起始字节（指令行之后）
 	end    int // 分支体结束字节（下一个指令行起始）

@@ -260,6 +260,11 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if e.name == "" {
 			return nil
 		}
+		// 基本类型函数式转换（`unsigned(x)` / `int(x)`）：语义为 CAST 而非函数调用。
+		// 与 static_cast<基本类型> 一致，不产关系（基本类型无构造器元素）。
+		if e.recv == nil && r.IsPrimitive(e.name) {
+			return nil
+		}
 		// extractor 传入的是 call_expression 的 function 字段（非整个调用节点），
 		// 此时归一化结果不含实参个数/实参节点，需从祖先调用节点补齐
 		// （重载挑选依赖它们）。
@@ -794,7 +799,7 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 	// 源码内函数目标按 QN 命中；源码内类型目标交给常规构造器解析。
 	if target := usingTarget(fc, e.name); target != "" {
 		if f := r.lookupScopedFunc(gc, fc, e.node, e.name, call); f != nil &&
-			(f.QualifiedName == target || strings.HasPrefix(f.QualifiedName, target+"(")) {
+			usingQNMatches(f.QualifiedName, target) {
 			return f
 		}
 		if t := r.lookupType(gc, fc, target); t != nil && isTypeKind(t.Kind) {
@@ -1030,6 +1035,14 @@ func (r *SymbolResolver) returnTypeOf(gc core.GlobalContext, fc core.FileContext
 	if fn == nil {
 		return nil
 	}
+	// 构造器调用：返回类型为宿主类本身（构造器没有返回类型元数据）。
+	// 否则 `FilePath(p).RemoveExtension()` / `String(s).Compare()` 的链式
+	// 成员调用会因接收者类型未知退化为裸名外部方法。
+	if owner := constructorOwnerQN(fn.QualifiedName); owner != "" {
+		if t := r.lookupType(gc, fc, owner); t != nil {
+			return t
+		}
+	}
 	// 外部类型方法：查内置返回类型表，恢复常见标准库方法的链式类型传播。
 	if fn.IsFormExternal {
 		if text, ok := builtinExternalReturnTypes[fn.QualifiedName]; ok {
@@ -1053,6 +1066,24 @@ func (r *SymbolResolver) returnTypeOf(gc core.GlobalContext, fc core.FileContext
 		}
 	}
 	return nil
+}
+
+// constructorOwnerQN 判断 QN 是否为构造器（`A::B::B(...)`），返回宿主类 QN。
+// 析构器（`~B`）与普通方法返回空。
+func constructorOwnerQN(qn string) string {
+	base := qn
+	if i := strings.Index(base, "("); i >= 0 {
+		base = base[:i]
+	}
+	parts := strings.Split(base, "::")
+	if len(parts) < 2 {
+		return ""
+	}
+	last := parts[len(parts)-1]
+	if last == "" || strings.HasPrefix(last, "~") || last != parts[len(parts)-2] {
+		return ""
+	}
+	return strings.Join(parts[:len(parts)-1], "::")
 }
 
 // builtinExternalReturnTypes 是常见标准库方法的返回类型表（外部符号无源码
@@ -1495,6 +1526,17 @@ func usingNamespaces(fc core.FileContext) []string {
 		return ua.UsingNamespaces()
 	}
 	return nil
+}
+
+// usingQNMatches 判断源码元素 QN 是否命中 using 目标。
+// using 目标可能是相对限定名（`using internal::f;`），源码 QN 带当前命名空间
+// 前缀（`testing::internal::f(...)`），故除精确/前缀匹配外还接受 `::目标` 后缀。
+func usingQNMatches(qn, target string) bool {
+	if qn == target || strings.HasPrefix(qn, target+"(") {
+		return true
+	}
+	return strings.HasSuffix(qn, helper.QNSep+target) ||
+		strings.Contains(qn, helper.QNSep+target+"(")
 }
 
 // usingTarget 返回 using 声明引入的短名对应的目标限定名。

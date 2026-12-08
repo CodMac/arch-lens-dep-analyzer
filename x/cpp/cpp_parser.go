@@ -66,6 +66,9 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	// 另置空多行宏定义体内的注释，避免 preproc_arg 在注释处提前结束、
 	// 把宏体剩余部分解析成幻影声明。
 	parseContent := preproc.NormalizeMacroComments(content)
+	// #pragma 行置空：pragma 出现在函数参数/成员初始化列表中间时会让
+	// tree-sitter 劈裂语法结构（如把构造函数体当成 namespace 结束）。
+	parseContent = preproc.BlankPragmaLines(parseContent)
 	if usesCppGrammar(path) {
 		parseContent = normalizeShiftCalls(parseContent)
 		parseContent = normalizeDestructorTemplateArgs(parseContent)
@@ -139,8 +142,8 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	// 仅当主树是投影树且原始树含 ERROR 时才逐分支补投影。
 	if !rawUsable && !degraded {
 		// 统一 Branch 序号：覆盖「所有组同时切到第 N 分支」的组合（主要是顶层组）。
-		for branch := 2; branch <= preproc.MaxBranchCount(content); branch++ {
-			alt := preproc.ProjectWithOptions(content, preproc.Options{
+		for branch := 2; branch <= preproc.MaxBranchCount(parseContent); branch++ {
+			alt := preproc.ProjectWithOptions(parseContent, preproc.Options{
 				Pass:         preproc.PassFirst,
 				Branch:       branch,
 				KeepIncludes: true,
@@ -162,12 +165,12 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 		// 统一 Branch 会把外层组也切走，从而遮蔽内层组的候选分支
 		// （如 #ifdef USE_OPENCV 内的 #ifdef CPU_ONLY ... #else）。
 		// 顶层组的非首分支已由上面的统一 Branch 覆盖，无需逐组重复解析。
-		for _, gi := range preproc.Groups(content) {
+		for _, gi := range preproc.Groups(parseContent) {
 			if gi.Dead || gi.Depth == 0 {
 				continue
 			}
 			for branch := 2; branch <= gi.Branches; branch++ {
-				alt := preproc.ProjectWithOptions(content, preproc.Options{
+				alt := preproc.ProjectWithOptions(parseContent, preproc.Options{
 					Pass:         preproc.PassFirst,
 					GroupStart:   gi.Start,
 					GroupBranch:  branch,

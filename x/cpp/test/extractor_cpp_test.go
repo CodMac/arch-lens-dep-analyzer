@@ -600,6 +600,20 @@ func TestExtractorCppActions(t *testing.T) {
 		}
 	}
 
+	// --- 基本类型函数式转换 unsigned(x)/int(x)：不得产函数 CALL ---
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source.QualifiedName == "act::primitive_cast(int)" &&
+			(r.Target.QualifiedName == "int" || r.Target.QualifiedName == "unsigned") {
+			t.Fatalf("primitive functional cast must not produce CALL to %q", r.Target.QualifiedName)
+		}
+	}
+
+	// --- 构造器临时对象链式成员调用：ChainCtor(n).get() → act::ChainCtor::get() const ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::chain_ctor_chain(int)" &&
+			r.Target.QualifiedName == "act::ChainCtor::get() const"
+	})
+
 	// --- 构造器尾部默认形参：new TailCtor(1) 选中 TailCtor(int,int=0) ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::tail_maker()" &&
