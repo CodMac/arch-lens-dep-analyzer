@@ -98,6 +98,19 @@ public:
     int dv;
 };
 
+/* 类外定义的模板嵌套类：外层模板实参须剥离，保留 ::Inner 后缀。 */
+template <typename T>
+class OuterTpl {
+public:
+    class Inner;
+};
+
+template <typename T>
+class OuterTpl<T>::Inner {
+public:
+    int iv;
+};
+
 /* 类内 static 成员定义。 */
 int Outer::static_field = 0;
 int* Outer::static_ptr = 0;

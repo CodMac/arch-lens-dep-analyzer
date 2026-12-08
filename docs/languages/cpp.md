@@ -168,6 +168,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - **函数/方法**的 `TypeQN` 为空（函数不是类型）；自由函数内的局部类型 `TypeQN` 也为空。
 - **重开 namespace** 同名即同一实体，不参与 `$N` 消歧：两次 `namespace ns_reopen {}` 都产出 `ns_reopen`，其下子元素前缀保持 `ns_reopen::Second`，因此 `ns_reopen::T` 引用可直接解析、跨重开块的声明/定义可配对。
 - **跨文件类外定义**（源文件不写 `namespace {}` 块，仅限定定义）沿父链回退推导：`ool_no_block::Remote::method(int)` → `NamespaceQN=ool_no_block`、`TypeQN=ool_no_block::Remote`。
+- **类外嵌套类定义保留嵌套名后缀**：`template <typename T> class Outer<T>::Inner {...}` 归一化时只剥离外层模板实参、保留 `::Inner` 后缀，QN 为 `Outer::Inner`（不是 `Outer`），其成员挂在内层类下。若按首个 `<` 截断，会把 `Outer<T>::Inner` 误归为 `Outer`，导致内层类元素丢失、成员被错误挂到外层类。
 - **using-directive 类外定义前缀补全**：`using namespace muduo::net;` 之后定义 `const int Buffer::kSize`，首段 `Buffer` 是裸名、不是已知 namespace/类型、且全局存在唯一同名类型 `muduo::net::Buffer` 时，QN 补全为 `muduo::net::Buffer::kSize`，并同步整棵子树（嵌套类型/成员/函数）与展示层三字段；同名类型有歧义则保持原 QN。
 - **匿名 namespace**（`$anon`）与具名 namespace 同等对待，可作为 `NamespaceQN`。
 

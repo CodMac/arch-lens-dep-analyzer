@@ -1731,7 +1731,10 @@ func normalizeDeclaredTypeName(nameNode coreast.Node, src []byte) string {
 			return helper.GetNodeContent(n, src)
 		}
 	}
-	return helper.StripTemplateArgs(helper.GetNodeContent(nameNode, src))
+	// 用 KeepSuffix 而非 StripTemplateArgs：后者遇到首个 `<` 即截断，
+	// 会把类外定义的模板嵌套类 `Outer<T>::Inner` 截成 `Outer`，丢失 `::Inner`
+	// 后缀，导致嵌套类 QN 错误、其成员被挂到外层类。
+	return helper.StripTemplateArgsKeepSuffix(helper.GetNodeContent(nameNode, src))
 }
 
 // normalizeQualified 归一化限定名文本：去掉空白与各段的模板实参。
