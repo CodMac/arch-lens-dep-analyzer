@@ -566,6 +566,32 @@ func TestExtractorCppActions(t *testing.T) {
 			r.Target.QualifiedName == "act::QualField::QF_NUM"
 	})
 
+	// --- 多参数含函数调用实参 most vexing parse：T x(f(), a); 产构造器 CALL 与实参 USE ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::vexing_call_arg_caller()" &&
+			r.Target.QualifiedName == "act::MultiThing::MultiThing(int,int)"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::vexing_call_arg_caller()" &&
+			r.Target.QualifiedName == "act::vexing_call_source()"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::vexing_call_arg_caller()" &&
+			r.Target.QualifiedName == "act::vexing_call_arg_caller()::mvp_tail"
+	})
+
+	// --- 间接调用 (*f())()：只产内层 f 的 CALL，不重复记为对 f 的调用 ---
+	indirectCalls := 0
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source.QualifiedName == "act::vexing_indirect_caller()" &&
+			r.Target.QualifiedName == "act::vexing_rng_ptr()" {
+			indirectCalls++
+		}
+	}
+	if indirectCalls != 1 {
+		t.Fatalf("(*f())() should produce exactly 1 CALL to f, got %d", indirectCalls)
+	}
+
 	// --- 构造器尾部默认形参：new TailCtor(1) 选中 TailCtor(int,int=0) ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::tail_maker()" &&

@@ -202,4 +202,21 @@ void vexing_qual_caller() {
     (void)qual;
 }
 
+/* --- 多参数含函数调用实参 most vexing parse：T x(f(), a); 实为变量构造 --- */
+int vexing_call_source() { return 4; }
+
+void vexing_call_arg_caller() {
+    int mvp_tail = 5;
+    MultiThing thing(vexing_call_source(), mvp_tail);
+    (void)thing;
+}
+
+/* --- 间接调用 (*f())()：只产内层 f 的 CALL，不重复记为对 f 的调用 --- */
+int vexing_rng_value() { return 1; }
+int (*vexing_rng_ptr())() { return vexing_rng_value; }
+
+void vexing_indirect_caller() {
+    (*vexing_rng_ptr())();
+}
+
 } // namespace act

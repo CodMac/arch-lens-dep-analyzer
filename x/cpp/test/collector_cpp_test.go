@@ -890,6 +890,12 @@ func TestCollectorCppVariable(t *testing.T) {
 	AssertMores(t, gc, "qualified_user(int)::qh", constants.VariableRawType, "QualHolder")
 	AssertMores(t, gc, "qualified_user(int)::qh", constants.VariableDeclType, "QualHolder")
 
+	// 多参数含函数调用实参 most vexing parse：T x(f(), a); 实为变量构造，不是函数声明
+	AssertDef(t, gc, "call_arg_user(int)::cah", model.Variable)
+	AssertNoKind(t, gc, "call_arg_user(int)::cah", model.FunctionDecl)
+	AssertMores(t, gc, "call_arg_user(int)::cah", constants.VariableRawType, "CallArgHolder")
+	AssertMores(t, gc, "call_arg_user(int)::cah", constants.VariableDeclType, "CallArgHolder")
+
 	// 结构化绑定：每个绑定名各产一个变量
 	AssertDef(t, gc, "var_user(int)::sb_first", model.Variable)
 	AssertDef(t, gc, "var_user(int)::sb_second", model.Variable)
@@ -2626,6 +2632,12 @@ var cppElementInventory = map[string][]string{
 		"FUNCTION|qualified_user(int)|collector/cpp/variable/var.cpp",
 		"VARIABLE|qualified_user(int)::count|collector/cpp/variable/var.cpp",
 		"VARIABLE|qualified_user(int)::qh|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|CallArgHolder::CallArgHolder(int,int)|collector/cpp/variable/var.cpp",
+		"STRUCT|CallArgHolder|collector/cpp/variable/var.cpp",
+		"FUNCTION_DECL|call_arg_source()|collector/cpp/variable/var.cpp",
+		"FUNCTION|call_arg_user(int)|collector/cpp/variable/var.cpp",
+		"VARIABLE|call_arg_user(int)::count|collector/cpp/variable/var.cpp",
+		"VARIABLE|call_arg_user(int)::cah|collector/cpp/variable/var.cpp",
 		"SCOPE_BLOCK|var_user(int)::block$1|collector/cpp/variable/var.cpp",
 		"STRUCT|Holder|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_aligned|collector/cpp/variable/var.cpp",

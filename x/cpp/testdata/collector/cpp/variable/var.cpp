@@ -90,3 +90,10 @@ struct QualEnumHost { enum Field { QF_A, QF_NUM }; };
 void qualified_user(int count) {
     QualHolder qh(QualEnumHost::QF_NUM);
 }
+
+/* 多参数含函数调用实参 most vexing parse：T x(f(), a); 实为变量构造 */
+struct CallArgHolder { CallArgHolder(int, int); };
+int call_arg_source();
+void call_arg_user(int count) {
+    CallArgHolder cah(call_arg_source(), count);
+}

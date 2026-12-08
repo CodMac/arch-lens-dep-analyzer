@@ -145,10 +145,10 @@ per-TU 可见性由 `core.FileVisibility` 提供：`x/cpp/context` 的 `VisibleD
 
 - **单参数函数类型**：唯一参数是「返回 `Y`、接收 `a,b` 的函数类型」——参数类型是具名类型（`type_identifier`/`qualified_identifier`/`template_type`）且带**非空** `abstract_function_declarator`。
 - **单参数裸名**：`T x(a);` 的唯一参数是裸 `type_identifier` 或 `qualified_identifier`（无声明器），实为用值 `a` 构造 `x`（如 `std::ifstream f(file);`、`vector<mwSize> dims(num_axes);`、`vector<float> window(E::NUM);`）。仅在**块作用域**成立，且声明类型必须是具名类型。`qualified_identifier` 与裸 `type_identifier` 一样无法从语法上区分「值」与「类型」，按既有启发式一律视为值。
-- **多参数全裸名**：`T x(a, b, c);` 的每个参数都是裸 `type_identifier` 或 `qualified_identifier`（无声明器）。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
+- **多参数裸名/函数调用**：`T x(a, b, c);` / `T x(f(), y);` 的每个参数是裸 `type_identifier`/`qualified_identifier`，或是「函数调用形态」——`type_identifier`/`qualified_identifier`/`template_type` + `abstract_function_declarator`（`f()` 被解析为「返回 `f` 的函数类型参数」）。调用表达式不可能是参数类型，故一律按值处理。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
 
 - Collector 在 `declaration` 中把此类声明器重分类为 `VARIABLE`；`decl_type` 只取基类型，不含初始化器文本。类体内不允许括号初始化成员，故 `field_declaration` 不重分类。
-- Extractor 为同一形态产出构造器/被调者的 `CALL`（`cpp.rel.ast_kind=vexing_init`）与各实参的 `USE`；多参数形态按栈对象构造解析真实构造器元素（无显式构造器时不产 CALL）。
+- Extractor 为同一形态产出构造器/被调者的 `CALL`（`cpp.rel.ast_kind=vexing_init`）与各实参的 `USE`；多参数形态按栈对象构造解析真实构造器元素（无显式构造器时不产 CALL）。函数调用形态的实参（`f()`）产出 `CALL f` 而非 `USE f`。
 - 空实参（`T x(Y());`）是经典函数声明，不重分类；真正的函数类型参数（`void f(int g(int));`）返回类型为基本类型，不受影响。
 
 ### 2.4 展示层三字段（NamespaceQN / EnclosingQN / TypeQN）
@@ -574,7 +574,7 @@ type expr struct {
 | P3 | Collector | **头文件重复包含** | 无 include guard 求解；同一头文件被多个源 include 时各产一条 Import | 既定口径 |
 | P3 | Linker | **链接规范不参与签名** | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 | 已知边界 |
 | P3 | Extractor | **`$N` 元素增量** | 原始树补齐多分支同名符号时产生 `$N` 变体（实测 caffe +16、cpp-httplib +2，其余 0）；属真实多分支定义 | 已接受 |
-| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影） | 已知边界 |
+| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影）；`(*f())()` 这类「调用结果指针解引用后调用」的间接调用不产 CALL，只保留内层 `f()` 的 CALL（不重复记为对 `f` 的调用） | 已知边界 |
 
 > 说明：表中「既定口径/已知边界」是**有意为之**的取舍，不是待办；「未实现/待修/路标」才是后续优化对象。审计时若发现实现与 §7.1 口径不一致，按缺陷处理；若与 §7.2 描述一致，按边界接受。
 

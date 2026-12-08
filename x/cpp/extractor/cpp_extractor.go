@@ -767,6 +767,11 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	if fn.Kind() == "call_expression" {
 		return
 	}
+	// 间接调用 `(*f())()`：被调者是 f() 返回指针的解引用，静态目标未知；
+	// 内层 f() 已单独产出 CALL，这里不重复记为对 f 的调用。
+	if isDerefOfCall(fn, *ac.fCtx.SourceBytes()) {
+		return
+	}
 	source := ac.sourceOf(node)
 	if source == nil {
 		return
@@ -821,6 +826,28 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 		constants.RelAstKind: "call_expression",
 	})
 	ac.emitCallTemplateArgs(source, fn)
+}
+
+// isDerefOfCall 判断被调者是否是「函数调用结果指针的解引用」：
+// `(*f())()` / `(*f(a))()` —— 括号包裹的 pointer_expression（operator `*`），
+// 其操作数是 call_expression。此类间接调用的静态目标未知，不应记为对 f 的调用。
+func isDerefOfCall(fn coreast.Node, src []byte) bool {
+	n := fn
+	for n != nil && n.Kind() == "parenthesized_expression" && n.NamedChildCount() == 1 {
+		n = n.NamedChild(0)
+	}
+	if n == nil || n.Kind() != "pointer_expression" {
+		return false
+	}
+	op := n.ChildByFieldName("operator")
+	if op == nil || strings.TrimSpace(op.Utf8Text(src)) != "*" {
+		return false
+	}
+	arg := n.ChildByFieldName("argument")
+	for arg != nil && arg.Kind() == "parenthesized_expression" && arg.NamedChildCount() == 1 {
+		arg = arg.NamedChild(0)
+	}
+	return arg != nil && arg.Kind() == "call_expression"
 }
 
 // overloadableBinaryOps 是建模为成员 operator 重载的二元运算符。
@@ -1277,6 +1304,17 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 		if argType == nil {
 			continue
 		}
+		// 函数调用实参 f(...)：tree-sitter 把它解析为「返回 f 的函数类型参数」
+		// （type + abstract_function_declarator），语义是 CALL f 而非 USE f。
+		if isCallShapedArg(p) {
+			if target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Call); target != nil {
+				ac.add(model.Call, source, target, argType, map[string]interface{}{
+					constants.RelRawText: helper.GetNodeContent(argType, src),
+					constants.RelAstKind: "call_expression",
+				})
+			}
+			continue
+		}
 		if target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Use); target != nil {
 			ac.add(model.Use, source, target, argType, map[string]interface{}{
 				constants.RelRawText: helper.GetNodeContent(argType, src),
@@ -1284,6 +1322,20 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 			})
 		}
 	}
+}
+
+// isCallShapedArg 判断 most vexing parse 的实参参数声明是否是函数调用形态
+// （`f()` / `f(a)`：type + abstract_function_declarator），而非裸名/限定名实参。
+func isCallShapedArg(p coreast.Node) bool {
+	if p == nil || p.ChildByFieldName("type") == nil {
+		return false
+	}
+	for i := 0; i < p.NamedChildCount(); i++ {
+		if ch := p.NamedChild(i); ch != nil && ch.Kind() == "abstract_function_declarator" {
+			return true
+		}
+	}
+	return false
 }
 
 // handleThrow 处理 throw 语句。

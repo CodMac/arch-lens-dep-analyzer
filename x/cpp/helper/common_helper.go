@@ -531,9 +531,11 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 			}
 		}
 	}
-	// 裸标识符参数形态：T x(a); / T x(a, b, c); —— tree-sitter 把「全为裸标识符」
-	// 的实参解析成无名参数列表（每个 parameter_declaration 只有一个 type_identifier）。
-	// 该形态在块作用域实为变量构造；文件/类作用域的同形写法是函数原型，不重分类。
+	// 裸标识符/函数调用参数形态：T x(a); / T x(a, b, c); / T x(f(), y); ——
+	// tree-sitter 把「裸标识符 + 函数调用」实参解析成无名参数列表
+	// （裸标识符是 type_identifier，调用是 type_identifier/template_type +
+	// abstract_function_declarator）。该形态在块作用域实为变量构造；
+	// 文件/类作用域的同形写法是函数原型，不重分类。
 	decl := fd.Parent()
 	if decl == nil || decl.Kind() != "declaration" || !inBlockScope(decl) {
 		return nil, nil, false
@@ -549,18 +551,41 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 	}
 	for i := 0; i < pl.NamedChildCount(); i++ {
 		p := pl.NamedChild(i)
-		if p == nil || p.Kind() != "parameter_declaration" || p.NamedChildCount() != 1 {
-			return nil, nil, false
-		}
-		// 裸名实参：`T x(a);` 的 a 解析为 type_identifier，`T x(E::NUM);` 的
-		// E::NUM 解析为 qualified_identifier（值可为枚举常量/静态成员等）。
-		// 两者在语法上都可能是类型名，与既有裸标识符启发式一致按值处理。
-		if ch := p.NamedChild(0); ch == nil ||
-			(ch.Kind() != "type_identifier" && ch.Kind() != "qualified_identifier") {
+		if p == nil || p.Kind() != "parameter_declaration" || !isVexingValueArg(p) {
 			return nil, nil, false
 		}
 	}
 	return base, pl, true
+}
+
+// isVexingValueArg 判断参数声明是否是块作用域变量构造中的「值实参」形态：
+//   - 裸名实参：`T x(a);` 的 a 解析为 type_identifier，`T x(E::NUM);` 的
+//     E::NUM 解析为 qualified_identifier（值可为枚举常量/静态成员等）；
+//   - 函数调用实参：`T x(f(), y);` 的 `f()` 被 tree-sitter 解析为
+//     「返回 f、无参」的函数类型参数（type_identifier + abstract_function_declarator），
+//     `f(a)` 同理。调用表达式不可能是参数类型，故按值处理。
+func isVexingValueArg(p coreast.Node) bool {
+	switch p.NamedChildCount() {
+	case 1:
+		ch := p.NamedChild(0)
+		return ch != nil && (ch.Kind() == "type_identifier" || ch.Kind() == "qualified_identifier")
+	case 2:
+		t := p.ChildByFieldName("type")
+		if t == nil {
+			return false
+		}
+		switch t.Kind() {
+		case "type_identifier", "qualified_identifier", "template_type":
+		default:
+			return false
+		}
+		for i := 0; i < p.NamedChildCount(); i++ {
+			if ch := p.NamedChild(i); ch != nil && ch.Kind() == "abstract_function_declarator" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // inBlockScope 判断声明节点是否位于函数体等块作用域内（而非文件/类作用域）。
