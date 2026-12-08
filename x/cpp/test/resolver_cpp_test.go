@@ -1272,6 +1272,17 @@ func TestResolverCppNamespaceReceiver(t *testing.T) {
 		return r.Type == model.TypeArg && r.Source.QualifiedName == "app::g_name" &&
 			r.Target.QualifiedName == "std::string" && r.Target.IsFormExternal
 	})
+	// 智能指针解包后的成员调用同样按 using 目标解析：p->c_str() → std::string::c_str，
+	// 不得命中同名的 testing::internal::string::c_str。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "app::Holder::f()" &&
+			r.Target.QualifiedName == "std::string::c_str" && r.Target.IsFormExternal
+	})
+	for _, r := range ec.Relations {
+		if r.Type == model.Call && r.Target.QualifiedName == "testing::internal::string::c_str" {
+			t.Errorf("p->c_str() must not resolve to %s", r.Target.QualifiedName)
+		}
+	}
 }
 
 // TestResolverCppUsingAlias using 声明与命名空间别名参与解析：

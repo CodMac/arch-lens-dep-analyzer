@@ -486,7 +486,7 @@ type expr struct {
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
-| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc`。下标元素同理：`vector<shared_ptr<Blob>> v; v[i]->m()` 解包到 `Blob::m`，`v[i].reset()` 仍是 `shared_ptr::reset` |
+| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。解包后的内层类型按接收者所在作用域解析，`using std::string;`（含传递 include）优先于全局短名，避免命中其它文件的同名类型。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc`。下标元素同理：`vector<shared_ptr<Blob>> v; v[i]->m()` 解包到 `Blob::m`，`v[i].reset()` 仍是 `shared_ptr::reset` |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
 | `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，含尾部默认形参——形参个数 ≥ 实参个数即候选，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
 | `[](int v){...}(3)` 立即调用 lambda | 段 1 保留 lambda 节点，段 2 直接命中对应 Lambda 元素 |
@@ -721,7 +721,7 @@ type expr struct {
   | `TestResolverCppReturnExternalChain` | 返回类型链式调用：外部返回类型归属外部类型，源码内返回类型仍优先 |
   | `TestResolverCppUsingAlias` | using 声明 / 命名空间别名参与解析（函数/变量/类型 + `na::f()`） |
   | `TestResolverCppUsingNamespace` | `using namespace` 参与限定名解析（`db::DB`→`caffe::db::DB`）+ `boost::scoped_ptr` 解包 |
-  | `TestResolverCppNamespaceReceiver` | 命名空间接收者只在目标命名空间子树内查找；限定名构造器兜底按完整 QN 查类型（`using std::set/string;` 不命中其它命名空间同名方法/类型） |
+  | `TestResolverCppNamespaceReceiver` | 命名空间接收者只在目标命名空间子树内查找；限定名构造器兜底按完整 QN 查类型（`using std::set/string;` 不命中其它命名空间同名方法/类型）；智能指针解包后的内层类型同样按 using 解析（`p->c_str()` → `std::string::c_str`） |
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
   | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |

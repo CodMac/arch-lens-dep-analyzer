@@ -1269,7 +1269,10 @@ func (r *SymbolResolver) arrowUnwrapTypeOf(gc core.GlobalContext, fc core.FileCo
 	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) {
 		return nil
 	}
-	if t := r.lookupType(gc, fc, base); t != nil {
+	// 按接收者所在作用域解析内层类型，使 using 声明（含传递 include 中的
+	// `using std::string;`）优先于全局短名，避免命中其它文件的同名类型
+	// （如 gtest 的 testing::internal::string）。
+	if t := r.lookupTypeAt(gc, fc, e.node, base); t != nil {
 		return t
 	}
 	return helper.NewExternalElement(model.Class, base, base)
