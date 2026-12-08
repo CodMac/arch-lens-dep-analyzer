@@ -243,4 +243,24 @@ int chain_ctor_chain(int n) {
     return ChainCtor(n).get();
 }
 
+/* --- 限定名智能指针包装：internal::scoped_ptr<T> 的 -> 解包到 T --- */
+namespace internal {
+template <typename T>
+struct scoped_ptr {
+    T* operator->() const;
+};
+}
+
+struct HasWrappedPtr {
+    internal::scoped_ptr< ::std::string> s;
+    int len() const { return s->size(); }
+};
+
 } // namespace act
+
+/* --- 前导 :: 的全局函数调用：::g_global_fn 命中全局源码函数 --- */
+int g_global_fn(int v) { return v; }
+
+int g_lead_global(int n) {
+    return ::g_global_fn(n);
+}

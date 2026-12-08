@@ -614,6 +614,24 @@ func TestExtractorCppActions(t *testing.T) {
 			r.Target.QualifiedName == "act::ChainCtor::get() const"
 	})
 
+	// --- 限定名智能指针包装：internal::scoped_ptr<T> 的 -> 解包到 T ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::HasWrappedPtr::len() const" &&
+			r.Target.QualifiedName == "::std::string::size"
+	})
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source.QualifiedName == "act::HasWrappedPtr::len() const" &&
+			r.Target.QualifiedName == "act::internal::scoped_ptr::size" {
+			t.Fatalf("qualified scoped_ptr must unwrap to inner type, got %q", r.Target.QualifiedName)
+		}
+	}
+
+	// --- 前导 :: 的全局函数调用：::g_global_fn → 全局源码函数 ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "g_lead_global(int)" &&
+			r.Target.QualifiedName == "g_global_fn(int)"
+	})
+
 	// --- 构造器尾部默认形参：new TailCtor(1) 选中 TailCtor(int,int=0) ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::tail_maker()" &&

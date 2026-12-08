@@ -766,11 +766,12 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		// （否则 zz.freeFn() 会误命中全局 freeFn）。
 		return nil
 	}
-	// 前导 `::` 表示全局作用域：`::accept(...)` 不应命中当前命名空间里的
-	// 同名函数 sockets::accept（否则退化成自指调用）。直接返回 nil，
-	// 由调用方兜底为外部符号。
+	// 前导 `::` 表示全局作用域：只在全局/绝对 QN 查找，不命中当前命名空间的
+	// 同名函数（`::accept(...)` 不应退化成 sockets::accept 的自指调用）。
+	// 命中源码全局函数（如 `::GTestStreamToHelper`）时返回源码元素；
+	// 否则返回 nil，由调用方兜底为外部符号。
 	if e.global {
-		return nil
+		return r.lookupAbsoluteFunc(gc, fc, e.node, e.name, call)
 	}
 	// 局部变量遮蔽同名函数（C++ 名字查找）：`auto f = [](){}; f();` 的 f 是
 	// 变量而非函数，不能回退到其它文件的同名全局函数。命中变量后按
@@ -1501,13 +1502,20 @@ var pointerWrappers = map[string]bool{
 	"std::weak_ptr": true, "weak_ptr": true,
 	"std::optional": true, "optional": true,
 	"boost::scoped_ptr": true, "scoped_ptr": true,
+	"linked_ptr": true,
 }
 
 // unwrapPointerWrapper 返回智能指针/optional 的首个模板实参；非包装类型返回空。
 func unwrapPointerWrapper(raw string) string {
 	base := helper.BaseTypeName(raw)
 	if !pointerWrappers[base] {
-		return ""
+		// 限定名包装类型（如 `internal::scoped_ptr`）：按末段匹配已知包装名。
+		if i := strings.LastIndex(base, helper.QNSep); i >= 0 {
+			base = base[i+len(helper.QNSep):]
+		}
+		if !pointerWrappers[base] {
+			return ""
+		}
 	}
 	args := helper.TemplateArgs(raw)
 	if len(args) == 0 {
@@ -2187,6 +2195,33 @@ func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, fc core.File
 	}
 	if len(funcs) > 0 {
 		if e := r.pickOverload(gc, fc, sortedByQN(funcs), call); e != nil {
+			return e.Element
+		}
+	}
+	return nil
+}
+
+// lookupAbsoluteFunc 按绝对 QN 查找函数（前导 `::` 限定全局作用域）。
+// 不做当前命名空间前缀补全，避免 `::f` 命中当前命名空间里的同名函数。
+func (r *SymbolResolver) lookupAbsoluteFunc(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, call *callInfo) *model.CodeElement {
+	if name == "" {
+		return nil
+	}
+	if entries, ok := gc.FindOverloadCandidates(name); ok {
+		if e := r.pickOverload(gc, fc, entries, call); e != nil {
+			return e.Element
+		}
+	}
+	scope := helper.PkgOf(name)
+	short := helper.BaseTypeName(name)
+	var funcs []*core.DefinitionEntry
+	for _, e := range localEntriesInScope(fc, scope, short) {
+		if isFunctionKind(e.Element.Kind) {
+			funcs = append(funcs, e)
+		}
+	}
+	if len(funcs) > 0 {
+		if e := r.pickOverload(gc, fc, funcs, call); e != nil {
 			return e.Element
 		}
 	}

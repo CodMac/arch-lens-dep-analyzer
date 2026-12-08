@@ -488,9 +488,9 @@ type expr struct {
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
-| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr` 均适用。解包后的内层类型按接收者所在作用域解析，`using std::string;`（含传递 include）优先于全局短名，避免命中其它文件的同名类型。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc`。下标元素同理：`vector<shared_ptr<Blob>> v; v[i]->m()` 解包到 `Blob::m`，`v[i].reset()` 仍是 `shared_ptr::reset` |
+| 智能指针/optional（`std::unique_ptr<Svc> p; p->run()`） | **仅 `->` 解包**首个模板实参，按内层 `Svc` 解析成员；`unique_ptr/shared_ptr/weak_ptr/optional/boost::scoped_ptr/linked_ptr` 均适用，**限定名包装类型按末段匹配**（`internal::scoped_ptr<T>` 同样解包）。解包后的内层类型按接收者所在作用域解析，`using std::string;`（含传递 include）优先于全局短名，避免命中其它文件的同名类型。`.` 访问的是包装类型自身方法（`p.reset()`/`p.get()`），按包装类型解析，不解包到内层 `Svc`。下标元素同理：`vector<shared_ptr<Blob>> v; v[i]->m()` 解包到 `Blob::m`，`v[i].reset()` 仍是 `shared_ptr::reset` |
 | `obj(args)` 可调用对象 | 变量声明类型上的 `operator()` 重载；无匹配则不产 CALL（不误产外部函数） |
-| `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，含尾部默认形参——形参个数 ≥ 实参个数即候选，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。THROW 目标为类型 `T` |
+| `T(...)` 临时对象 / `throw T(...)` | 被调用名命中类型时按构造器语义：CALL 目标为**真实构造器元素**（类型优先、个数兜底选重载，含尾部默认形参——形参个数 ≥ 实参个数即候选，QN 含参数列表）；无显式构造器（隐式构造器 / typedef）时不产 CALL。临时对象的链式成员调用（`T(n).m()`）的接收者类型为 `T`（构造器 QN 识别为宿主类，见 `returnTypeOf`）。THROW 目标为类型 `T` |
 | `[](int v){...}(3)` 立即调用 lambda | 段 1 保留 lambda 节点，段 2 直接命中对应 Lambda 元素 |
 
 解析顺序：段 1 已把接收者折叠为 `expr` 子树，段 2 的 `typeOf` 直接递归该子树；仅当接收者以纯文本形式（`formText`，公开 SPI 传入 `receiver` 字符串）出现时才走文本匹配（`this` / 类型名 / 简单变量）。裸标识符作接收者时**变量优先于同名类型**（`obj.method()` 语义）。
@@ -507,6 +507,7 @@ type expr struct {
 - **using 声明优先于别名展开**：`using ns::T; T x;` 先按 using 目标限定名解析，再展开别名链。否则全局短名别名（其它文件的同名 typedef）会抢先命中，把 using 引入的外部类型错误绑定到源码类型。
 - **using 声明优先于全局短名（调用位置）**：`using ns::T; T(...)` / `using ns::f; f(...)` 的非限定调用必须解析到 using 目标，不能退化为全局短名。源码内目标交给 `resolveExpr`（函数/构造器）；外部目标以 using 目标限定名兜底为外部符号，避免命中其它文件的同名函数（如 `using boost::filesystem::path; path(...)` 命中 gtest 的 `path`）。
 - **前导 `::` 的 using 声明**：`using ::ns::T;` 中 tree-sitter 把外层 `qualified_identifier` 的 `name` 字段解析为内层限定名（`ns::T`），Collector 取最后一段作为短名、并去掉目标前导 `::`（`ns::T`）。否则别名不注册，裸名 `T` 会退化为全局短名命中其它文件的同名类型（如 gtest 的 `proto2::Message` 遮蔽 `google::protobuf::Message`）。
+- **前导 `::` 的调用按绝对 QN 解析**：`::g_global_fn(...)` / `::testing::PrintToString(...)` 只在全局/绝对 QN 查找（`lookupAbsoluteFunc`），不补当前命名空间前缀，避免 `::accept` 命中 `sockets::accept`；命中源码全局函数时返回源码元素，否则兜底外部符号。
 - Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
 - **模板别名退化保护**：`template<class T> using Vec = T*;` 的底层展开为模板变量 `T`（无意义），此时保留别名自身 QN（`Vec`）而非 `T`。
