@@ -1657,6 +1657,12 @@ func TestResolverCppSubscriptElement(t *testing.T) {
 			cppFindCall(t, root, content, call),
 			model.Call, "se::Blob::cpu_data() const", model.Method, false)
 	}
+
+	// 容器元素类型为不带限定的嵌套类：按当前类作用域解析到 Host::Callback，
+	// 不能命中先声明的同名嵌套类 Other::Callback。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "callbacks_[0]->on_start()"),
+		model.Call, "se::Host::Callback::on_start()", model.Method, false)
 }
 
 // TestResolverCppIndirectCallNoPhantom 下标取出函数指针后的间接调用没有静态目标，

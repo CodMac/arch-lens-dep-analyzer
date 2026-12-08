@@ -28,4 +28,22 @@ void indirect() {
     fns[0](1);
 }
 
+// 容器元素类型是不带限定的嵌套类：应按当前作用域解析到本类的 Callback，
+// 不能跨类命中另一个同名嵌套类（Other::Callback 先声明，易被全局短名抢先）。
+struct Other {
+    struct Callback {
+        void on_start() {}
+    };
+};
+
+struct Host {
+    struct Callback {
+        void on_start() {}
+    };
+    std::vector<Callback*> callbacks_;
+    void run() {
+        callbacks_[0]->on_start();
+    }
+};
+
 } // namespace se

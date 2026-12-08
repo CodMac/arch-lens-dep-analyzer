@@ -1050,7 +1050,15 @@ func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContex
 	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) || helper.IsPackExpansion(base) {
 		return nil
 	}
-	if t := r.lookupType(gc, fc, base); t != nil {
+	// 元素类型可能是不带限定的嵌套类型（如类内 vector<Callback*>），
+	// 必须按容器表达式所在作用域解析，否则会跨文件命中同名嵌套类。
+	var t *model.CodeElement
+	if container.node != nil {
+		t = r.lookupTypeAt(gc, fc, container.node, base)
+	} else {
+		t = r.lookupType(gc, fc, base)
+	}
+	if t != nil {
 		return t
 	}
 	return helper.NewExternalElement(model.Class, base, base)

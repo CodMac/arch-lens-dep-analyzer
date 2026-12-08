@@ -481,7 +481,7 @@ type expr struct {
 | `this->f()->g()` | `this` → 所属类，后续段按调用/字段继续传播 |
 | `*p` / `(expr)` | 归一化阶段剥去解引用/括号后递归 |
 | `(cond ? a : b)->m()` | 三元条件表达式接收者：依次尝试 `consequence` / `alternative` 分支的静态类型（两分支同类型时即该类型），如 `(bottom.size() > 1 ? bottom[1] : blobs_[0].get())->cpu_data()` → `Blob::cpu_data` |
-| `arr[i]` / `f()[0]` | 保留 `formSubscript`；静态类型取容器元素类型（`vector<T>`→`T`，`map<K,V>`→`V`）。容器原始类型文本取自变量声明或函数 `return_decl_type`（含模板实参），否则 `type_with_qn` 已剥离实参无法解包 |
+| `arr[i]` / `f()[0]` | 保留 `formSubscript`；静态类型取容器元素类型（`vector<T>`→`T`，`map<K,V>`→`V`）。容器原始类型文本取自变量声明或函数 `return_decl_type`（含模板实参），否则 `type_with_qn` 已剥离实参无法解包。元素类型为不带限定的嵌套类型（类内 `vector<Callback*>`）时按容器表达式所在作用域解析，命中本类的 `Callback` 而非跨文件同名嵌套类 |
 | `new T()` | 直接取 `T` |
 | 外部类型变量（`std::string s; s.size()`） | 声明类型不在源码中时按外部类型元素归属，产 `std::string::size`（而非退化为 `s::size`） |
 | 函数内局部类型变量（`struct Local{...}; Local o; o.get()`） | `type_with_qn` 为函数作用域前缀 QN（`f()::Local`）；`BaseTypeName` 保留括号后的顶层 `::`，据此查得局部类型并解析成员，不退化外部 `o::get` |
