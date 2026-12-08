@@ -375,7 +375,7 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`）置空；语句式宏（断言等）保留以维持调用关系；
   - 紧邻 `operator` 之前的对象式宏（`PUGIXML_FUNCTION operator&&`）置空；
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空。
-5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。
+5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。合成函数位于命名空间作用域，但 Resolver 将其函数体中的 `this` 绑定到同名测试套件类（见 §4 接收者形态表 `this->` 行）。
 
 此外，Parser 解析前调用 `preproc.NormalizeMacroComments`：把 `#define` 逻辑行（含 `\` 续行）内的注释按字节置空（等长、保留换行，跳过字符串/字符字面量）。tree-sitter 的 `preproc_arg` 在宏体内遇到块注释后不再把后续续行视为宏体，宏定义会提前结束、剩余宏体被当作源码解析成幻影声明/变量；置空后宏体可被完整识别，Collector 仍从原始源码按字节区间取宏体原文。该归一化只影响解析用源码，不改变元素/关系的字节坐标。
 
@@ -478,7 +478,7 @@ type expr struct {
 | `f()->g()` | 解析 `f` 得到函数元素，取其 `cpp.function.return_type_with_qn`（退回 `return_type`）作为 receiver 类型 |
 | `a.b.c` | 递归 `typeOf(e.recv)`，取字段的 `cpp.field.type_with_qn`（退回 `raw_type`） |
 | `makeL1(h)->g()` | 同上，自由函数返回值作接收者 |
-| `this->f()->g()` | `this` → 所属类，后续段按调用/字段继续传播 |
+| `this->f()->g()` | `this` → 所属类，后续段按调用/字段继续传播。测试宏合成函数（`TEST_F`/`TYPED_TEST` 等）位于命名空间作用域，但函数体语义上是测试套件类的成员函数：`this` 绑定到套件类（合成函数名 `<套件名>[$N]` 剥壳后按类型查找），不会退化为命名空间内同名成员 |
 | `*p` / `(expr)` | 归一化阶段剥去解引用/括号后递归 |
 | `(cond ? a : b)->m()` | 三元条件表达式接收者：依次尝试 `consequence` / `alternative` 分支的静态类型（两分支同类型时即该类型），如 `(bottom.size() > 1 ? bottom[1] : blobs_[0].get())->cpu_data()` → `Blob::cpu_data` |
 | `arr[i]` / `f()[0]` | 保留 `formSubscript`；静态类型取容器元素类型（`vector<T>`→`T`，`map<K,V>`→`V`）。容器原始类型文本取自变量声明或函数 `return_decl_type`（含模板实参），否则 `type_with_qn` 已剥离实参无法解包。元素类型为不带限定的嵌套类型（类内 `vector<Callback*>`）时按容器表达式所在作用域解析，命中本类的 `Callback` 而非跨文件同名嵌套类 |

@@ -1679,3 +1679,29 @@ func TestResolverCppIndirectCallNoPhantom(t *testing.T) {
 		}
 	}
 }
+
+// TestResolverCppTestMacroThis 测试宏合成函数（TEST_F/TYPED_TEST 等）位于命名空间
+// 作用域，但其函数体语义上是测试套件类的成员函数：this-> 应绑定到套件类，
+// 不能退化为命名空间内按短名命中的同名成员（Other::value_）。
+func TestResolverCppTestMacroThis(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/test_macro_this", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	// 首个合成函数无 $N 后缀，第二个为 $2。
+	for _, src := range []string{"ns::Fixture()", "ns::Fixture$2()"} {
+		src := src
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Assign && r.Source.QualifiedName == src &&
+				r.Target.QualifiedName == "ns::Fixture::value_"
+		})
+	}
+	for _, r := range ec.Relations {
+		if r.Target == nil || r.Target.QualifiedName != "ns::Other::value_" {
+			continue
+		}
+		if strings.HasPrefix(r.Source.QualifiedName, "ns::Fixture") {
+			t.Errorf("this-> in test macro resolved to unrelated Other::value_: %s -> %s",
+				r.Source.QualifiedName, r.Target.QualifiedName)
+		}
+	}
+}

@@ -944,7 +944,8 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 
 // thisType 返回 this 的静态类型：宿主类/结构体。
 // 类内成员函数直接取区间包含的类；类外定义（void Derived::f() {...}）按
-// 作用域链上溯到最近的类型元素。
+// 作用域链上溯到最近的类型元素。测试宏合成函数（TEST_F/TYPED_TEST 等）位于
+// 命名空间作用域，但其函数体语义上是测试套件类的成员函数，`this` 绑定到套件类。
 func (r *SymbolResolver) thisType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) *model.CodeElement {
 	if t := enclosingType(fc, node); t != nil {
 		return t
@@ -956,8 +957,35 @@ func (r *SymbolResolver) thisType(gc core.GlobalContext, fc core.FileContext, no
 		if t := r.lookupType(gc, fc, scope); t != nil {
 			return t
 		}
+		if t := r.testSuiteType(gc, fc, scope); t != nil {
+			return t
+		}
 	}
 	return nil
+}
+
+// testSuiteType 解析测试宏合成函数作用域对应的测试套件类。
+// 合成函数名形如 `<套件名>` 或 `<套件名>$N`（见 preproc.synthTestFuncDecl 的
+// `$N` 消歧），作用域 QN 为 `<ns>::<套件名>[$N]()`。剥去 `()` 与可选 `$N` 后
+// 按类型查找：普通自由函数/成员函数/构造器剥壳后不是类型名，返回 nil。
+func (r *SymbolResolver) testSuiteType(gc core.GlobalContext, fc core.FileContext, scope string) *model.CodeElement {
+	base, ok := strings.CutSuffix(scope, "()")
+	if !ok {
+		return nil
+	}
+	if i := strings.LastIndexByte(base, '$'); i >= 0 && i < len(base)-1 {
+		digits := true
+		for _, c := range base[i+1:] {
+			if c < '0' || c > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			base = base[:i]
+		}
+	}
+	return r.lookupType(gc, fc, base)
 }
 
 // textType 解析纯文本接收者的类型（公开 SPI 传入 receiver 字符串时）。
