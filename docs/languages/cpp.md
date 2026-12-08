@@ -69,6 +69,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 - **elaborated-type 关键字从签名 QN 中剥离**：`struct SigPoint` / `enum E` / `union U` / `class C` 的参数类型记 `SigPoint` / `E` / `U` / `C`，使声明侧 `sig_tag(struct SigPoint)` 与定义侧 `sig_tag(SigPoint)` 得到相同 QN（§8.3）。展示用 `cpp.function.parameters` 仍保留原文。
 - 模板实参**从 QN 中剥离**（`Box<int>::run` → `Box::run`），模板参数原文记 `cpp.template.params`。
 - 模板实例化/特化元数据（不拆元素）：变量/字段声明类型中的实参记 `cpp.template.args`（`Box<int> b` → `["int"]`）；主模板元素聚合全部特化声明原文 `cpp.template.specializations`（`Box` → `["Box<int>", "Box<T*>"]`）；特化声明及其成员记 `cpp.template.is_specialization=true`，成员另记所属特化实参 `cpp.template.specialization_args`（`Box<int>` 的成员 → `["int"]`）。
+- **显式实例化不是新定义**：`template void f<int>(...);` / `template struct Box<double>;`（tree-sitter `template_instantiation`）整节点消费，不下钻形参列表，避免把形参注册成命名空间级幽灵 Variable。
 
 ### 2.2 匿名 struct / union 的承载规则
 
@@ -637,7 +638,7 @@ type expr struct {
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类、类内/模板前向声明 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表、类外析构定义带模板实参（`Boxed<T>::~Boxed<T>()`） |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
-  | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参，主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization`/`specialization_args`）、变量/字段实例化实参 `cpp.template.args`、别名模板、concept |
+  | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参，主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization`/`specialization_args`）、变量/字段实例化实参 `cpp.template.args`、别名模板、concept、显式实例化（`template_instantiation` 不产元素/形参） |
   | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final；断言 `cpp.class.superclass`（纯基类名）与 `cpp.class.base_specs`（含 virtual/access 原文）、`cpp.class.is_final`、`cpp.function.is_override`/`is_final` |
   | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值；断言 `cpp.enum.underlying`（unsigned char / short / int）与 `cpp.enum_constant.value`（0 / 255 / -1 / `1 << 0` / `F_READ \| F_WRITE`） |
   | `TestCollectorCppTypedefUsing` | typedef 基础/指针/引用/数组/函数指针/多声明器/链式、using、别名模板、匿名 struct 承载、具名 tag 与 typedef 同名共存 |

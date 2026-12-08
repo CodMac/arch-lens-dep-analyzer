@@ -74,3 +74,10 @@ Box<int> box_int_var;
 struct Holder {
     Box<int> inner;
 };
+
+/* 显式实例化：不是新定义，其形参不应成为命名空间级变量 */
+template <typename T>
+void explicit_inst_fn(const T& explicit_inst_arg) {}
+
+template void explicit_inst_fn<int>(const int& explicit_inst_arg);
+template struct Box<double>;

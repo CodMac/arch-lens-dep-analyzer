@@ -725,6 +725,13 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 		return
 	}
 
+	// 显式实例化（template void f<int>(...); / template class Foo<int>;）不是新定义，
+	// 其形参列表中的 parameter_declaration 也不是变量。若继续下钻，会把形参注册成
+	// 命名空间级幽灵 Variable（如 `ns::in` / `ns::weights`）。整节点消费，不再下钻。
+	if node.Kind() == "template_instantiation" {
+		return
+	}
+
 	// using 声明 / 命名空间别名：记录到文件上下文，供 Resolver 解析非限定名。
 	if node.Kind() == "using_declaration" {
 		c.collectUsingDeclaration(node, fCtx, currentQN)

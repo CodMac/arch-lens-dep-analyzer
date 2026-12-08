@@ -564,6 +564,12 @@ func TestCollectorCppTemplate(t *testing.T) {
 
 	// 类模板成员类外定义
 	AssertDef(t, gc, "Box::put(T)", model.Method)
+
+	// 显式实例化（template void f<int>(...); / template struct Box<double>;）
+	// 不是新定义，其形参不能被注册成命名空间级 Variable。
+	AssertDef(t, gc, "explicit_inst_fn(const T&)", model.Function)
+	AssertNoDef(t, gc, "explicit_inst_arg")
+	AssertNoDef(t, gc, "explicit_inst_arg$2")
 }
 
 // =============================================================================
@@ -2525,6 +2531,7 @@ var cppElementInventory = map[string][]string{
 		"FILE|collector/cpp/template/tpl.cpp|collector/cpp/template/tpl.cpp",
 		"FUNCTION|constrained_func(T)|collector/cpp/template/tpl.cpp",
 		"FUNCTION|count_args(Ts...)|collector/cpp/template/tpl.cpp",
+		"FUNCTION|explicit_inst_fn(const T&)|collector/cpp/template/tpl.cpp",
 		"FUNCTION|identity(T)|collector/cpp/template/tpl.cpp",
 		"FUNCTION|identity(int)|collector/cpp/template/tpl.cpp",
 		"METHOD_DECL|Box::put(T)|collector/cpp/template/tpl.cpp",
@@ -2539,6 +2546,7 @@ var cppElementInventory = map[string][]string{
 		"VARIABLE|box_int_var|collector/cpp/template/tpl.cpp",
 		"VARIABLE|constrained_func(T)::v|collector/cpp/template/tpl.cpp",
 		"VARIABLE|count_args(Ts...)::args|collector/cpp/template/tpl.cpp",
+		"VARIABLE|explicit_inst_fn(const T&)::explicit_inst_arg|collector/cpp/template/tpl.cpp",
 		"VARIABLE|identity(T)::v|collector/cpp/template/tpl.cpp",
 		"VARIABLE|identity(int)::v|collector/cpp/template/tpl.cpp",
 	},
