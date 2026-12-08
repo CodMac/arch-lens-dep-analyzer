@@ -180,7 +180,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E3 | 跨文件嵌套类型 | 类外定义且本文件不可见父类型链时，`TypeQN` 只能取 QN 结构可判定的层级 |
 | E4 | 单段限定定义的宿主歧义 | `GlobalCls::method(int)` 这类单段前缀无法区分「全局类型」与「namespace」；全局存在唯一同名类型时按 using-directive 规则补全前缀，否则按类型处理（`NamespaceQN` 留空） |
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
-| E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。两者并存，不要用 `decl_type` 做类型解析 |
+| E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。类外定义 `T S::x = ...` 的限定作用域 `S::` 不属于类型，`decl_type` 只保留 `T` 及声明器中的指针/数组限定符（`int* S::p` → `int*`）；成员指针 `int (Svc::*pm)(void)` 的 `Svc::` 属于类型，保留。两者并存，不要用 `decl_type` 做类型解析 |
 | E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |
 | E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。尾置返回类型 `auto f() -> T` 两者均取 `T`（非占位符 `auto`）。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
 
@@ -633,7 +633,7 @@ type expr struct {
   | `TestCollectorCppModule` | C++20 `export module` 记 File Mores（模块名/export/全局片段/私有片段）、`import` 不产伪 VARIABLE |
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
-  | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；`raw_type` 仍为基类型 |
+  | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；类外定义 `T S::x = ...` 剔除限定作用域（`int* S::p` → `int*`）；`raw_type` 仍为基类型 |
   | `TestCollectorCppReturnDeclType` | 完整返回类型 `return_decl_type`：`int*` / `const char*` / `S&` / `S&&` / `const S&` / 转换运算符 `operator S&`、`operator S*` / `operator=`；`return_type` 仍为基类型 |
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类、类内/模板前向声明 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表、类外析构定义带模板实参（`Boxed<T>::~Boxed<T>()`） |

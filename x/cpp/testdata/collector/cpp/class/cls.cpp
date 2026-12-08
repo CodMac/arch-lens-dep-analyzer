@@ -38,6 +38,7 @@ public:
     typedef int nested_alias_t;
 
     static int static_field;
+    static int* static_ptr;
     static const int static_const_field = 1;
     const int const_field = 2;
     mutable int mutable_field;
@@ -99,3 +100,4 @@ public:
 
 /* 类内 static 成员定义。 */
 int Outer::static_field = 0;
+int* Outer::static_ptr = 0;

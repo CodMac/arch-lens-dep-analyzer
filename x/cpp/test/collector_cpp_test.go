@@ -314,12 +314,17 @@ func TestCollectorCppClass(t *testing.T) {
 	// static / const / mutable 成员
 	AssertDef(t, gc, "Outer::static_field", model.Field)
 	AssertMores(t, gc, "Outer::static_field", constants.FieldIsStatic, true)
+	AssertMores(t, gc, "Outer::static_ptr", constants.FieldIsStatic, true)
 	AssertMores(t, gc, "Outer::static_const_field", constants.FieldIsStatic, true)
 	AssertMores(t, gc, "Outer::static_const_field", constants.FieldIsConst, true)
 	AssertMores(t, gc, "Outer::const_field", constants.FieldIsConst, true)
 	AssertFieldsOf(t, gc, "Outer", []string{
-		"static_field", "static_const_field", "const_field", "mutable_field", "prot_field", "priv_field",
+		"static_field", "static_ptr", "static_const_field", "const_field", "mutable_field", "prot_field", "priv_field",
 	})
+	// 类外定义 `int Outer::static_field = 0;` / `int* Outer::static_ptr = 0;`
+	// 的完整声明类型不应混入限定作用域 `Outer::`。
+	assertQualifiedVarDeclType(t, gc, "Outer::static_field", "int")
+	assertQualifiedVarDeclType(t, gc, "Outer::static_ptr", "int*")
 
 	// friend 声明不是成员：不产 Outer::friend_func
 	AssertNoDef(t, gc, "Outer::friend_func(Outer&)")
@@ -1729,6 +1734,7 @@ var cppElementInventory = map[string][]string{
 		"FIELD|Outer::prot_field|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::static_const_field|collector/cpp/class/cls.cpp",
 		"FIELD|Outer::static_field|collector/cpp/class/cls.cpp",
+		"FIELD|Outer::static_ptr|collector/cpp/class/cls.cpp",
 		"FILE|collector/cpp/class/cls.cpp|collector/cpp/class/cls.cpp",
 		"FUNCTION_DECL|friend_func(Outer&)|collector/cpp/class/cls.cpp",
 		"FUNCTION|friend_func(Outer&)|collector/cpp/class/cls.cpp",
@@ -1742,6 +1748,7 @@ var cppElementInventory = map[string][]string{
 		"STRUCT|QualInit|collector/cpp/class/cls.cpp",
 		"TYPE|Outer::nested_alias_t|collector/cpp/class/cls.cpp",
 		"VARIABLE|Outer::static_field|collector/cpp/class/cls.cpp",
+		"VARIABLE|Outer::static_ptr|collector/cpp/class/cls.cpp",
 		"VARIABLE|friend_func(Outer&)::o|collector/cpp/class/cls.cpp",
 	},
 	"cond": {
@@ -2706,5 +2713,24 @@ func TestCollectorCppElementInventory(t *testing.T) {
 				t.Errorf("unexpected element: %s", e)
 			}
 		})
+	}
+}
+
+// assertQualifiedVarDeclType 断言类外定义（`T S::x = ...`）产出的 VARIABLE
+// 元素的完整声明类型不混入限定作用域。
+func assertQualifiedVarDeclType(t *testing.T, gc core.GlobalContext, qn, want string) {
+	t.Helper()
+	found := false
+	for _, d := range gc.FindAllByQualifiedName(qn) {
+		if d.Element.Kind != model.Variable {
+			continue
+		}
+		found = true
+		if got := d.Element.GetMores()[constants.VariableDeclType]; got != want {
+			t.Errorf("%s VARIABLE decl_type = %v, want %s", qn, got, want)
+		}
+	}
+	if !found {
+		t.Errorf("VARIABLE not found: %s", qn)
 	}
 }

@@ -2602,8 +2602,14 @@ func declTypeText(node coreast.Node, name string, src []byte) string {
 	if ns < start || ne > end {
 		return base
 	}
+	// 类外定义 `T S::x = ...` 的声明器含限定作用域 `S::`，它不是类型的一部分：
+	// 只保留限定名之前的指针/引用限定符与名称之后的数组/参数列表。
+	prefixEnd := ns
+	if q := qualifiedDeclaratorNode(d, nn); q != nil {
+		prefixEnd = q.StartByte()
+	}
 	// 去掉声明器中的变量名，保留指针/引用/数组/参数列表等限定符。
-	cleaned := strings.TrimSpace(string(src[start:ns]) + string(src[ne:end]))
+	cleaned := strings.TrimSpace(string(src[start:prefixEnd]) + string(src[ne:end]))
 	if cleaned == "" {
 		return base
 	}
@@ -2612,6 +2618,28 @@ func declTypeText(node coreast.Node, name string, src []byte) string {
 		return strings.TrimSpace(base + " " + cleaned)
 	}
 	return strings.TrimSpace(base + cleaned)
+}
+
+// qualifiedDeclaratorNode 返回声明器内包裹被声明名的 qualified_identifier 节点
+// （`S::x` / `Box<int>::x`），用于在完整声明类型中剔除限定作用域。
+func qualifiedDeclaratorNode(d, nameNode coreast.Node) coreast.Node {
+	if d != nil && d.Kind() == "qualified_identifier" && !isMemberPointerQualified(d) {
+		return d
+	}
+	for n := nameNode.Parent(); n != nil && !n.Equal(d); n = n.Parent() {
+		if n.Kind() == "qualified_identifier" && !isMemberPointerQualified(n) {
+			return n
+		}
+	}
+	return nil
+}
+
+// isMemberPointerQualified 判定 qualified_identifier 是否为成员指针形态
+// （`Svc::*pm`：name 是 pointer_type_declarator）。此时 `Svc::` 属于类型
+// （`int (Svc::*)(void)`），不是被声明名的限定作用域，不能从 decl_type 中剔除。
+func isMemberPointerQualified(q coreast.Node) bool {
+	n := q.ChildByFieldName("name")
+	return n != nil && n.Kind() == "pointer_type_declarator"
 }
 
 // returnDeclTypeText 构造函数/方法的完整返回类型：基类型 + 声明器中位于函数名之外的
