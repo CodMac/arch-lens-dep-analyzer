@@ -24,6 +24,9 @@ public:
 /* 类外定义配对 */
 int Service::member(int x);
 
+/* 同一 QN 在多文件各有定义（条件编译桩/合并副本）：两份定义都应各自配对。 */
+int dup_def(int x);
+
 } // namespace impl
 
 #endif // IMPL_LINK_IMPL_H

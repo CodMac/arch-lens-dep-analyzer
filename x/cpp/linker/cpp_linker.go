@@ -160,7 +160,9 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 				if !visible[decl.Path] {
 					continue
 				}
-				key := string(model.ImplLink) + ":" + def.QualifiedName + "->" + decl.QualifiedName + "@" + decl.Path
+				// 去重键必须含定义文件路径：同一 QN+签名的定义可能出现在多个文件
+				// （如条件编译下的桩类、合并副本），否则后到的定义会被误判为重复而丢失。
+				key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
 				if _, exists := relMap[key]; exists {
 					continue
 				}
@@ -218,7 +220,7 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*mod
 				if !visible[decl.Path] {
 					continue
 				}
-				key := string(model.ImplLink) + ":" + def.QualifiedName + "->" + decl.QualifiedName + "@" + decl.Path
+				key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
 				if _, exists := relMap[key]; exists {
 					continue
 				}

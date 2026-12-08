@@ -664,6 +664,25 @@ func TestExtractorCppImplLink(t *testing.T) {
 	}) {
 		t.Errorf("definition must not pair with declaration outside its include closure")
 	}
+
+	// 同一 QN 在多文件各有定义：去重键须含定义路径，两份定义都应配对。
+	dupDefs := make(map[string]bool)
+	for _, r := range ec.Relations {
+		if r.Type == model.ImplLink && r.Source.QualifiedName == "impl::dup_def(int)" {
+			if r.Target.Path != "extractor/cpp/impl_link/impl.h" {
+				t.Errorf("dup_def ImplLink target = %s", r.Target.Path)
+			}
+			dupDefs[r.Source.Path] = true
+		}
+	}
+	for _, want := range []string{
+		"extractor/cpp/impl_link/dup_a.cpp",
+		"extractor/cpp/impl_link/dup_b.cpp",
+	} {
+		if !dupDefs[want] {
+			t.Errorf("missing ImplLink for duplicate-QN definition %s", want)
+		}
+	}
 }
 
 // TestExtractorContainNamespace 覆盖 namespace 层级拓扑。
