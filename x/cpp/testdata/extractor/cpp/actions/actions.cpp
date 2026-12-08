@@ -100,6 +100,12 @@ void deref_index_assign(int **p, int n) {
     (*p)[0] = n;
 }
 
+/* --- 指针算术/自增解引用赋值：*(p + n) = v / *(p++) = v --- */
+void deref_ptr_arith_assign(int *p, int n) {
+    *(p + n) = n;
+    *(p++) = n;
+}
+
 /* --- Use 各形态 --- */
 int user(Target *t, int n) {
     int local = n;

@@ -1157,6 +1157,12 @@ func assignRoot(node coreast.Node) coreast.Node {
 			cur = cur.ChildByFieldName("function")
 		case "field_expression":
 			cur = cur.ChildByFieldName("argument")
+		case "binary_expression":
+			// 指针算术解引用赋值 `*(p + i) = v`：基对象是左操作数 p。
+			cur = cur.ChildByFieldName("left")
+		case "update_expression":
+			// `*(p++) = v` / `*(++p) = v`：基对象是自增/自减的操作数 p。
+			cur = cur.ChildByFieldName("argument")
 		default:
 			return cur
 		}

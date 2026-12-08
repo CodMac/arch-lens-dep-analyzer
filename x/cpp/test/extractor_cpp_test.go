@@ -455,6 +455,17 @@ func TestExtractorCppActions(t *testing.T) {
 		return r.Type == model.Assign && r.Source.QualifiedName == "act::deref_index_assign(int**,int)" &&
 			r.Target.QualifiedName == "act::deref_index_assign(int**,int)::p"
 	})
+	// 指针算术/自增解引用赋值 *(p + n) = v / *(p++) = v：基对象均为 p，共 2 条。
+	arithAssigns := 0
+	for _, r := range rels {
+		if r.Type == model.Assign && r.Source.QualifiedName == "act::deref_ptr_arith_assign(int*,int)" &&
+			r.Target.QualifiedName == "act::deref_ptr_arith_assign(int*,int)::p" {
+			arithAssigns++
+		}
+	}
+	if arithAssigns != 2 {
+		t.Errorf("deref pointer-arith assignments to p = %d, want 2", arithAssigns)
+	}
 
 	// 赋值左值只产 ASSIGN，不产指向自身的 USE（避免重复）。
 	if HasRel(rels, func(r *model.DependencyRelation) bool {
