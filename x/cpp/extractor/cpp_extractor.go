@@ -771,6 +771,20 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	if source == nil {
 		return
 	}
+	// `(T)(x)`：tree-sitter 把带括号操作数的 C 风格强转解析为 call_expression
+	// （function 为 parenthesized_expression）。括号内是已知类型时语义为 CAST；
+	// 外部名（如 `(std::signbit)(x)`）保持原样，避免把函数名误判成类型。
+	if fn.Kind() == "parenthesized_expression" && fn.NamedChildCount() == 1 {
+		inner := fn.NamedChild(0)
+		if t := ac.resolver.ResolveAction(ac.gc, ac.fCtx, inner, model.Cast); t != nil &&
+			isTypeElementKind(t.Kind) && !t.IsFormExternal {
+			ac.add(model.Cast, source, t, inner, map[string]interface{}{
+				constants.RelRawText: helper.GetNodeContent(inner, *ac.fCtx.SourceBytes()),
+				constants.RelAstKind: "call_expression",
+			})
+			return
+		}
+	}
 	// static_cast<T>(x) 等显式转换：语义为 CAST 而非 CALL。
 	if isCastCall(fn, *ac.fCtx.SourceBytes()) {
 		target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, fn, model.Call)

@@ -206,7 +206,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 |---|---|---|
 | Call | `call_expression` / `field_initializer`（委托构造）/ `binary_expression`（运算符重载） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、函数指针变量调用 `fp(args)`（按初始化器绑定）、委托构造 `C() : C(args)`；`a + b` 先按左操作数类型命中成员 `T::operator+`，否则按 2 形参自由函数 `operator+(A,B)`（形参类型近似匹配操作数） |
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
-| Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x` 与 `static_cast<T>(x)`；`(void)x` 抑制形态不产。显式转换的模板实参是**类型**而非运行时表达式，`walk` 跳过其 `template_argument_list`，避免 tree-sitter 把成员函数指针类型 `void (A::*)(const string&)` 解析成嵌套 `call_expression` 后产出指向 `void`/`int` 等基本类型的幻影 CALL。C 风格转换的类型若被同作用域局部变量遮蔽（`x * (n) + x % (n)` 被 tree-sitter 误判为 `(n)` 转换），变量不是类型，不产 CAST |
+| Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x`、括号操作数 `(T)(x)`（tree-sitter 解析为 `call_expression`，括号内为已知类型时产 CAST）与 `static_cast<T>(x)`；`(void)x` 抑制形态不产。显式转换的模板实参是**类型**而非运行时表达式，`walk` 跳过其 `template_argument_list`，避免 tree-sitter 把成员函数指针类型 `void (A::*)(const string&)` 解析成嵌套 `call_expression` 后产出指向 `void`/`int` 等基本类型的幻影 CALL。C 风格转换的类型若被同作用域局部变量遮蔽（`x * (n) + x % (n)` 被 tree-sitter 误判为 `(n)` 转换），变量不是类型，不产 CAST |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
 | Use | `identifier` / `field_expression` / `qualified_identifier` / `field_declaration.default_value` | 变量/字段/枚举常量读取；类内默认成员初始化值（`static const T x = Enum::V;`）按字段为源产 USE，`type`/`declarator` 不产。裸标识符解析不到源码符号时，仅回退匹配**对象式宏**（`cpp.macro.is_function_like=false`）；函数式宏名后无 `(` 不是宏调用，避免同名函数式宏（如 gtest `TEST`）被误判为使用 |
 | Throw | `throw_statement` | 异常类型（`throw new T` / `throw T(...)` / `throw var`） |

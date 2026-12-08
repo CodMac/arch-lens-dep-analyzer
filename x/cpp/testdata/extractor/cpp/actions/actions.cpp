@@ -76,6 +76,9 @@ void caster(void *raw, Base *bp) {
     (void)c1; (void)c2; (void)c3; (void)c4; (void)c5;
 }
 
+/* --- 括号操作数 C 风格强转 (T)(x)：tree-sitter 解析为 call_expression --- */
+Target *paren_caster(void *raw) { return (Target *)(raw); }
+
 /* --- 成员函数指针类型转换：类型内的 call_expression 不得产幻影 CALL --- */
 void member_cast(Target *t) {
     int (Target::*getter)() const = &Target::get;

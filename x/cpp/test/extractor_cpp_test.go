@@ -406,6 +406,11 @@ func TestExtractorCppActions(t *testing.T) {
 			t.Errorf("CAST target %s not found (got %v)", want, castTargets)
 		}
 	}
+	// 括号操作数 C 风格强转 (T)(x) 仍产 CAST
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Cast && r.Source.QualifiedName == "act::paren_caster(void*)" &&
+			r.Target.QualifiedName == "act::Target"
+	})
 	// (void)x 抑制不产 CAST
 	if HasRel(rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Cast && r.Target.QualifiedName == "void"
