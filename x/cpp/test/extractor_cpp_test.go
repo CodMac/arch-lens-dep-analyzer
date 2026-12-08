@@ -535,6 +535,16 @@ func TestExtractorCppActions(t *testing.T) {
 			r.Target.QualifiedName == "act::vexing_single_caller()::mvp_count"
 	})
 
+	// --- 单参数限定名实参 most vexing parse：T x(E::NUM); 产构造器 CALL 与实参 USE ---
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "act::vexing_qual_caller()" &&
+			r.Target.QualifiedName == "act::SingleThing::SingleThing(int)"
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "act::vexing_qual_caller()" &&
+			r.Target.QualifiedName == "act::QualField::QF_NUM"
+	})
+
 	// --- 构造器尾部默认形参：new TailCtor(1) 选中 TailCtor(int,int=0) ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::tail_maker()" &&

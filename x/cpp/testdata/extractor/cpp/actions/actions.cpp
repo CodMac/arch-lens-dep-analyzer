@@ -183,4 +183,12 @@ void vexing_single_caller() {
     (void)single;
 }
 
+/* --- 单参数限定名实参 most vexing parse：T x(E::NUM); 实为变量构造，产构造器 CALL 与实参 USE --- */
+enum QualField { QF_A, QF_NUM };
+
+void vexing_qual_caller() {
+    SingleThing qual(QualField::QF_NUM);
+    (void)qual;
+}
+
 } // namespace act

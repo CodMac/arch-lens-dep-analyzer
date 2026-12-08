@@ -143,8 +143,8 @@ per-TU 可见性由 `core.FileVisibility` 提供：`x/cpp/context` 的 `VisibleD
 `T x(Y(a, b));` 在块/文件作用域按 C++ 消歧规则实为**变量构造**（`x` 用 `Y(a, b)` 初始化），但 tree-sitter 会解析为函数声明。`helper.VexingInit` 识别三种形态：
 
 - **单参数函数类型**：唯一参数是「返回 `Y`、接收 `a,b` 的函数类型」——参数类型是具名类型（`type_identifier`/`qualified_identifier`/`template_type`）且带**非空** `abstract_function_declarator`。
-- **单参数裸标识符**：`T x(a);` 的唯一参数是裸 `type_identifier`（无声明器），实为用变量 `a` 构造 `x`（如 `std::ifstream f(file);`、`vector<mwSize> dims(num_axes);`）。仅在**块作用域**成立，且声明类型必须是具名类型。
-- **多参数全裸标识符**：`T x(a, b, c);` 的每个参数都是裸 `type_identifier`（无声明器）。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
+- **单参数裸名**：`T x(a);` 的唯一参数是裸 `type_identifier` 或 `qualified_identifier`（无声明器），实为用值 `a` 构造 `x`（如 `std::ifstream f(file);`、`vector<mwSize> dims(num_axes);`、`vector<float> window(E::NUM);`）。仅在**块作用域**成立，且声明类型必须是具名类型。`qualified_identifier` 与裸 `type_identifier` 一样无法从语法上区分「值」与「类型」，按既有启发式一律视为值。
+- **多参数全裸名**：`T x(a, b, c);` 的每个参数都是裸 `type_identifier` 或 `qualified_identifier`（无声明器）。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
 
 - Collector 在 `declaration` 中把此类声明器重分类为 `VARIABLE`；`decl_type` 只取基类型，不含初始化器文本。类体内不允许括号初始化成员，故 `field_declaration` 不重分类。
 - Extractor 为同一形态产出构造器/被调者的 `CALL`（`cpp.rel.ast_kind=vexing_init`）与各实参的 `USE`；多参数形态按栈对象构造解析真实构造器元素（无显式构造器时不产 CALL）。

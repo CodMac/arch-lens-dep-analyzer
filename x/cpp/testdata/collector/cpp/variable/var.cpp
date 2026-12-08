@@ -83,3 +83,10 @@ struct SingleHolder { SingleHolder(int); };
 void single_user(int count) {
     SingleHolder sh(count);
 }
+
+/* 单参数限定名实参 most vexing parse：T x(E::NUM); 实为变量构造 */
+struct QualHolder { QualHolder(int); };
+struct QualEnumHost { enum Field { QF_A, QF_NUM }; };
+void qualified_user(int count) {
+    QualHolder qh(QualEnumHost::QF_NUM);
+}

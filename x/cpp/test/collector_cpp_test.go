@@ -865,6 +865,12 @@ func TestCollectorCppVariable(t *testing.T) {
 	AssertNoKind(t, gc, "single_user(int)::sh", model.FunctionDecl)
 	AssertMores(t, gc, "single_user(int)::sh", constants.VariableRawType, "SingleHolder")
 
+	// 单参数限定名实参 most vexing parse：T x(E::NUM); 实为变量构造，不是函数声明
+	AssertDef(t, gc, "qualified_user(int)::qh", model.Variable)
+	AssertNoKind(t, gc, "qualified_user(int)::qh", model.FunctionDecl)
+	AssertMores(t, gc, "qualified_user(int)::qh", constants.VariableRawType, "QualHolder")
+	AssertMores(t, gc, "qualified_user(int)::qh", constants.VariableDeclType, "QualHolder")
+
 	// 结构化绑定：每个绑定名各产一个变量
 	AssertDef(t, gc, "var_user(int)::sb_first", model.Variable)
 	AssertDef(t, gc, "var_user(int)::sb_second", model.Variable)
@@ -2585,6 +2591,15 @@ var cppElementInventory = map[string][]string{
 		"STRUCT|SingleHolder|collector/cpp/variable/var.cpp",
 		"VARIABLE|single_user(int)::count|collector/cpp/variable/var.cpp",
 		"VARIABLE|single_user(int)::sh|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|QualHolder::QualHolder(int)|collector/cpp/variable/var.cpp",
+		"STRUCT|QualHolder|collector/cpp/variable/var.cpp",
+		"STRUCT|QualEnumHost|collector/cpp/variable/var.cpp",
+		"ENUM|QualEnumHost::Field|collector/cpp/variable/var.cpp",
+		"ENUM_CONSTANT|QualEnumHost::Field::QF_A|collector/cpp/variable/var.cpp",
+		"ENUM_CONSTANT|QualEnumHost::Field::QF_NUM|collector/cpp/variable/var.cpp",
+		"FUNCTION|qualified_user(int)|collector/cpp/variable/var.cpp",
+		"VARIABLE|qualified_user(int)::count|collector/cpp/variable/var.cpp",
+		"VARIABLE|qualified_user(int)::qh|collector/cpp/variable/var.cpp",
 		"SCOPE_BLOCK|var_user(int)::block$1|collector/cpp/variable/var.cpp",
 		"STRUCT|Holder|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_aligned|collector/cpp/variable/var.cpp",

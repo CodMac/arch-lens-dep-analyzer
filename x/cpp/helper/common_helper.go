@@ -552,7 +552,11 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 		if p == nil || p.Kind() != "parameter_declaration" || p.NamedChildCount() != 1 {
 			return nil, nil, false
 		}
-		if ch := p.NamedChild(0); ch == nil || ch.Kind() != "type_identifier" {
+		// 裸名实参：`T x(a);` 的 a 解析为 type_identifier，`T x(E::NUM);` 的
+		// E::NUM 解析为 qualified_identifier（值可为枚举常量/静态成员等）。
+		// 两者在语法上都可能是类型名，与既有裸标识符启发式一致按值处理。
+		if ch := p.NamedChild(0); ch == nil ||
+			(ch.Kind() != "type_identifier" && ch.Kind() != "qualified_identifier") {
 			return nil, nil, false
 		}
 	}
