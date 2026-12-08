@@ -1120,6 +1120,8 @@ var testMacroNames = map[string]bool{
 // normalizeTestMacros 把 `TEST(args) {` 改写为等长的 `void <name>() {`，
 // 使测试体恢复为普通函数定义（获得函数容器与可解析 QN）。
 // `<name>` 由 args 消毒得到（非标识符字符转 `_`），超长时截断以保持等长。
+// 宏调用的实参列表允许跨行（`TYPED_TEST(Suite,\n    Name) {`），括号在整个
+// 源码中配对；改写保留原区间内的换行，避免投影合并行影响 `//` 注释与行结构。
 func normalizeTestMacros(out, src []byte) []byte {
 	pos := 0
 	for pos < len(src) {
@@ -1143,10 +1145,11 @@ func normalizeTestMacros(out, src []byte) []byte {
 			pos = eol + 1
 			continue
 		}
+		open := pos + i
 		depth := 0
 		end := -1
-		for k := i; k < len(line); k++ {
-			switch line[k] {
+		for k := open; k < len(src); k++ {
+			switch src[k] {
 			case '(':
 				depth++
 			case ')':
@@ -1164,13 +1167,13 @@ func normalizeTestMacros(out, src []byte) []byte {
 			continue
 		}
 		j := end
-		for j < len(line) && (line[j] == ' ' || line[j] == '\t' || line[j] == '\r') {
+		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
 			j++
 		}
-		hasBody := j < len(line) && line[j] == '{'
-		if !hasBody && j >= len(line) {
+		hasBody := j < len(src) && src[j] == '{'
+		if !hasBody && (j >= len(src) || src[j] == '\n') {
 			// `{` 可能在下一行（doctest 风格）：向后跳过空白/换行再看一个字符。
-			k := eol + 1
+			k := j
 			for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
 				k++
 			}
@@ -1180,12 +1183,32 @@ func normalizeTestMacros(out, src []byte) []byte {
 			pos = eol + 1
 			continue
 		}
-		repl := synthTestFuncDecl(name, string(line[i+1:end-1]), end-s)
+		start := pos + s
+		repl := synthTestFuncDecl(name, string(src[open+1:end-1]), end-start)
 		if repl == "" {
 			pos = eol + 1
 			continue
 		}
-		copy(out[pos+s:pos+end], repl)
+		copy(out[start:end], repl)
+		// 保留原区间内的换行（含落在合成声明内部的换行，移到声明之后），
+		// 避免投影合并行影响 `//` 注释与行结构。
+		declEnd := len(repl)
+		for declEnd > 0 && repl[declEnd-1] == ' ' {
+			declEnd--
+		}
+		insert := start + declEnd
+		for k := start; k < end; k++ {
+			if src[k] != '\n' {
+				continue
+			}
+			if k >= insert {
+				out[k] = '\n'
+				insert = k + 1
+			} else {
+				out[insert] = '\n'
+				insert++
+			}
+		}
 		pos = eol + 1
 	}
 	return out
@@ -1205,7 +1228,7 @@ func normalizeTestMacros(out, src []byte) []byte {
 // （如字符串实参的 TEST_CASE）时返回 ""（跳过改写）。
 func synthTestFuncDecl(macroName, args string, width int) string {
 	i := 0
-	for i < len(args) && (args[i] == ' ' || args[i] == '\t') {
+	for i < len(args) && (args[i] == ' ' || args[i] == '\t' || args[i] == '\r' || args[i] == '\n') {
 		i++
 	}
 	s := i

@@ -48,3 +48,9 @@ TYPED_TEST(TypedFixture, StaticCastCase) {
     TypeParam* p = static_cast<TypeParam*>(raw);
     (void)p;
 }
+
+TYPED_TEST(TypedFixture,
+    MultilineCase) {
+    int y = 0;
+    (void)y;
+}

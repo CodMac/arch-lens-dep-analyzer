@@ -269,6 +269,26 @@ func TestTestMacroBody(t *testing.T) {
 	}
 }
 
+// TestTestMacroMultiline 跨行的测试宏调用（TYPED_TEST(Suite,\n  Name)）也应改写：
+// 否则宏调用留在命名空间作用域，Collector 会把 `TYPED_TEST(...)` 当成函数元素。
+func TestTestMacroMultiline(t *testing.T) {
+	src := []byte("TYPED_TEST(AdaGradSolverTest,\n    TestLeastSquares) {\n  int x = 1;\n}\n")
+	out := NormalizeMacros(src)
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("TYPED_TEST(AdaGradSolverTest")) {
+		t.Errorf("multiline test macro call should be rewritten: %q", out)
+	}
+	if !bytes.Contains(out, []byte("TYPED_TEST AdaGradSolverTest()")) {
+		t.Errorf("expected TYPED_TEST AdaGradSolverTest(): %q", out)
+	}
+	// 原区间内的换行必须保留，避免投影合并行影响 `//` 注释与行结构。
+	if got := bytes.Count(out, []byte("\n")); got != bytes.Count(src, []byte("\n")) {
+		t.Errorf("newline count changed: %d -> %d", bytes.Count(src, []byte("\n")), got)
+	}
+}
+
 // TestTestMacroNameAlignment 所有测试宏改写后，函数名必须落在原始 args 首个标识符处，
 // 否则 Collector 按 AST 节点区间读原始源码会得到错位文本（如 TEST_F -> F(FooSui）。
 func TestTestMacroNameAlignment(t *testing.T) {

@@ -1715,6 +1715,14 @@ func TestResolverCppTestMacroThis(t *testing.T) {
 				r.Source.QualifiedName, r.Target.QualifiedName)
 		}
 	}
+	// 跨行的测试宏调用（TYPED_TEST(Suite,\n  Name)）也应改写为合成函数，
+	// 不能留下 `TYPED_TEST(...)` 形态的伪函数元素。
+	for _, def := range ec.GC.Definitions() {
+		if def.Element.Kind == model.Function && strings.HasPrefix(def.Element.Name, "TYPED_TEST") {
+			t.Errorf("unrewritten multiline test macro became FUNCTION: %s", def.Element.QualifiedName)
+		}
+	}
+	AssertDef(t, ec.GC, "TypedFixture$5()", model.Function)
 	// TYPED_TEST 测试体中的 TypeParam 是 fixture 的类型参数，不是真实类型依赖：
 	// 函数式转换 TypeParam(3) 不应产 CALL，局部变量类型也不应产 TYPE_ARG。
 	for _, r := range ec.Relations {
