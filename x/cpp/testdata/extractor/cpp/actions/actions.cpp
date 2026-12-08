@@ -21,6 +21,8 @@ Widget::~Widget() {}
 
 void Widget::draw() {}
 
+void Widget::setItem(int i, int v) { this->items[i] = v; }
+
 Widget *Widget::create() { return new Widget(); }
 
 Widget &Widget::operator=(const Widget &o) {

@@ -30,10 +30,12 @@ int ns_free();
 class Widget {
 public:
     int count;
+    int *items;
     Widget();
     Widget(int v);
     ~Widget();
     void draw();
+    void setItem(int i, int v);
     static Widget *create();
 
     Widget &operator=(const Widget &o);

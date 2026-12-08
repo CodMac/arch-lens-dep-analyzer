@@ -466,6 +466,11 @@ func TestExtractorCppActions(t *testing.T) {
 	if arithAssigns != 2 {
 		t.Errorf("deref pointer-arith assignments to p = %d, want 2", arithAssigns)
 	}
+	// this->field[i] = v：基对象是字段 items（不能下钻到 this 而丢失字段）。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Assign && r.Source.QualifiedName == "act::Widget::setItem(int,int)" &&
+			r.Target.QualifiedName == "act::Widget::items"
+	})
 
 	// 赋值左值只产 ASSIGN，不产指向自身的 USE（避免重复）。
 	if HasRel(rels, func(r *model.DependencyRelation) bool {

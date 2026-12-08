@@ -1156,6 +1156,11 @@ func assignRoot(node coreast.Node) coreast.Node {
 		case "call_expression":
 			cur = cur.ChildByFieldName("function")
 		case "field_expression":
+			// `this->field` 本身就是赋值的基对象（字段）；继续下钻到 this 会
+			// 丢失字段，导致 `this->field[i] = v` 漏产 ASSIGN。
+			if arg := cur.ChildByFieldName("argument"); arg != nil && (arg.Kind() == "this" || arg.Kind() == "this_expression") {
+				return cur
+			}
 			cur = cur.ChildByFieldName("argument")
 		case "binary_expression":
 			// 指针算术解引用赋值 `*(p + i) = v`：基对象是左操作数 p。
