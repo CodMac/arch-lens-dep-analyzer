@@ -183,6 +183,56 @@ func TemplateArgs(raw string) []string {
 	return out
 }
 
+// IsDependentTemplateType 判断类型文本是否为依赖模板类型
+// （`Context::template partial` / `template X<T>::type`）。这类类型在模板
+// 定义中没有具体 QN，不能作为外部类型符号。
+func IsDependentTemplateType(s string) bool {
+	s = strings.TrimSpace(s)
+	return strings.HasPrefix(s, "template ") || strings.Contains(s, "::template ")
+}
+
+// IsNonTypeTemplateArg 判断模板实参是否为非类型表达式（`N - 1`、`1`、
+// `true`、`sizeof(T)` 等）。非类型实参不是类型依赖，不应产 TYPE_ARG。
+func IsNonTypeTemplateArg(arg string) bool {
+	s := strings.TrimSpace(arg)
+	if s == "" {
+		return true
+	}
+	if s[0] >= '0' && s[0] <= '9' {
+		return true
+	}
+	switch s {
+	case "true", "false", "nullptr":
+		return true
+	}
+	// 顶层二元运算符表明是表达式而非类型名；* / & 可能是指针/引用类型，
+	// 只有带空白的写法才视为乘除（`N * 2`）。
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<', '(', '[', '{':
+			depth++
+		case '>', ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '+', '/', '%', '^', '|', '~', '!', '?':
+			if depth == 0 {
+				return true
+			}
+		case '-':
+			if depth == 0 {
+				return true
+			}
+		case '*':
+			if depth == 0 && i > 0 && i+1 < len(s) && s[i-1] == ' ' && s[i+1] == ' ' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // bracketDepth 跟踪类型文本中各类括号的嵌套深度。
 // 切分模板实参时，函数类型 `void(A, B)` 内的逗号不属于实参分隔符，
 // 必须同时考虑 ()/[]/{} 深度（GAP-3）。
@@ -419,6 +469,11 @@ func BaseTypeName(s string) string {
 	s = strings.TrimSpace(s)
 	s = StripTemplateArgs(s)
 	s = strings.TrimSpace(s)
+	// 依赖模板类型（typename Context::template partial<N-1>）在模板定义中
+	// 没有具体类型，返回空，避免把 `Context::template partial` 当作外部类型。
+	if IsDependentTemplateType(s) {
+		return ""
+	}
 	// 函数类型 / 成员函数指针类型（void (...)、void (*)(int)、int ()）没有
 	// 可解析的具名类型，返回空避免把整段类型语法当成外部类型 QN。
 	// 但函数作用域前缀的 QN（localInLocal()::OuterLocal）是具名类型，需保留：

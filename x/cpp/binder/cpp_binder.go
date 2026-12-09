@@ -104,8 +104,8 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 				if isFunctionPointerType(raw) {
 					// 函数指针别名的底层不是可解析的具名类型，别名自身即目标。
 					mores[constants.TypeUnderlyingWithQN] = elem.QualifiedName
-				} else {
-					mores[constants.TypeUnderlyingWithQN] = b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw)
+				} else if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw); qn != "" {
+					mores[constants.TypeUnderlyingWithQN] = qn
 				}
 			}
 		}
@@ -145,6 +145,10 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 
 	base := helper.BaseTypeName(rawType)
 	if base == "" {
+		// 依赖模板类型没有具体 QN，不能把原文当作外部类型。
+		if helper.IsDependentTemplateType(rawType) {
+			return ""
+		}
 		return rawType
 	}
 	if b.resolver.IsPrimitive(base) {

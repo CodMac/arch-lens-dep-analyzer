@@ -525,6 +525,10 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node, raw string, tparams map[string]bool) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
 	for _, arg := range helper.TemplateArgs(raw) {
+		// 非类型实参（N - 1 / 1 / true / sizeof(T)）不是类型依赖。
+		if helper.IsNonTypeTemplateArg(arg) {
+			continue
+		}
 		if tparams[helper.BaseTypeName(arg)] {
 			continue
 		}

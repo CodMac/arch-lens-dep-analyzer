@@ -1794,3 +1794,20 @@ func TestResolverCppGlobalQualifiedType(t *testing.T) {
 		t.Errorf("expected PARAMETER target std::string")
 	}
 }
+
+// TestResolverCppDependentTemplate 依赖模板类型（Context::template partial<N-1>）
+// 没有具体 QN，不应产 TYPE_ARG，也不应把 `Context::template partial` / `N - 1`
+// 当作外部类型。
+func TestResolverCppDependentTemplate(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/dependent_template", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	qn := "dep::Helper::parent_context_t"
+	AssertNoMores(t, ec.GC, qn, constants.TypeUnderlyingWithQN)
+	for _, r := range ec.Relations {
+		if r.Type != model.TypeArg || r.Source == nil || r.Source.QualifiedName != qn {
+			continue
+		}
+		t.Errorf("dependent template alias produced TYPE_ARG -> %s", r.Target.QualifiedName)
+	}
+}

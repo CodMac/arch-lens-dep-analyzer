@@ -123,3 +123,32 @@ func TestBaseTypeNameStripsTypename(t *testing.T) {
 		}
 	}
 }
+
+func TestIsDependentTemplateType(t *testing.T) {
+	for _, s := range []string{
+		"Context::template partial",
+		"template X<T>::type",
+	} {
+		if !IsDependentTemplateType(s) {
+			t.Errorf("IsDependentTemplateType(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"std::vector", "Context", "ns::Type"} {
+		if IsDependentTemplateType(s) {
+			t.Errorf("IsDependentTemplateType(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestIsNonTypeTemplateArg(t *testing.T) {
+	for _, s := range []string{"N - 1", "1", "true", "nullptr", "N * 2", "1 << 3"} {
+		if !IsNonTypeTemplateArg(s) {
+			t.Errorf("IsNonTypeTemplateArg(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"int", "std::string", "Foo*", "const char&", "std::vector<int>"} {
+		if IsNonTypeTemplateArg(s) {
+			t.Errorf("IsNonTypeTemplateArg(%q) = true, want false", s)
+		}
+	}
+}
