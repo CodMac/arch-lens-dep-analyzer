@@ -2,6 +2,7 @@ package cpp
 
 import (
 	"fmt"
+	"hash/fnv"
 	"path/filepath"
 	"strings"
 	"time"
@@ -169,65 +170,86 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// 退化时主树已是原始树（同样含全部分支），也无需补；
 	// 仅当主树是投影树且原始树含 ERROR 时才逐分支补投影。
 	if !rawUsable && !degraded {
+		// 分支回补预算：病态文件（大量嵌套条件组）可能触发上百次整文件解析，
+		// 设上限避免单文件无限放大。超限后停止补分支，并通过 trace 计数暴露。
+		altBudget := maxAltParsesPerFile
+		seenAlt := make(map[uint64]struct{})
+		parseAlt := func(alt preproc.Result) {
+			if altBudget <= 0 {
+				tr.Count("parse.alt_truncated")
+				return
+			}
+			// 先算新增可见区间：该分支未引入新区间时无需解析整文件。
+			spans := diffRegionSpans(alt.Regions, proj.Regions)
+			if len(spans) == 0 {
+				tr.Count("parse.alt_skip_empty")
+				return
+			}
+			// 相同投影只解析一次（不同组/分支可能投影出完全相同的源码）。
+			h := hashBytes(alt.Source)
+			if _, ok := seenAlt[h]; ok {
+				tr.Count("parse.alt_skip_dup")
+				return
+			}
+			seenAlt[h] = struct{}{}
+			altBudget--
+
+			end := tr.Sub("parse.alt")
+			altTree := p.parser.Parse(alt.Source, nil)
+			parses++
+			end()
+			tr.Count("parse.alt")
+			if altTree == nil {
+				return
+			}
+			sf.AddAltRootSpans(altTree, spans)
+		}
+
 		// 统一 Branch 序号：覆盖「所有组同时切到第 N 分支」的组合（主要是顶层组）。
-		for branch := 2; branch <= preproc.MaxBranchCount(parseContent); branch++ {
-			alt := preproc.ProjectWithOptions(parseContent, preproc.Options{
+		for branch := 2; branch <= preproc.MaxBranchCount(parseContent) && altBudget > 0; branch++ {
+			parseAlt(preproc.ProjectWithOptions(parseContent, preproc.Options{
 				Pass:         preproc.PassFirst,
 				Branch:       branch,
 				KeepIncludes: true,
 				Macros:       macros,
 				GlobalMacros: global,
-			})
-			end = tr.Sub("parse.alt")
-			altTree := p.parser.Parse(alt.Source, nil)
-			parses++
-			end()
-			tr.Count("parse.alt")
-			spans := diffRegionSpans(alt.Regions, proj.Regions)
-			if altTree == nil {
-				continue
-			}
-			if len(spans) == 0 {
-				altTree.Close()
-				continue
-			}
-			sf.AddAltRootSpans(altTree, spans)
+			}))
 		}
 		// 逐组覆盖：仅对嵌套组补「外层保持首分支、内层切到非首分支」的组合。
 		// 统一 Branch 会把外层组也切走，从而遮蔽内层组的候选分支
 		// （如 #ifdef USE_OPENCV 内的 #ifdef CPU_ONLY ... #else）。
 		// 顶层组的非首分支已由上面的统一 Branch 覆盖，无需逐组重复解析。
 		for _, gi := range preproc.Groups(parseContent) {
+			if altBudget <= 0 {
+				break
+			}
 			if gi.Dead || gi.Depth == 0 {
 				continue
 			}
-			for branch := 2; branch <= gi.Branches; branch++ {
-				alt := preproc.ProjectWithOptions(parseContent, preproc.Options{
+			for branch := 2; branch <= gi.Branches && altBudget > 0; branch++ {
+				parseAlt(preproc.ProjectWithOptions(parseContent, preproc.Options{
 					Pass:         preproc.PassFirst,
 					GroupStart:   gi.Start,
 					GroupBranch:  branch,
 					KeepIncludes: true,
 					Macros:       macros,
 					GlobalMacros: global,
-				})
-				end = tr.Sub("parse.alt")
-				altTree := p.parser.Parse(alt.Source, nil)
-				parses++
-				end()
-				tr.Count("parse.alt")
-				spans := diffRegionSpans(alt.Regions, proj.Regions)
-				if altTree == nil {
-					continue
-				}
-				if len(spans) == 0 {
-					altTree.Close()
-					continue
-				}
-				sf.AddAltRootSpans(altTree, spans)
+				}))
 			}
 		}
 	}
 	return sf, nil
+}
+
+// maxAltParsesPerFile 限制单文件的分支回补解析次数，避免病态条件编译
+// （大量嵌套 #if 组）触发上百次整文件解析。超限后停止补分支。
+const maxAltParsesPerFile = 64
+
+// hashBytes 返回字节内容的 FNV-1a 64 位哈希，用于投影去重。
+func hashBytes(b []byte) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write(b)
+	return h.Sum64()
 }
 
 // diffRegionSpans 返回补充树相对主树新增可见的分支体区间。

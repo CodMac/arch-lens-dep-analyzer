@@ -136,6 +136,7 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 | `-level` | `1` | **过滤等级**：0(Raw), 1(Balanced), 2(Pure) |
 | `-jobs` | CPU 核数 | 并发执行的任务数 |
 | `-filter` | `.*\.<lang>$` | 文件过滤正则（默认按语言扩展名） |
+| `-exclude` | 空 | 排除文件/目录的正则，匹配相对源码根的 `/` 路径（如 `src/gtest/`） |
 | `-out-dir` | `<源码根>/.archlen` | 输出根目录（其下自动创建 `result/profile/summary`） |
 | `-strict` | `false` | 任一文件失败即返回非零退出码；默认 best-effort（跳过失败文件继续分析） |
 | `-profile` | `false` | 采集阶段/子步骤/文件级耗时与 CPU、IO 指标，输出到 summary 与 `profile_files.jsonl` |

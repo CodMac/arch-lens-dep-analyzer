@@ -39,7 +39,7 @@ func TestScanFilesExcludesOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	files, _, _, err := scanFiles(dir, `.*\.cpp$`, "cpp", outRoot)
+	files, _, _, err := scanFiles(dir, `.*\.cpp$`, "", "cpp", outRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +48,37 @@ func TestScanFilesExcludesOutput(t *testing.T) {
 	}
 
 	// 输出根等于源码根时不得排除全部文件。
-	files, _, _, err = scanFiles(dir, `.*\.cpp$`, "cpp", dir)
+	files, _, _, err = scanFiles(dir, `.*\.cpp$`, "", "cpp", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 2 {
 		t.Fatalf("files = %v, want a.cpp + leak.cpp", files)
+	}
+}
+
+func TestScanFilesExcludeRegex(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{"a.cpp", "src/gtest/gtest.h", "src/caffe/net.cpp"} {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("int x;\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files, _, _, err := scanFiles(dir, `.*\.(cpp|h)$`, `src/gtest/`, "cpp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("files = %v, want a.cpp + net.cpp", files)
+	}
+	for _, f := range files {
+		if filepath.Base(f) == "gtest.h" {
+			t.Fatalf("gtest.h should be excluded: %v", files)
+		}
 	}
 }

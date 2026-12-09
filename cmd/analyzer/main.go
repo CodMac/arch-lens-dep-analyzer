@@ -32,6 +32,7 @@ type Config struct {
 	FilterLevel int
 	Strict      bool
 	Profile     bool
+	Exclude     string
 }
 
 func main() {
@@ -54,7 +55,7 @@ func run() int {
 	scanCPUStart, _ := profile.ProcessCPU()
 	stepStart := time.Now()
 	fmt.Fprintf(os.Stderr, "[1/4] 🔍 正在扫描目录: %s\n", cfg.SourcePath)
-	files, effectiveFilter, scanErrs, err := scanFiles(cfg.SourcePath, cfg.Filter, cfg.Lang, outRoot)
+	files, effectiveFilter, scanErrs, err := scanFiles(cfg.SourcePath, cfg.Filter, cfg.Exclude, cfg.Lang, outRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 扫描文件失败: %v\n", err)
 		return 1
@@ -189,6 +190,7 @@ func parseFlags() Config {
 	flag.IntVar(&c.FilterLevel, "level", 1, "过滤等级: 0(Raw), 1(Balanced), 2(Pure)")
 	flag.BoolVar(&c.Strict, "strict", false, "任一文件失败即返回非零退出码（默认 best-effort）")
 	flag.BoolVar(&c.Profile, "profile", false, "采集阶段/子步骤/文件级耗时与 CPU、IO 指标")
+	flag.StringVar(&c.Exclude, "exclude", "", "排除文件/目录的正则（匹配相对源码根的 '/' 路径）")
 	flag.Parse()
 	return c
 }
@@ -282,7 +284,7 @@ func resolveOutRoot(sourcePath, outDir string) (absRoot, outRoot string) {
 // 未指定 filter 时，按语言的扩展名列表生成默认正则（多扩展名语言如 C/C++ 需一次匹配多个扩展名）。
 // excludeRoot 非空时跳过该子树（默认输出目录位于源码根内，避免把上次输出当源码）。
 // 返回实际使用的 filter 与遍历过程中的路径错误（不中断扫描）。
-func scanFiles(rootPath, filter, lang, excludeRoot string) ([]string, string, []engine.FileOutcome, error) {
+func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, string, []engine.FileOutcome, error) {
 	if filter == "" {
 		exts, ok := langExtensions[lang]
 		if !ok {
@@ -298,6 +300,13 @@ func scanFiles(rootPath, filter, lang, excludeRoot string) ([]string, string, []
 	re, err := regexp.Compile(filter)
 	if err != nil {
 		return nil, filter, nil, err
+	}
+	var excludeRe *regexp.Regexp
+	if exclude != "" {
+		excludeRe, err = regexp.Compile(exclude)
+		if err != nil {
+			return nil, filter, nil, err
+		}
 	}
 
 	absRoot, _ := filepath.Abs(rootPath)
@@ -324,6 +333,19 @@ func scanFiles(rootPath, filter, lang, excludeRoot string) ([]string, string, []
 		}
 		if excludeRoot != "" && path == excludeRoot && info.IsDir() {
 			return filepath.SkipDir
+		}
+		if excludeRe != nil {
+			rel := relPathOf(absRoot, path)
+			target := rel
+			if info.IsDir() {
+				target = rel + "/"
+			}
+			if excludeRe.MatchString(target) {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 		}
 		if !info.IsDir() && re.MatchString(path) {
 			files = append(files, path)
