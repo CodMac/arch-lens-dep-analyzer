@@ -549,11 +549,11 @@ type expr struct {
 | S2 | **声明/定义双元素** | 声明（FunctionDecl/MethodDecl/Variable 声明端）与定义（Function/Method/Variable）共享同一 QN、以 Kind 区分；全局索引「定义优先」，纯声明可回填；ImplLink 方向恒为定义 → 声明 |
 | S3 | **结构归属 vs 动作归属** | 结构关系（CONTAIN/PARAMETER 等）按**词法作用域**；动作关系（ASSIGN/USE/CALL 等）的 Source 取**最内层可执行元素**。二者刻意不同（§3.4），「变量挂 `block$N`」与「其初始化动作归属函数」并不矛盾 |
 | S4 | **读写语义** | `USE` = 读取，`ASSIGN` = 写入。赋值左值（`assignment_expression.left`）只产 ASSIGN、不产 USE；复合赋值由 ASSIGN 的 `cpp.rel.assign_operator` 记录。声明点（形参、`for` 循环变量、结构化绑定、`range-for` declarator）不产指向自身的 USE |
-| S5 | **类型解析顺序** | 非限定类型先沿**词法作用域链**上溯（含 owner 作用域），再查文件内短名，最后查全局短名（仅唯一候选时使用）；限定名先精确匹配，相对限定名按文件内 namespace 补全；成员查找沿继承链递归。接收者类型未知时**不回退**非限定查找（避免同名误命中） |
-| S6 | **链式接收者** | `f()->g()` / `a.b.c` / `this->f()` 递归传播接收者类型；外部类型的方法返回类型无源码符号时链在此断开并退回短名兜底（已知边界，见 §7.2） |
+| S5 | **类型解析顺序** | 非限定类型先沿**词法作用域链**上溯（含 owner 作用域），再查文件内短名，最后查全局短名（仅唯一候选时使用）；限定名先精确匹配，相对限定名按文件内 namespace 补全；成员查找沿继承链递归。接收者类型未知时**不回退**非限定查找（避免同名误命中）。模板类型参数作限定接收者（`D::Desc()`）视为未知类型，不产 CALL；函数内局部类型（`EnclosingQN` 含 `(`）不参与文件内/跨文件短名回退 |
+| S6 | **链式接收者** | `f()->g()` / `a.b.c` / `this->f()` 递归传播接收者类型；`auto` 变量可从初始化器推导（含 lambda 尾置返回类型、容器别名 `underlying` 模板实参、range-for 容器元素类型）；外部类型的方法返回类型无源码符号时链在此断开并退回短名兜底（已知边界，见 §7.2）。接收者是变量/字段但类型未知时，成员调用不拼成 `var::method` 幻影外部符号 |
 | S7 | **外部符号兜底** | 基本类型 → PRIMITIVE；单大写字母模板变量 → 不产外部元素；其余 → 外部符号（`NamespaceQN` 按 `::` 取前缀，无 `::` 归 `<external>`）。外部符号只承载「类型归属」，不猜测其成员返回类型 |
 | S8 | **条件编译** | 不做宏环境求解；元素按「投影树 + 原始树 + 回补树」合并覆盖全部分支，动作关系遍历全部树并按 `(RelType, StartByte, EndByte)` 去重；`#if 0` 死区不入图、不打 `cpp.condition`；其余分支按「多收」原则保留 |
-| S9 | **QN 形态** | 分隔符 `::`；函数 QN 含参数类型列表与 cv/ref 限定符；模板实参剥离；匿名 namespace 记 `$anon`；FILE QN == Path（正斜杠）。完整契约见 [qn-format.md](../qn-format.md) |
+| S9 | **QN 形态** | 分隔符 `::`；函数 QN 含参数类型列表与 cv/ref 限定符；模板实参剥离；匿名 namespace 记 `$anon`；FILE QN == Path（正斜杠）。类型 QN 统一剥除前导 `::`（`::std::string` 与 `std::string` 为同一外部符号）；依赖模板类型（`Context::template partial<N-1>`）无具体 QN，不产外部类型/ TYPE_ARG。完整契约见 [qn-format.md](../qn-format.md) |
 | S10 | **降噪** | LevelBalanced 过滤指向外部符号的动作关系；ImplLink 恒保留；LevelRaw 直通。审计「是否提取到」必须用 LevelRaw 探针，不能用 LevelBalanced 的缺失反推 |
 
 ### 7.2 能力边界总表（唯一 Gap 清单，按影响排序）
@@ -568,7 +568,7 @@ type expr struct {
 | P3 | Resolver | **外部类型链式部分恢复** | 外部类型方法已按内置返回类型表恢复部分链式传播（`s.substr(1).append()` → `std::string::append`）；表中未收录的方法（如容器 `at()`/`begin()` 返回元素或迭代器）仍断开退回短名 | 已知边界。路标 Phase 1：按需扩充返回类型表 |
 | P3 | Collector | **模板实例化仍共用元素** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素，QN 剥离模板实参；实例化实参记 `cpp.template.args` 供度量，不拆元素。同一规则作用于参数签名：`f(vector<A>)` 与 `f(vector<B>)` 归一为 `f(vector)` 而合并（`collector/cpp/param/signature.cpp` 锁定 `Blob<Dtype>*`→`Blob*`） | 既定边界 |
 | P3 | Collector | **模板特化不单独建模** | 显式/偏特化与主模板同 QN、成员并入主模板（不产 `$N`）；主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization` + `specialization_args` 以区分归属 | 既定边界 |
-| P3 | Resolver | **auto/decltype 推导边界** | 从变量初始化表达式推导占位符声明类型（`auto s = make()` → `Svc`）；无初始化器、推导失败或 `decltype(expr)` 无对应初始化器时回退短名查找 | 已知边界 |
+| P3 | Resolver | **auto/decltype 推导边界** | 从变量初始化表达式推导占位符声明类型（`auto s = make()` → `Svc`）；覆盖 lambda 尾置返回类型、容器别名 `underlying` 模板实参与 range-for 容器元素类型。无初始化器、从外部模板函数（如 `duration_cast`）返回、推导失败或 `decltype(expr)` 无对应初始化器时回退短名查找 | 已知边界 |
 | P3 | Parser | **多遍解析成本** | 原始树有 ERROR 的文件仍需解析 N+1 遍；极端头文件（单文件 23 分支）耗时线性放大（raw 无 ERROR 时已跳过） | 已接受。路标 Phase 3：按需分支枚举 |
 | P3 | Parser | **字符串实参测试宏** | doctest `TEST_CASE("...") { ... }` 的宏体仍为文件级块，内部 lambda/局部变量无容器；仅「首参为标识符」的 `TEST`/`TEST_F`/`TEST_P` 可安全改写 | 已知限制。路标 Phase 3：以字符串实参生成稳定函数名并保留字节映射 |
 | P3 | Collector | **`= default` / `= delete`** | 无函数体，Kind 保持定义语义（Method），额外记 `cpp.is_declaration=true`，并分别记 `is_defaulted` / `is_deleted` | 既定口径，非缺陷 |
