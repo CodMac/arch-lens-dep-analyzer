@@ -390,6 +390,9 @@ func NormalizeTypeText(s string) string {
 // 例：const std::vector<int>& -> std::vector；Foo*[10] -> Foo
 func BaseTypeName(s string) string {
 	s = NormalizeTypeText(s)
+	// 前导 `::` 表示全局作用域，不是类型名的一部分：统一剥除，避免同一外部
+	// 类型出现 `::std::string` 与 `std::string` 两种 QN。
+	s = strings.TrimPrefix(s, "::")
 	// 表达式型类型文本（decltype/declval/typeof）没有可解析的类型名，
 	// 直接返回空，避免把表达式原文当作外部类型 QN（GAP-2）。
 	if isExpressionTypeText(s) {

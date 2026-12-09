@@ -626,7 +626,7 @@ func TestExtractorCppActions(t *testing.T) {
 	// --- 限定名智能指针包装：internal::scoped_ptr<T> 的 -> 解包到 T ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Source.QualifiedName == "act::HasWrappedPtr::len() const" &&
-			r.Target.QualifiedName == "::std::string::size"
+			r.Target.QualifiedName == "std::string::size"
 	})
 	for _, r := range rels {
 		if r.Type == model.Call && r.Source.QualifiedName == "act::HasWrappedPtr::len() const" &&

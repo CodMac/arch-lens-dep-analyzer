@@ -1993,7 +1993,7 @@ func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, fc core.FileCo
 
 // externalTypeOf 按类型原文产外部类型元素（保留 :: 限定与原始形态）。
 func (r *SymbolResolver) externalTypeOf(raw string) *model.CodeElement {
-	raw = helper.NormalizeTypeText(raw)
+	raw = strings.TrimPrefix(helper.NormalizeTypeText(raw), "::")
 	base := helper.BaseTypeName(raw)
 	if base == "" || base == "?" {
 		return nil

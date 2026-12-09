@@ -1771,3 +1771,26 @@ func TestResolverCppTemplateParamReceiver(t *testing.T) {
 		}
 	}
 }
+
+// TestResolverCppGlobalQualifiedType 前导 `::` 的类型 QN 归一化：
+// ::std::string 与 std::string 必须是同一外部符号，不出现 `::std::` 前缀。
+func TestResolverCppGlobalQualifiedType(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/global_qualified_type", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	found := false
+	for _, r := range ec.Relations {
+		if r.Target == nil {
+			continue
+		}
+		if strings.HasPrefix(r.Target.QualifiedName, "::") {
+			t.Errorf("target QN keeps leading :: -> %s (%s)", r.Target.QualifiedName, r.Type)
+		}
+		if r.Type == model.Parameter && r.Target.QualifiedName == "std::string" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected PARAMETER target std::string")
+	}
+}
