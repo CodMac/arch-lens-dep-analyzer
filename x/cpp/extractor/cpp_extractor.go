@@ -5,6 +5,7 @@ package extractor
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -221,6 +222,24 @@ func (idx *fileIncludeIndex) lookup(raw, fromFile string) *model.CodeElement {
 	base := raw
 	if i := strings.LastIndex(base, "/"); i >= 0 {
 		base = base[i+1:]
+	}
+	// 显式相对路径（./ ../）按包含文件所在目录归一化后再精确匹配。
+	// 例：tests/common.h 的 `#include "../cJSON.c"` → cJSON.c。
+	if (strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "../")) && fromFile != "" {
+		dir := ""
+		if i := strings.LastIndex(fromFile, "/"); i >= 0 {
+			dir = fromFile[:i]
+		}
+		want := raw
+		if dir != "" {
+			want = dir + "/" + raw
+		}
+		want = path.Clean(want)
+		for _, elem := range idx.byBase[base] {
+			if strings.ReplaceAll(elem.QualifiedName, "\\", "/") == want {
+				return elem
+			}
+		}
 	}
 	// 同目录优先。
 	if !strings.Contains(raw, "/") && fromFile != "" {

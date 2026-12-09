@@ -44,6 +44,15 @@ func TestExtractorCppStructural(t *testing.T) {
 	if nested.Target.IsFormExternal {
 		t.Errorf("nested/deep.h should resolve to project File element, got external")
 	}
+	// --- Import：显式相对路径（../）按包含文件目录归一化 ---
+	rel := FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Import &&
+			r.Source.QualifiedName == "extractor/cpp/structural/nested/rel.cpp" &&
+			r.Target.QualifiedName == "extractor/cpp/structural/structural.h"
+	})
+	if rel.Target.IsFormExternal {
+		t.Errorf("../structural.h should resolve to project File element, got external")
+	}
 
 	// --- Contain：File → 顶层元素 / Namespace → 元素 / 类 → 字段 / 函数 → 局部变量 ---
 	FindRel(t, rels, func(r *model.DependencyRelation) bool {
