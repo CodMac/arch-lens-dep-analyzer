@@ -2864,7 +2864,11 @@ func returnDeclTypeText(node coreast.Node, src []byte) string {
 // trailingReturnTypeText 提取尾置返回类型（`auto f() -> T` 中的 T）。
 // 无尾置返回类型时返回空串。
 func trailingReturnTypeText(decl coreast.Node, src []byte) string {
-	fd := findFunctionDeclarator(decl)
+	return trailingReturnTypeOfDeclarator(findFunctionDeclarator(decl), src)
+}
+
+// trailingReturnTypeOfDeclarator 从函数声明符提取尾置返回类型。
+func trailingReturnTypeOfDeclarator(fd coreast.Node, src []byte) string {
 	if fd == nil {
 		return ""
 	}
@@ -3195,6 +3199,10 @@ func (c *Collector) enrichLambda(elem *model.CodeElement, node coreast.Node, src
 	}
 
 	fd := findLambdaDeclarator(node)
+	// 尾置返回类型（[](...) -> T）：供 auto 变量从 lambda 调用推导静态类型。
+	if tr := trailingReturnTypeOfDeclarator(fd, src); tr != "" {
+		mores[constants.FunctionReturnType] = tr
+	}
 	if hasChildKindText(node, "type_qualifier", "mutable", src) ||
 		hasChildKindText(fd, "type_qualifier", "mutable", src) {
 		mores[constants.LambdaIsMutable] = true

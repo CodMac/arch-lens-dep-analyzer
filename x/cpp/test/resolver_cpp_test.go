@@ -1811,3 +1811,28 @@ func TestResolverCppDependentTemplate(t *testing.T) {
 		t.Errorf("dependent template alias produced TYPE_ARG -> %s", r.Target.QualifiedName)
 	}
 }
+
+// TestResolverCppAutoLambda auto 变量从 lambda 调用推导返回类型：
+// 尾置返回类型参与推导（s.size() → std::string::size）；推导失败时
+// 成员调用不得拼成 `var::method` 幻影外部符号。
+func TestResolverCppAutoLambda(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/auto_lambda", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	AssertMores(t, ec.GC, "al::use()::lambda$1", constants.FunctionReturnType, "std::string")
+	found := false
+	for _, r := range ec.Relations {
+		if r.Type != model.Call || r.Target == nil {
+			continue
+		}
+		if r.Target.QualifiedName == "std::string::size" {
+			found = true
+		}
+		if r.Target.QualifiedName == "s::size" || r.Target.QualifiedName == "t::foo" {
+			t.Errorf("unknown-typed variable produced phantom CALL: %s", r.Target.QualifiedName)
+		}
+	}
+	if !found {
+		t.Errorf("expected s.size() -> std::string::size")
+	}
+}

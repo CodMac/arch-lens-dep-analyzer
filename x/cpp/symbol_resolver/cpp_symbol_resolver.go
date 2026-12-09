@@ -331,6 +331,14 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if t := r.lookupType(gc, fc, typeName); t != nil {
 			return r.lookupConstructor(gc, fc, t, callInfoOf(e))
 		}
+		// 接收者是变量/字段但静态类型未知（auto 推导失败等）：成员名不能拼成
+		// `var::method` 外部符号，变量名不是类型。
+		if e.recv != nil {
+			if v := r.resolveValue(gc, fc, e.recv); v != nil &&
+				(v.Kind == model.Variable || v.Kind == model.Field) {
+				return nil
+			}
+		}
 		// 兜底：外部函数。仅当接收者是合法限定标识符（A::B）时才拼前缀；
 		// 否则（self_->x、foo().bar()、decltype(...) 等表达式）退化为裸名，
 		// 避免把源码表达式写进 QN（GAP-1）。
