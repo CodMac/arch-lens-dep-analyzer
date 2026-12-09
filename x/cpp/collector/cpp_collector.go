@@ -2778,15 +2778,26 @@ func declTypeText(node coreast.Node, name string, src []byte) string {
 		return base
 	}
 	start, end := d.StartByte(), d.EndByte()
+	if start < 0 || end < start || end > len(src) {
+		return base
+	}
 	ns, ne := nn.StartByte(), nn.EndByte()
-	if ns < start || ne > end {
+	if ns < start || ne > end || ns > ne {
 		return base
 	}
 	// 类外定义 `T S::x = ...` 的声明器含限定作用域 `S::`，它不是类型的一部分：
 	// 只保留限定名之前的指针/引用限定符与名称之后的数组/参数列表。
 	prefixEnd := ns
 	if q := qualifiedDeclaratorNode(d, nn); q != nil {
-		prefixEnd = q.StartByte()
+		qs, qe := q.StartByte(), q.EndByte()
+		// 限定名节点必须落在声明器内，且不晚于名称；否则忽略（多树遍历下
+		// 节点可能来自不同语法树，父链回溯会命中无关节点）。
+		if qs >= start && qe <= end && qs <= ns {
+			prefixEnd = qs
+		}
+	}
+	if prefixEnd < start || prefixEnd > end {
+		return base
 	}
 	// 去掉声明器中的变量名，保留指针/引用/数组/参数列表等限定符。
 	cleaned := strings.TrimSpace(string(src[start:prefixEnd]) + string(src[ne:end]))
@@ -2808,6 +2819,11 @@ func qualifiedDeclaratorNode(d, nameNode coreast.Node) coreast.Node {
 	}
 	for n := nameNode.Parent(); n != nil && !n.Equal(d); n = n.Parent() {
 		if n.Kind() == "qualified_identifier" && !isMemberPointerQualified(n) {
+			// 只接受声明器内部的限定名；父链回溯若越过 d（多树节点身份不一致）
+			// 可能命中声明器之外的节点，必须丢弃。
+			if d != nil && (n.StartByte() < d.StartByte() || n.EndByte() > d.EndByte()) {
+				return nil
+			}
 			return n
 		}
 	}
