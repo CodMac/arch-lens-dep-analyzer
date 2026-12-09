@@ -9,12 +9,17 @@ int * const cptr = 0;
 int &ref = plain;
 int arr[4];
 void (*fp)(int);
+void (*fp_named)(int sz);
 int multi_a, *multi_b, multi_c[2];
 
 struct Holder {
     int *p;
     const int &r;
     int arr[3];
+};
+
+struct FpHolder {
+    void (*cb)(size_t n);
 };
 
 void use(int *p, const int &r, int arr[]) {

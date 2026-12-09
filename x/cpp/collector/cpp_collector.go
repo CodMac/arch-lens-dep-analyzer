@@ -1283,6 +1283,11 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		return []identified{{elem: elem}}, model.Macro
 
 	case "parameter_declaration", "optional_parameter_declaration", "variadic_parameter_declaration":
+		// 函数指针类型里的形参名（`void (*f)(size_t sz);` 的 sz）是类型的一部分，
+		// 不是可引用变量；继续下钻会产出 `Struct::sz` 这类幽灵 Variable。
+		if isFunctionPointerParameter(node) {
+			return nil, ""
+		}
 		name := paramName(node, src)
 		if name == "" {
 			return nil, ""
@@ -2303,6 +2308,47 @@ func normalizeParamType(s string) string {
 	// elaborated-type 关键字（struct/enum/union/class）不是类型名的一部分：
 	// 声明侧 `struct SigPoint` 与定义侧 `SigPoint` 必须得到相同签名 QN（§8.3）。
 	return elaboratedTypeRe.ReplaceAllString(s, "")
+}
+
+// isFunctionPointerParameter 判定参数节点是否属于「函数指针类型」的形参列表，
+// 而非被声明函数自身的形参。
+//
+// 例：`void (*fp)(size_t sz);` 的 `sz` 是 fp 的类型签名，不是变量；
+// 而 `void g(void (*cb)(int sz));` 的 `cb` 是 g 的真实形参，`sz` 才是类型签名。
+// 判据：找到包含该参数的 function_declarator，沿声明器包装上溯到首个
+// 声明类节点；function_definition 说明是真实函数形参，field_declaration /
+// declaration / parameter_declaration 说明是函数指针类型。
+func isFunctionPointerParameter(node coreast.Node) bool {
+	var fd coreast.Node
+	for n := node.Parent(); n != nil; n = n.Parent() {
+		if n.Kind() == "function_declarator" || n.Kind() == "abstract_function_declarator" {
+			fd = n
+			break
+		}
+	}
+	if fd == nil {
+		return false
+	}
+	cur := fd
+	for {
+		p := cur.Parent()
+		if p == nil {
+			return false
+		}
+		switch p.Kind() {
+		case "pointer_declarator", "reference_declarator", "parenthesized_declarator",
+			"attributed_declarator", "init_declarator", "array_declarator",
+			"abstract_pointer_declarator", "abstract_reference_declarator":
+			cur = p
+		case "function_definition":
+			return false
+		case "field_declaration", "declaration", "parameter_declaration",
+			"optional_parameter_declaration", "variadic_parameter_declaration":
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 // paramName 提取参数名。
