@@ -86,6 +86,11 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 			if raw, ok := mores[constants.FieldRawType].(string); ok && raw != "" {
 				if qn := b.resolveToQN(gc, fCtx, elem.QualifiedName, elem.NamespaceQN, tparamNames, raw); qn != "" {
 					mores[constants.FieldTypeWithQN] = qn
+					// 源码写的是 typedef 别名（cJSON_bool），展开后是基本类型 int：
+					// 保留别名供展示层显示源码拼写，type_with_qn 仍用于类型匹配。
+					if alias := fieldTypeAlias(raw, qn); alias != "" {
+						mores[constants.FieldTypeAlias] = alias
+					}
 				}
 			}
 
@@ -106,6 +111,19 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 		}
 	}
 	return nil
+}
+
+// fieldTypeAlias 返回字段源码类型别名：仅当 raw 是单段标识符（无指针/数组/
+// 模板/cv/struct 前缀）且展开后的 QN 与之不同（typedef 展开）时保留。
+func fieldTypeAlias(raw, qn string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == qn {
+		return ""
+	}
+	if strings.ContainsAny(raw, " \t*&[]<>") {
+		return ""
+	}
+	return raw
 }
 
 // resolveToQN 将 raw 类型字符串解析为 QN；基本类型原样返回。

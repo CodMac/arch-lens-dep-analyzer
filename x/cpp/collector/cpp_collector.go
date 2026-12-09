@@ -1141,6 +1141,24 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 				continue
 			}
 			out = append(out, identified{elem: newElem(model.Field, name, tmplParams), declNode: d})
+			// 函数指针字段（void (*fn)(int)）同时建模为可调用方法槽：
+			// 字段保留数据成员语义（赋值/使用），方法槽供 `obj->fn(...)` 的 CALL 目标，
+			// 避免 CALL 指向 FIELD（展示层不接受）。
+			dt := declTypeText(node, name, src)
+			if helper.IsFunctionPointerDeclType(dt) {
+				slot := newElem(model.Method, name, tmplParams)
+				slotMores := slot.GetMores()
+				slotMores[constants.MethodIsFunctionPointerSlot] = true
+				slotMores[constants.FieldDeclType] = dt
+				if sig := helper.FunctionPointerSignature(dt); sig != "" {
+					slotMores[constants.FieldSignature] = sig
+				}
+				out = append(out, identified{
+					elem:     slot,
+					declNode: d,
+					sig:      helper.FunctionPointerParamSig(dt),
+				})
+			}
 		}
 		if len(out) == 0 {
 			return nil, ""
@@ -1310,7 +1328,11 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		if !isBlockScope(node) {
 			return nil, ""
 		}
-		return []identified{{elem: newElem(model.ScopeBlock, "block", tmplParams)}}, model.ScopeBlock
+		elem := newElem(model.ScopeBlock, "block", tmplParams)
+		if kind := blockKind(node); kind != "" {
+			elem.GetMores()[constants.BlockKind] = kind
+		}
+		return []identified{{elem: elem}}, model.ScopeBlock
 	}
 	return nil, ""
 }
@@ -2015,6 +2037,37 @@ func appendMoresString(cur interface{}, val string) []string {
 	return []string{val}
 }
 
+// blockKind 按复合语句的父节点判定作用域块种类。
+// 函数体不建 SCOPE_BLOCK（由 FUNCTION/METHOD 元素表示），故不会返回 function_body。
+func blockKind(node coreast.Node) string {
+	p := node.Parent()
+	if p == nil {
+		return ""
+	}
+	switch p.Kind() {
+	case "if_statement":
+		return "if"
+	case "else_clause":
+		return "else"
+	case "for_statement", "for_range_loop":
+		return "for"
+	case "while_statement":
+		return "while"
+	case "do_statement":
+		return "do"
+	case "switch_statement":
+		return "switch"
+	case "case_statement":
+		return "case"
+	case "try_statement":
+		return "try"
+	case "catch_clause":
+		return "catch"
+	default:
+		return "compound"
+	}
+}
+
 func isBlockScope(node coreast.Node) bool {
 	p := node.Parent()
 	if p == nil {
@@ -2394,6 +2447,10 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 			mores[constants.FileRawLOC] = len(strings.Split(string(src), "\n"))
 			mores[constants.FileLOC] = countEffectiveLOC(src)
 		case model.Function, model.Method, model.FunctionDecl, model.MethodDecl:
+			// 函数指针字段的可调用方法槽不是真实函数声明，跳过函数元数据采集。
+			if slot, _ := mores[constants.MethodIsFunctionPointerSlot].(bool); slot {
+				break
+			}
 			c.enrichFunction(elem, node, src)
 		case model.Variable:
 			c.enrichVariable(elem, node, src)
@@ -2438,6 +2495,12 @@ func typedTestMacroOf(node coreast.Node, src []byte) bool {
 
 func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, src []byte) {
 	mores := elem.GetMores()
+	// 函数体不单独建 SCOPE_BLOCK（否则局部变量 QN 会多一层 block$N），
+	// 由函数元素自身代表函数体作用域，便于展示层按块折叠。
+	if node.ChildByFieldName("body") != nil {
+		mores[constants.BlockKind] = "function_body"
+		mores[constants.BlockIsFunctionBody] = true
+	}
 	decl := node.ChildByFieldName("declarator")
 
 	// 返回类型
@@ -2979,6 +3042,12 @@ func (c *Collector) enrichField(elem *model.CodeElement, node coreast.Node, src 
 	}
 	if dt := declTypeText(node, elem.Name, src); dt != "" {
 		mores[constants.FieldDeclType] = dt
+		if helper.IsFunctionPointerDeclType(dt) {
+			mores[constants.FieldIsFunctionPointer] = true
+			if sig := helper.FunctionPointerSignature(dt); sig != "" {
+				mores[constants.FieldSignature] = sig
+			}
+		}
 	}
 	static, _, isConst := scanStorage(node, src)
 	if static {

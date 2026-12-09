@@ -184,6 +184,8 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。类外定义 `T S::x = ...` 的限定作用域 `S::` 不属于类型，`decl_type` 只保留 `T` 及声明器中的指针/数组限定符（`int* S::p` → `int*`）；成员指针 `int (Svc::*pm)(void)` 的 `Svc::` 属于类型，保留。两者并存，不要用 `decl_type` 做类型解析 |
 | E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |
 | E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。尾置返回类型 `auto f() -> T` 两者均取 `T`（非占位符 `auto`）。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
+| E9 | 函数指针字段：字段 + 方法槽 | `void (*fn)(int);` 同时产 `FIELD Owner::fn`（数据成员，承载 `cpp.field.decl_type`/`raw_type`/`type_with_qn`）与 `METHOD Owner::fn(int)`（可调用槽，`cpp.method.is_function_pointer_slot=true`）。字段新增 `cpp.field.is_function_pointer=true`、`cpp.field.signature`（如 `void(int)`）；`Owner::fn(...)` 的 CALL 目标为方法槽（`Target.Kind=METHOD`），带 `cpp.call.is_indirect=true`。赋值/比较仍指向 FIELD。字段类型为 typedef 别名时，`cpp.field.type_with_qn` 保留展开类型，另存 `cpp.field.type_alias`（如 `cJSON_bool`） |
+| E10 | 作用域块种类 | `SCOPE_BLOCK` 带 `cpp.block.kind`（`if`/`else`/`for`/`while`/`do`/`switch`/`case`/`try`/`catch`/`compound`）。函数体不单独建 SCOPE_BLOCK（避免局部变量 QN 多一层 `block$N`），由 `FUNCTION`/`METHOD` 元素带 `cpp.block.kind=function_body` 与 `cpp.block.is_function_body=true` 表示 |
 
 ## 3. 关系覆盖（DependencyRelation）
 
@@ -205,7 +207,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 
 | 关系 | 触发点 | 说明 |
 |---|---|---|
-| Call | `call_expression` / `field_initializer`（委托构造）/ `binary_expression`（运算符重载） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、函数指针变量调用 `fp(args)`（按初始化器绑定）、委托构造 `C() : C(args)`；`a + b` 先按左操作数类型命中成员 `T::operator+`，否则按 2 形参自由函数 `operator+(A,B)`（形参类型近似匹配操作数） |
+| Call | `call_expression` / `field_initializer`（委托构造）/ `binary_expression`（运算符重载） | 自由函数、`obj.method()`、`ptr->method()`、`Class::staticMethod()`、`ns::func()`、Lambda 变量调用、函数指针变量调用 `fp(args)`（按初始化器绑定）、**函数指针字段调用** `ptr->fn(args)`（目标为同名方法槽 `Kind=METHOD`，带 `cpp.call.is_indirect=true`）、委托构造 `C() : C(args)`；`a + b` 先按左操作数类型命中成员 `T::operator+`，否则按 2 形参自由函数 `operator+(A,B)`（形参类型近似匹配操作数） |
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
 | Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x`、括号操作数 `(T)(x)`（tree-sitter 解析为 `call_expression`，括号内为已知类型时产 CAST）与 `static_cast<T>(x)`；`(void)x` 抑制形态不产。显式转换的模板实参是**类型**而非运行时表达式，`walk` 跳过其 `template_argument_list`，避免 tree-sitter 把成员函数指针类型 `void (A::*)(const string&)` 解析成嵌套 `call_expression` 后产出指向 `void`/`int` 等基本类型的幻影 CALL。C 风格转换的类型若被同作用域局部变量遮蔽（`x * (n) + x % (n)` 被 tree-sitter 误判为 `(n)` 转换），变量不是类型，不产 CAST |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
@@ -578,7 +580,7 @@ type expr struct {
 | P3 | Collector | **头文件重复包含** | 无 include guard 求解；同一头文件被多个源 include 时各产一条 Import | 既定口径 |
 | P3 | Linker | **链接规范不参与签名** | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 | 已知边界 |
 | P3 | Extractor | **`$N` 元素增量** | 原始树补齐多分支同名符号时产生 `$N` 变体（实测 caffe +16、cpp-httplib +2，其余 0）；属真实多分支定义 | 已接受 |
-| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影）；`(*f())()` 这类「调用结果指针解引用后调用」的间接调用不产 CALL，只保留内层 `f()` 的 CALL（不重复记为对 `f` 的调用） | 已知边界 |
+| P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；**函数指针字段** `ptr->fn(args)` 解析到同名方法槽（`Kind=METHOD`，带 `cpp.call.is_indirect=true`），不指向 FIELD；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影）；`(*f())()` 这类「调用结果指针解引用后调用」的间接调用不产 CALL，只保留内层 `f()` 的 CALL（不重复记为对 `f` 的调用） | 已知边界 |
 
 > 说明：表中「既定口径/已知边界」是**有意为之**的取舍，不是待办；「未实现/待修/路标」才是后续优化对象。审计时若发现实现与 §7.1 口径不一致，按缺陷处理；若与 §7.2 描述一致，按边界接受。
 
@@ -638,7 +640,7 @@ type expr struct {
   | `TestCollectorCppModule` | C++20 `export module` 记 File Mores（模块名/export/全局片段/私有片段）、`import` 不产伪 VARIABLE |
   | `TestCollectorCppLinkage` | `extern "C"` 元素记 `cpp.linkage`、`inline namespace` 记 `cpp.namespace.is_inline` |
   | `TestCollectorCppDeclDef` | 同文件声明+定义、头文件原型、前向声明覆盖、类外定义、extern 声明+定义、只声明不定义、原型形参不下钻；enum 前向声明带 `cpp.enum.is_declaration` |
-  | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；类外定义 `T S::x = ...` 剔除限定作用域（`int* S::p` → `int*`）；`raw_type` 仍为基类型 |
+  | `TestCollectorCppDeclType` | 完整声明类型 `decl_type`：指针/引用/const/数组/函数指针/多声明器/形参/字段；类外定义 `T S::x = ...` 剔除限定作用域（`int* S::p` → `int*`）；`raw_type` 仍为基类型；函数指针字段带 `cpp.field.is_function_pointer`/`cpp.field.signature` 并产同名方法槽 |
   | `TestCollectorCppReturnDeclType` | 完整返回类型 `return_decl_type`：`int*` / `const char*` / `S&` / `S&&` / `const S&` / 转换运算符 `operator S&`、`operator S*` / `operator=`；`return_type` 仍为基类型 |
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类、类内/模板前向声明 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表、类外析构定义带模板实参（`Boxed<T>::~Boxed<T>()`） |
@@ -729,7 +731,7 @@ type expr struct {
   | `TestResolverCppNamespaceReceiver` | 命名空间接收者只在目标命名空间子树内查找；限定名构造器兜底按完整 QN 查类型（`using std::set/string;` 不命中其它命名空间同名方法/类型）；智能指针解包后的内层类型同样按 using 解析（`p->c_str()` → `std::string::c_str`） |
   | `TestResolverCppMemberTypeFallback` | 接收者未知的成员访问不回退按成员名查类型 |
   | `TestResolverCppGlobalFallbackArgCount` | 文件/全局短名回退按实参个数挑选重载 |
-  | `TestResolverCppBoundaryForms` | 函数指针/成员函数指针/delete/虚派发/智能指针解包/auto 推导 |
+  | `TestResolverCppBoundaryForms` | 函数指针变量/成员函数指针/delete/虚派发/智能指针解包/auto 推导；函数指针字段调用目标为方法槽（`Kind=METHOD`）且带 `cpp.call.is_indirect` |
   | `TestResolverCppSmartPtr` | 智能指针/optional 解包：`p->run()` 命中内层 `Svc::run`；`p.reset()`/`p.get()`/`p.use_count()`（`.`）命中包装类型 `std::shared_ptr::*`，不解包到 `Svc`；下标元素 `v[0]->run()` 解包、`v[0].reset()` 不解包 |
   | `TestResolverCppExternalChain` | 外部类型链式调用：`s.substr(1).append()` 经内置返回类型表归属 `std::string::append` |
   | `TestResolverCppCondReceiver` | 三元条件表达式接收者：`(pick ? a : b)->value()` / `->data()` 按分支类型解析到 `Box::value` / `Box::data` |
@@ -737,6 +739,7 @@ type expr struct {
   | `TestResolverCppQualifiedCallNotShadowedByLocal` | 限定调用 `std::max(...)` 不受局部同名变量 `max`/`min` 遮蔽，仍解析为外部 `std::max` |
   | `TestResolverCppAutoDeduce` | auto/decltype 占位符从初始化表达式推导：`auto s = make()` / `auto* p = new Svc()` 的成员调用归属源码类型 |
   | `TestBinderCppFunctionPointerAlias` | 函数指针别名不退化：`typedef void (*cb_t)(int)` 的别名自身即类型，变量 `type_with_qn` 指向别名 |
+  | `TestBinderCppFieldTypeAlias` | 字段 typedef 别名保留：`type_with_qn` 展开为 `int`，`cpp.field.type_alias` 保留 `dt_count` |
   | `TestResolverCppLocalVariableShadowsFunction` | 局部 lambda 变量遮蔽同名函数：`f()` 命中局部 Lambda，不回退其它文件的 `f(Color)` |
   | `TestBinderCppConceptNotAlias` | concept 不进别名表、不产 `underlying_with_qn`；同名类型引用不被约束表达式污染 |
   | `TestBinderCppAliasScope` | 嵌套类同名别名遮蔽、跨文件同名 typedef 各按本文件展开、模板别名退化保留自身 QN |

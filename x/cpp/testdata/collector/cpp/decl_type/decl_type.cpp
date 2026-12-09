@@ -22,6 +22,11 @@ struct FpHolder {
     void (*cb)(size_t n);
 };
 
+typedef int dt_count;
+struct AliasHolder {
+    dt_count n;
+};
+
 void use(int *p, const int &r, int arr[]) {
     int *lp = p;
     (void)lp;

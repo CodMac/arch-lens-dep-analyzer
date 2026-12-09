@@ -1416,18 +1416,27 @@ func TestResolverCppBoundaryForms(t *testing.T) {
 	paths := ResolvePaths(t, "resolver/cpp/boundary", "*.cpp")
 	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
 
-	// 函数指针调用 fp(1) 与成员函数指针调用 (s->*pm)() 不产 CALL。
+	// 函数指针变量调用 fp(1) 与成员函数指针调用 (s->*pm)() 不产 CALL。
 	for _, r := range ec.Relations {
 		if r.Type != model.Call {
 			continue
 		}
 		switch r.Source.QualifiedName {
-		case "callFuncPtr(int (*))", "callMemberPtr(Svc*,int (*))", "callFieldPtr(Hook*)":
+		case "callFuncPtr(int (*))", "callMemberPtr(Svc*,int (*))":
 			t.Errorf("unexpected CALL from %s -> %s", r.Source.QualifiedName, r.Target.QualifiedName)
 		}
 		if strings.Contains(r.Target.QualifiedName, "->*") || strings.Contains(r.Target.QualifiedName, ".*") {
 			t.Errorf("malformed member-pointer CALL target %q", r.Target.QualifiedName)
 		}
+	}
+
+	// 函数指针字段调用 h->fn(1)：CALL 目标为方法槽（Kind=METHOD），不是 FIELD。
+	fieldCall := FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "callFieldPtr(Hook*)" &&
+			r.Target.QualifiedName == "Hook::fn(int)" && r.Target.Kind == model.Method
+	})
+	if got, _ := fieldCall.Mores[constants.RelCallIsIndirect].(bool); !got {
+		t.Errorf("field-pointer CALL should carry %s=true", constants.RelCallIsIndirect)
 	}
 
 	// delete p 不产动作关系（仅形参/包含/使用变量 p）。

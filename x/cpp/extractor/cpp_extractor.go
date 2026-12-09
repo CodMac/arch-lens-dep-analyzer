@@ -862,10 +862,17 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 			return
 		}
 	}
-	ac.add(model.Call, source, target, fn, map[string]interface{}{
+	callMores := map[string]interface{}{
 		constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
 		constants.RelAstKind: "call_expression",
-	})
+	}
+	// 经函数指针字段的间接调用：目标为方法槽，标记便于展示层区分直接/间接调用。
+	if target != nil && target.Extra != nil {
+		if slot, _ := target.Extra.Mores[constants.MethodIsFunctionPointerSlot].(bool); slot {
+			callMores[constants.RelCallIsIndirect] = true
+		}
+	}
+	ac.add(model.Call, source, target, fn, callMores)
 	ac.emitCallTemplateArgs(source, fn)
 }
 

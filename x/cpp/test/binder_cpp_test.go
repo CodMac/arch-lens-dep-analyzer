@@ -37,6 +37,16 @@ func TestBinderCppFunctionPointerAlias(t *testing.T) {
 	AssertMores(t, gc, "g_cb", constants.VariableTypeWithQN, "callback_t")
 }
 
+// TestBinderCppFieldTypeAlias 字段的 typedef 别名保留：type_with_qn 展开为底层
+// 基本类型 int，type_alias 保留源码拼写 dt_count。
+func TestBinderCppFieldTypeAlias(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/decl_type", "decl_type.cpp")
+	gc, _ := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "dt::AliasHolder::n", constants.FieldTypeWithQN, "int")
+	AssertMores(t, gc, "dt::AliasHolder::n", constants.FieldTypeAlias, "dt_count")
+}
+
 // TestBinderCppAliasScope 别名展开按 owner 词法作用域/文件优先，而非全局扁平。
 func TestBinderCppAliasScope(t *testing.T) {
 	paths := ResolvePaths(t, "binder/cpp/alias_scope", "*.cpp")

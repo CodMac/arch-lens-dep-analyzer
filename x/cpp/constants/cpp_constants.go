@@ -78,6 +78,13 @@ const (
 	FieldIsStatic = "cpp.field.is_static"
 	// FieldIsConst 字段是否为 const -> bool
 	FieldIsConst = "cpp.field.is_const"
+	// FieldIsFunctionPointer 字段是否为函数指针类型 -> bool
+	FieldIsFunctionPointer = "cpp.field.is_function_pointer"
+	// FieldSignature 函数指针字段的签名（返回类型 + 参数类型，如 "void*(size_t)"）-> string
+	FieldSignature = "cpp.field.signature"
+	// FieldTypeAlias 字段源码类型别名（typedef 名，如 cJSON_bool）；与展开后的
+	// type_with_qn 并存，供展示层保留源码拼写 -> string
+	FieldTypeAlias = "cpp.field.type_alias"
 	// FieldLambdaQN 字段初始化为 lambda 时，对应 Lambda 元素的 QN -> string
 	FieldLambdaQN = "cpp.field.lambda_qn"
 
@@ -159,6 +166,15 @@ const (
 	// IsDeclaration 通用声明标记（前向声明/extern 声明）-> bool
 	IsDeclaration = "cpp.is_declaration"
 
+	// BlockKind 作用域块种类：if/for/while/do/switch/case/else/try/catch/compound；
+	// 函数体不单独建 SCOPE_BLOCK，由 FUNCTION/METHOD 元素以 function_body 表示 -> string
+	BlockKind = "cpp.block.kind"
+	// BlockIsFunctionBody 该元素是否代表函数体作用域（FUNCTION/METHOD 元素为 true）-> bool
+	BlockIsFunctionBody = "cpp.block.is_function_body"
+	// MethodIsFunctionPointerSlot 方法元素是否为函数指针字段的可调用槽
+	// （与同名字段成对出现，供 CALL 目标使用）-> bool
+	MethodIsFunctionPointerSlot = "cpp.method.is_function_pointer_slot"
+
 	// NamespaceIsInline inline namespace（C++11）-> bool
 	NamespaceIsInline = "cpp.namespace.is_inline"
 	// Linkage 元素所在链接规范（extern "C" -> "C"）-> string
@@ -187,6 +203,8 @@ const (
 	RelRawText = "cpp.rel.raw_text"
 	// RelAstKind 触发关系的 AST 节点类型 -> string
 	RelAstKind = "cpp.rel.ast_kind"
+	// RelCallIsIndirect 是否为经函数指针的间接调用（CALL 目标为方法槽）-> bool
+	RelCallIsIndirect = "cpp.call.is_indirect"
 	// RelAssignOperator 赋值运算符 -> string
 	RelAssignOperator = "cpp.rel.assign.operator"
 	// RelAssignIsInitializer 是否为变量初始化 -> bool

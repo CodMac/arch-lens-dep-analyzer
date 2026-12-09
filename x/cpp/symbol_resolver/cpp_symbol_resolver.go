@@ -293,6 +293,9 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 			}
 			if recvType != nil && recvType.Kind != model.Namespace {
 				if f := r.lookupMember(gc, fc, recvType, e.name); f != nil && f.Kind == model.Field {
+					if m := functionPointerFieldMethod(f, e.name); m != nil {
+						return m
+					}
 					return nil
 				}
 			}
@@ -777,9 +780,13 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			if recvType.Kind == model.Namespace {
 				return r.lookupNamespaceFunc(gc, fc, recvType, e.name, call)
 			}
-			// 函数指针字段调用（hooks->deallocate(...)）：成员是字段而非方法，
-			// 间接调用没有静态函数目标，不产 CALL（与 fp() 约定一致）。
+			// 函数指针字段调用（hooks->deallocate(...)）：字段同时建模为方法槽，
+			// CALL 目标指向方法槽（Target.Kind=METHOD），而非 FIELD。
+			// 方法槽未登记时按字段声明类型现场合成。
 			if f := r.lookupMember(gc, fc, recvType, e.name); f != nil && f.Kind == model.Field {
+				if m := functionPointerFieldMethod(f, e.name); m != nil {
+					return m
+				}
 				return nil
 			}
 			// 外部接收者类型：产外部方法。
@@ -853,6 +860,37 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		}
 	}
 	return nil
+}
+
+// functionPointerFieldMethod 把函数指针字段建模为可调用方法槽（Kind=METHOD），
+// 供 `obj->fn(...)` 的 CALL 目标使用。非函数指针字段返回 nil。
+// 正常情况下 collector 已登记同名方法槽；此函数作为兜底现场合成。
+func functionPointerFieldMethod(f *model.CodeElement, name string) *model.CodeElement {
+	if f == nil || f.Extra == nil {
+		return nil
+	}
+	dt, _ := f.Extra.Mores[constants.FieldDeclType].(string)
+	if dt == "" || !helper.IsFunctionPointerDeclType(dt) {
+		return nil
+	}
+	elem := &model.CodeElement{
+		Name:          name,
+		QualifiedName: f.QualifiedName + helper.FunctionPointerParamSig(dt),
+		Kind:          model.Method,
+		Path:          f.Path,
+		Location:      f.Location,
+		IsFormSource:  true,
+		EnclosingQN:   f.EnclosingQN,
+		TypeQN:        f.TypeQN,
+		NamespaceQN:   f.NamespaceQN,
+	}
+	mores := elem.GetMores()
+	mores[constants.MethodIsFunctionPointerSlot] = true
+	mores[constants.FieldDeclType] = dt
+	if sig := helper.FunctionPointerSignature(dt); sig != "" {
+		mores[constants.FieldSignature] = sig
+	}
+	return elem
 }
 
 // resolveValue 解析变量/字段/枚举常量：接收者类型 → 成员；否则作用域链。

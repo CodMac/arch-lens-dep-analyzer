@@ -1154,6 +1154,29 @@ func TestCollectorCppScope(t *testing.T) {
 		AssertDef(t, gc, "scope_user(int)::"+block+"::"+v, model.Variable)
 	}
 
+	// 作用域块种类：按父节点 AST 类型标注，供展示层折叠/复杂度统计。
+	blockKinds := map[string]string{
+		"block$1":  "compound",
+		"block$2":  "if",
+		"block$3":  "else",
+		"block$4":  "for",
+		"block$5":  "for",
+		"block$6":  "while",
+		"block$7":  "do",
+		"block$9":  "try",
+		"block$10": "catch",
+		"block$11": "compound",
+	}
+	for block, kind := range blockKinds {
+		AssertMores(t, gc, "scope_user(int)::"+block, constants.BlockKind, kind)
+	}
+	AssertMores(t, gc, "scope_user(int)::block$8", constants.BlockKind, "switch")
+	AssertMores(t, gc, "scope_user(int)::block$8::block$1", constants.BlockKind, "case")
+	AssertMores(t, gc, "scope_user(int)::block$8::block$2", constants.BlockKind, "case")
+	// 函数体不建 SCOPE_BLOCK，由函数元素自身表示。
+	AssertMores(t, gc, "scope_user(int)", constants.BlockKind, "function_body")
+	AssertMores(t, gc, "scope_user(int)", constants.BlockIsFunctionBody, true)
+
 	// switch 的 case 体各自成块
 	AssertDef(t, gc, "scope_user(int)::block$8", model.ScopeBlock)
 	AssertDef(t, gc, "scope_user(int)::block$8::block$1", model.ScopeBlock)
@@ -1645,11 +1668,18 @@ func TestCollectorCppDeclType(t *testing.T) {
 		{"dt::Holder::p", "int*", "int"},
 		{"dt::Holder::r", "const int&", "int"},
 		{"dt::Holder::arr", "int[3]", "int"},
+		{"dt::FpHolder::cb", "void (*)(size_t n)", "void"},
 	}
 	for _, c := range fieldCases {
 		AssertMores(t, gc, c.qn, constants.FieldDeclType, c.decl)
 		AssertMores(t, gc, c.qn, constants.FieldRawType, c.raw)
 	}
+
+	// 函数指针字段：结构化标记 + 签名；同时产同名方法槽供间接调用。
+	AssertMores(t, gc, "dt::FpHolder::cb", constants.FieldIsFunctionPointer, true)
+	AssertMores(t, gc, "dt::FpHolder::cb", constants.FieldSignature, "void(size_t)")
+	AssertDef(t, gc, "dt::FpHolder::cb(size_t)", model.Method)
+
 }
 
 // TestCollectorCppReturnDeclType 完整返回类型 return_decl_type：保留声明器中的 * / & / const；
@@ -1896,6 +1926,7 @@ var cppElementInventory = map[string][]string{
 	},
 	"decl_type": {
 		"CLASS|rt::T|collector/cpp/decl_type/return_type.cpp",
+		"FIELD|dt::AliasHolder::n|collector/cpp/decl_type/decl_type.cpp",
 		"FIELD|dt::FpHolder::cb|collector/cpp/decl_type/decl_type.cpp",
 		"FIELD|dt::Holder::arr|collector/cpp/decl_type/decl_type.cpp",
 		"FIELD|dt::Holder::p|collector/cpp/decl_type/decl_type.cpp",
@@ -1914,14 +1945,17 @@ var cppElementInventory = map[string][]string{
 		"FUNCTION_DECL|rt::rref()|collector/cpp/decl_type/return_type.cpp",
 		"FUNCTION|dt::use(int*,const int&,int[])|collector/cpp/decl_type/decl_type.cpp",
 		"MACRO|CJSON_PUBLIC|collector/cpp/decl_type/return_type.cpp",
+		"METHOD|dt::FpHolder::cb(size_t)|collector/cpp/decl_type/decl_type.cpp",
 		"METHOD_DECL|rt::T::operator S&()|collector/cpp/decl_type/return_type.cpp",
 		"METHOD_DECL|rt::T::operator S*()|collector/cpp/decl_type/return_type.cpp",
 		"METHOD_DECL|rt::T::operator=(const S&)|collector/cpp/decl_type/return_type.cpp",
 		"NAMESPACE|dt|collector/cpp/decl_type/decl_type.cpp",
 		"NAMESPACE|rt|collector/cpp/decl_type/return_type.cpp",
+		"STRUCT|dt::AliasHolder|collector/cpp/decl_type/decl_type.cpp",
 		"STRUCT|dt::FpHolder|collector/cpp/decl_type/decl_type.cpp",
 		"STRUCT|dt::Holder|collector/cpp/decl_type/decl_type.cpp",
 		"STRUCT|rt::S|collector/cpp/decl_type/return_type.cpp",
+		"TYPE|dt::dt_count|collector/cpp/decl_type/decl_type.cpp",
 		"VARIABLE|dt::arr|collector/cpp/decl_type/decl_type.cpp",
 		"VARIABLE|dt::cint|collector/cpp/decl_type/decl_type.cpp",
 		"VARIABLE|dt::cptr|collector/cpp/decl_type/decl_type.cpp",
@@ -2286,6 +2320,7 @@ var cppElementInventory = map[string][]string{
 		"LAMBDA|lambda_user()::lambda$9::lambda$1|collector/cpp/lambda/lam.cpp",
 		"LAMBDA|lambda_user()::lambda$9|collector/cpp/lambda/lam.cpp",
 		"LAMBDA|make_adder(int)::lambda$1|collector/cpp/lambda/lam.cpp",
+		"METHOD|Holder::fn_field(int)|collector/cpp/lambda/lam.cpp",
 		"STRUCT|Holder|collector/cpp/lambda/lam.cpp",
 		"VARIABLE|Holder::lambda$1::x|collector/cpp/lambda/lam.cpp",
 		"VARIABLE|lambda_user()::all_ref|collector/cpp/lambda/lam.cpp",
