@@ -6,9 +6,13 @@ struct S {
     int v;
 };
 
+#define CJSON_PUBLIC(type) type
+
 int plain();
 int *ptr();
 const char *cptr();
+CJSON_PUBLIC(const char *) macro_cptr();
+CJSON_PUBLIC(S *) macro_sptr();
 S &ref();
 S &&rref();
 const S &cref();

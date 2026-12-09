@@ -228,6 +228,11 @@ func TestProtoMacroReturnType(t *testing.T) {
 	if !bytes.Contains(out, []byte("const char*")) || !bytes.Contains(out, []byte("cJSON_Version(void);")) {
 		t.Errorf("first prototype not restored: %q", out)
 	}
+	// 返回类型必须留在原字节位置：Collector 从原始源码按 AST 区间取文本，
+	// 若前移到宏名处会读到 `CJSON_PUBLIC` 前缀。
+	if got, want := bytes.Index(out, []byte("const char*")), bytes.Index(src, []byte("const char*")); got != want {
+		t.Errorf("return type moved: got offset %d, want %d (%q)", got, want, out)
+	}
 	if !bytes.Contains(out, []byte("cJSON *")) || !bytes.Contains(out, []byte("cJSON_Parse(const char *value);")) {
 		t.Errorf("second prototype not restored: %q", out)
 	}

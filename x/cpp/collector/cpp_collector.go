@@ -2774,7 +2774,7 @@ func joinReturnQualifiers(base string, decl coreast.Node, src []byte) string {
 				cur = nil
 				continue
 			}
-			prefix.WriteString(string(src[cur.StartByte():inner.StartByte()]))
+			prefix.WriteString(returnQualifierText(string(src[cur.StartByte():inner.StartByte()])))
 			cur = inner
 		case "operator_cast":
 			cur = returnDeclaratorInner(cur)
@@ -2785,6 +2785,34 @@ func joinReturnQualifiers(base string, decl coreast.Node, src []byte) string {
 		}
 	}
 	return normalizeTypeText(base + prefix.String())
+}
+
+// returnQualifierText 从声明器间隙提取指针/引用与 cv 限定符。
+// 归一化会把宏调用括号等字节置空，但 Collector 读的是原始源码，间隙里可能
+// 残留 `)` 等非类型字符（如 `CJSON_PUBLIC(const char*)` 归一化后间隙为 `*) `）。
+// 只保留语义 token（* / & / const / volatile），避免污染完整返回类型。
+func returnQualifierText(s string) string {
+	var toks []string
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '*' || c == '&':
+			toks = append(toks, string(c))
+			i++
+		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+			j := i
+			for j < len(s) && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z') {
+				j++
+			}
+			if w := s[i:j]; w == "const" || w == "volatile" {
+				toks = append(toks, w)
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	return strings.Join(toks, " ")
 }
 
 // returnDeclaratorInner 取声明器的内层声明器，兼容 abstract_*_declarator 与 operator_cast。

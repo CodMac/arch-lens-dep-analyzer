@@ -1553,15 +1553,15 @@ func normalizeProtoMacros(src []byte) []byte {
 			continue
 		}
 		g2s, g3s, g3e := idx[4], idx[6], idx[7]
-		inner := src[g3s:g3e]
-		if len(inner) == 0 {
+		if g3e <= g3s {
 			continue
 		}
-		// 宏调用区间为 [宏名起始, 右括号+1)，即 [g2s, g3e+1)。
-		copy(out[g2s:g2s+len(inner)], inner)
-		for i := g2s + len(inner); i < g3e+1 && i < len(out); i++ {
-			out[i] = ' '
-		}
+		// 实参（返回类型）必须留在原字节位置：Collector 从原始源码按 AST 节点
+		// 区间取文本，若把实参前移到宏名处，读到的会是宏名前缀（如 `CJSO`）。
+		// 只置空宏名 + `(` 与 `)`，实参原地保留：
+		//   `CJSON_PUBLIC(const char*) f()` → `            const char* f()`
+		blankRange(out, g2s, g3s)
+		blankRange(out, g3e, g3e+1)
 	}
 	return out
 }
