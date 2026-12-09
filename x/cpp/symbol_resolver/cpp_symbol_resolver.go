@@ -312,6 +312,13 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if e.recv == nil && r.templateParamAtElem(fc, e.node, helper.BaseTypeName(e.name)) {
 			return nil
 		}
+		// 模板类型参数作为限定接收者（`D::Desc()`）：D 是未知类型，没有静态目标。
+		// 不产 CALL，避免退化为外部符号后命中其它文件的同名局部类型别名
+		// （如 `using D = ...;` 定义在无关函数体内）。
+		if e.form == formScoped && e.recv != nil && e.recv.form == formIdent &&
+			r.templateParamAtElem(fc, e.recv.node, e.recv.name) {
+			return nil
+		}
 		// 构造器调用（T(...) 临时对象）：解析到真实的构造器元素（带参数列表）。
 		// 无显式构造器（隐式构造器 / typedef）时返回 nil：不产指向不存在元素的 CALL。
 		// 限定名（ns::T(...)）必须按完整 QN 查类型，不能退回短名：否则
@@ -1739,7 +1746,7 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 			if scope == "" {
 				if entries, ok := fc.FindByShortName(name); ok {
 					for _, e := range entries {
-						if isTypeKind(e.Element.Kind) {
+						if isTypeKind(e.Element.Kind) && !isLocalScopeQN(e.Element.EnclosingQN) {
 							return e.Element
 						}
 					}
@@ -1775,7 +1782,7 @@ func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, 
 		}
 		if entries, ok := fc.FindByShortName(name); ok {
 			for _, e := range entries {
-				if isTypeKind(e.Element.Kind) {
+				if isTypeKind(e.Element.Kind) && !isLocalScopeQN(e.Element.EnclosingQN) {
 					return e.Element
 				}
 			}
@@ -1802,10 +1809,11 @@ func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, 
 			}
 		}
 	}
-	// 文件内短名优先（C 无 ns 时尤其重要）。
+	// 文件内短名优先（C 无 ns 时尤其重要）。函数内局部类型只在该函数内可见，
+	// 不能作为本文件全局短名命中（避免无关函数里的 `using D = ...` 污染）。
 	if entries, ok := fc.FindByShortName(name); ok {
 		for _, e := range entries {
-			if isTypeKind(e.Element.Kind) {
+			if isTypeKind(e.Element.Kind) && !isLocalScopeQN(e.Element.EnclosingQN) {
 				return e.Element
 			}
 		}
@@ -1822,8 +1830,9 @@ func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, 
 		}
 	}
 	// 全局短名（跨文件）。按 QN 排序，避免同名类型命中依赖注册顺序。
+	// 函数内局部类型不参与跨文件短名匹配。
 	for _, def := range sortedByQN(gc.FindByShortName(name)) {
-		if isTypeKind(def.Element.Kind) {
+		if isTypeKind(def.Element.Kind) && !isLocalScopeQN(def.Element.EnclosingQN) {
 			return def.Element
 		}
 	}

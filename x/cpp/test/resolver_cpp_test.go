@@ -1749,3 +1749,25 @@ func TestResolverCppTestMacroThis(t *testing.T) {
 		}
 	}
 }
+
+// TestResolverCppTemplateParamReceiver 模板类型参数作限定接收者（D::Desc()）：
+// D 是未知类型，不得命中其它文件无关函数体内的局部类型别名 D。
+func TestResolverCppTemplateParamReceiver(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/template_receiver", "*.h")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	for _, r := range ec.Relations {
+		if r.Type != model.Call || r.Target == nil {
+			continue
+		}
+		if strings.Contains(r.Target.QualifiedName, "other::UserData::set") {
+			t.Errorf("template param D resolved to unrelated local alias: %s -> %s",
+				r.Source.QualifiedName, r.Target.QualifiedName)
+		}
+		if strings.HasSuffix(r.Target.QualifiedName, "::D::Desc") ||
+			strings.HasSuffix(r.Target.QualifiedName, "::D::NegatedDesc") {
+			t.Errorf("template param D produced CALL: %s -> %s",
+				r.Source.QualifiedName, r.Target.QualifiedName)
+		}
+	}
+}
