@@ -1422,7 +1422,7 @@ func TestResolverCppBoundaryForms(t *testing.T) {
 			continue
 		}
 		switch r.Source.QualifiedName {
-		case "callFuncPtr(int (*))", "callMemberPtr(Svc*,int (*))":
+		case "callFuncPtr(int (*))", "callMemberPtr(Svc*,int (*))", "callFieldPtr(Hook*)":
 			t.Errorf("unexpected CALL from %s -> %s", r.Source.QualifiedName, r.Target.QualifiedName)
 		}
 		if strings.Contains(r.Target.QualifiedName, "->*") || strings.Contains(r.Target.QualifiedName, ".*") {

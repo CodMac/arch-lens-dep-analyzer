@@ -279,6 +279,24 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if elem := r.resolveExpr(gc, fc, e, wantFunc); elem != nil {
 			return elem
 		}
+		// 函数指针字段调用（hooks->deallocate(...)）：成员是字段而非方法，
+		// 间接调用没有静态函数目标，不产 CALL（与 fp() 约定一致），
+		// 否则会合成 `Type::field` 这类外部方法幻影。
+		// resolveFunc 返回 nil 后仍需在此拦截，否则下方兜底会把成员访问原文
+		// 拼成 `h::fn` 外部函数。
+		if e.recv != nil {
+			var recvType *model.CodeElement
+			if e.form == formScoped {
+				recvType = r.scopeReceiverType(gc, fc, e.recv)
+			} else {
+				recvType = r.memberReceiverType(gc, fc, e)
+			}
+			if recvType != nil && recvType.Kind != model.Namespace {
+				if f := r.lookupMember(gc, fc, recvType, e.name); f != nil && f.Kind == model.Field {
+					return nil
+				}
+			}
+		}
 		// 可调用对象（operator() 重载 / 函数指针变量）不建模为外部函数调用。
 		// 仅限非限定调用：限定调用（std::max(...)）按命名空间查找，局部同名
 		// 变量（如 `Dtype max = ...;`）不能遮蔽 `std::max`。
@@ -758,6 +776,11 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			// 不能退回全局短名，否则 `std::set` 会命中其它文件的同名方法。
 			if recvType.Kind == model.Namespace {
 				return r.lookupNamespaceFunc(gc, fc, recvType, e.name, call)
+			}
+			// 函数指针字段调用（hooks->deallocate(...)）：成员是字段而非方法，
+			// 间接调用没有静态函数目标，不产 CALL（与 fp() 约定一致）。
+			if f := r.lookupMember(gc, fc, recvType, e.name); f != nil && f.Kind == model.Field {
+				return nil
 			}
 			// 外部接收者类型：产外部方法。
 			return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))

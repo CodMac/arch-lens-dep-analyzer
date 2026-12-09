@@ -43,3 +43,12 @@ int autoVar() {
     auto s = makeSvc();
     return s.run();
 }
+
+/* 结构体函数指针字段调用：h->fn(1) 同样不产 CALL（间接调用无静态目标）。 */
+struct Hook {
+    void (*fn)(int);
+};
+
+void callFieldPtr(Hook *h) {
+    h->fn(1);
+}
