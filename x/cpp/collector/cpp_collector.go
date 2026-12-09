@@ -19,6 +19,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
@@ -174,6 +175,15 @@ type identified struct {
 
 // CollectDefinitions 从源文件收集符号定义并产出 FileContext。
 func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext, error) {
+	return c.collectDefinitions(src, nil)
+}
+
+// CollectDefinitionsTraced 是 CollectDefinitions 的计时版本（core.TracedCollector）。
+func (c *Collector) CollectDefinitionsTraced(src coreast.SourceFile, tr *profile.Trace) (core.FileContext, error) {
+	return c.collectDefinitions(src, tr)
+}
+
+func (c *Collector) collectDefinitions(src coreast.SourceFile, tr *profile.Trace) (core.FileContext, error) {
 	if src == nil || src.Root() == nil {
 		return nil, fmt.Errorf("empty source file")
 	}
@@ -184,7 +194,9 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	fCtx := cppctx.NewFileContext(path, root, &content)
 
 	// Step 0: 文件自身元素
+	end := tr.Sub("collect.file_elem")
 	c.initFileElem(fCtx)
+	end()
 
 	// 条件编译区间：由 Parser 的投影结果提供（AST 中已无 preproc_* 节点）。
 	//
@@ -206,25 +218,32 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	}
 
 	// Step 1: 顶层声明（#include）
+	end = tr.Sub("collect.top_level")
 	c.processTopLevelDeclarations(fCtx)
+	end()
 
 	// Step 2: 递归收集定义
+	end = tr.Sub("collect.definitions")
 	nameOccurrence := make(map[string]int)
 	c.collectBasicDefinitions(root, fCtx, "", "", nil, nameOccurrence)
+	end()
 
 	// Step 2b: 原始树补元素。投影树只保留每组一个分支，嵌套/其余分支的符号
 	// 不在其中；原始树保留 preproc_* 节点与全部分支体，可补齐。
 	// AddDefinition 按 QN+Kind 幂等，重复符号自动忽略。
 	// 条件标签无需切换：首遍的 Regions/Dropped 区间已覆盖全部分支。
 	var rawRoot coreast.Node
+	end = tr.Sub("collect.raw_tree")
 	if rp, ok := src.(interface{ RawRoot() coreast.Node }); ok {
 		rawRoot = rp.RawRoot()
 		if rawRoot != nil {
 			c.collectBasicDefinitions(rawRoot, fCtx, "", "", nil, make(map[string]int))
 		}
 	}
+	end()
 
 	// Step 2c: 分支回补。仅当原始树不可用（有 ERROR）时才有补充树。
+	end = tr.Sub("collect.alt_tree")
 	if ap, ok := src.(interface{ AltRoots() []coreast.Node }); ok {
 		for _, altRoot := range ap.AltRoots() {
 			if altRoot != nil {
@@ -232,14 +251,17 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 			}
 		}
 	}
+	end()
 
 	// Step 3: 元数据增强
+	end = tr.Sub("collect.enrich")
 	c.enrichMetadata(fCtx)
+	end()
 
 	// Step 4: 汇总命名空间列表（C++ 多 namespace）
-	c.collectNamespaces(fCtx)
-
 	// Step 5: 展示层字段（NamespaceQN / EnclosingQN / TypeQN）
+	end = tr.Sub("collect.summary")
+	c.collectNamespaces(fCtx)
 	c.fillDisplayFields(fCtx)
 
 	// Step 6: 暴露动作提取需要的全部语法树根节点。
@@ -257,6 +279,7 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 		}
 	}
 	fCtx.SetActionRoots(roots)
+	end()
 
 	c.releaseCondStack(fCtx.FilePath())
 	return fCtx, nil

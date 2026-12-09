@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
+	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 )
 
 // =============================================================================
@@ -40,12 +42,15 @@ func (s *CollectorStage) Concurrent() bool { return true }
 // 符号的解析结果会随调度抖动（同一份代码每次分析可能不同）。排序注册使结果可复现。
 func (s *CollectorStage) Execute(ec *EngineContext) error {
 	absRoot, _ := filepath.Abs(ec.Config.RootPath)
+	stageStart := time.Now()
 
 	// 可选预扫：语言实现可基于完整文件集构建跨文件只读索引
 	// （如 C/C++ 的 include 图与宏表），在并行解析前完成一次。
 	var prep core.ParsePreparation
 	if preparer, ok := ec.Impl.Parser.(core.ParsePreparer); ok {
+		prepStart := time.Now()
 		p, err := preparer.Prepare(absRoot, ec.Config.FilePaths)
+		ec.Profiler.AddStageSub("collector", "collector.prepare", time.Since(prepStart))
 		if err != nil {
 			return err
 		}
@@ -57,36 +62,46 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 
 	err := s.scheduler.Run(ec.Config.FilePaths, func(path string, p core.Parser) error {
 		relPath := relPathOf(absRoot, path)
-		start := time.Now()
+		taskStart := time.Now()
+		queueWait := taskStart.Sub(stageStart)
+		tr := ec.Profiler.FileTrace(relPath)
 
 		if prep != nil {
 			if consumer, ok := p.(core.ParsePreparationConsumer); ok {
 				consumer.SetParsePreparation(prep)
 			}
 		}
-		src, err := p.ParseFile(path)
+		parseStart := time.Now()
+		src, err := parseWithTrace(p, path, tr)
+		parseDur := time.Since(parseStart)
 		if err != nil {
-			ec.markFileFailure(relPath, "collector", err, time.Since(start))
+			ec.markFileFailure(relPath, "collector", err, time.Since(taskStart))
+			ec.Profiler.Flush(tr, parseDur, 0, 0, queueWait)
 			if ec.Config.BestEffort {
 				return nil
 			}
 			return err
 		}
 
-		fc, err := ec.Impl.Collector.CollectDefinitions(src)
+		collectStart := time.Now()
+		fc, err := collectWithTrace(ec.Impl.Collector, src, tr)
+		collectDur := time.Since(collectStart)
 		if err != nil {
-			ec.markFileFailure(relPath, "collector", err, time.Since(start))
+			ec.markFileFailure(relPath, "collector", err, time.Since(taskStart))
+			ec.Profiler.Flush(tr, parseDur, collectDur, 0, queueWait)
 			if ec.Config.BestEffort {
 				return nil
 			}
 			return err
 		}
 		normalizeFilePath(fc, relPath)
+		tr.SetElements(len(fc.Definitions()))
 
 		mu.Lock()
 		pending = append(pending, collectedFile{relPath: relPath, fc: fc})
 		mu.Unlock()
-		ec.markFileSuccess(relPath, len(fc.Definitions()), time.Since(start))
+		ec.markFileSuccess(relPath, len(fc.Definitions()), parseDur+collectDur)
+		ec.Profiler.Flush(tr, parseDur, collectDur, 0, queueWait)
 		return nil
 	})
 
@@ -95,6 +110,7 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 
 	// 注册前基于全量定义做一次跨文件归一化（语言可选能力）。
 	// 必须在注册前完成，索引键才会按归一化后的 Kind 建立。
+	normStart := time.Now()
 	if norm, ok := ec.Impl.Collector.(core.PostCollectNormalizer); ok {
 		var all []*core.DefinitionEntry
 		for _, c := range pending {
@@ -102,11 +118,38 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 		}
 		norm.NormalizeDefinitions(all)
 	}
+	ec.Profiler.AddStageSub("collector", "collector.normalize", time.Since(normStart))
 
+	regStart := time.Now()
 	for _, c := range pending {
 		ec.GC.RegisterFileContext(c.fc)
 	}
+	ec.Profiler.AddStageSub("collector", "collector.register", time.Since(regStart))
 	return err
+}
+
+// parseWithTrace 优先走 TracedParser，未实现时退回普通解析。
+func parseWithTrace(p core.Parser, path string, tr *profile.Trace) (coreast.SourceFile, error) {
+	if tp, ok := p.(core.TracedParser); ok {
+		return tp.ParseFileTraced(path, tr)
+	}
+	return p.ParseFile(path)
+}
+
+// collectWithTrace 优先走 TracedCollector，未实现时退回普通收集。
+func collectWithTrace(c core.Collector, src coreast.SourceFile, tr *profile.Trace) (core.FileContext, error) {
+	if tc, ok := c.(core.TracedCollector); ok {
+		return tc.CollectDefinitionsTraced(src, tr)
+	}
+	return c.CollectDefinitions(src)
+}
+
+// extractWithTrace 优先走 TracedExtractor，未实现时退回普通提取。
+func extractWithTrace(e core.Extractor, relPath string, gc core.GlobalContext, tr *profile.Trace) ([]*model.DependencyRelation, error) {
+	if te, ok := e.(core.TracedExtractor); ok {
+		return te.ExtractTraced(relPath, gc, tr)
+	}
+	return e.Extract(relPath, gc)
 }
 
 // collectedFile 是并行收集阶段暂存的文件上下文，待排序后统一注册。
@@ -200,6 +243,7 @@ func (s *ExtractorStage) Concurrent() bool { return true }
 // Execute 并行提取关系。
 func (s *ExtractorStage) Execute(ec *EngineContext) error {
 	absRoot, _ := filepath.Abs(ec.Config.RootPath)
+	stageStart := time.Now()
 	var mu sync.Mutex
 
 	err := s.scheduler.Run(ec.Config.FilePaths, func(path string, p core.Parser) error {
@@ -209,10 +253,15 @@ func (s *ExtractorStage) Execute(ec *EngineContext) error {
 			return nil
 		}
 
-		start := time.Now()
-		rels, err := ec.Impl.Extractor.Extract(relPath, ec.GC)
+		taskStart := time.Now()
+		queueWait := taskStart.Sub(stageStart)
+		tr := ec.Profiler.FileTrace(relPath)
+		extractStart := time.Now()
+		rels, err := extractWithTrace(ec.Impl.Extractor, relPath, ec.GC, tr)
+		extractDur := time.Since(extractStart)
 		if err != nil {
-			ec.markFileStageError(relPath, "extractor", err, time.Since(start))
+			ec.markFileStageError(relPath, "extractor", err, extractDur)
+			ec.Profiler.Flush(tr, 0, 0, extractDur, queueWait)
 			if ec.Config.BestEffort {
 				return nil
 			}
@@ -223,6 +272,9 @@ func (s *ExtractorStage) Execute(ec *EngineContext) error {
 		ec.Relations = append(ec.Relations, rels...)
 		mu.Unlock()
 		ec.markFileRelations(relPath, len(rels))
+		ec.markFileExtracted(relPath, extractDur)
+		tr.SetRelations(len(rels))
+		ec.Profiler.Flush(tr, 0, 0, extractDur, queueWait)
 		return nil
 	})
 
@@ -313,7 +365,13 @@ func RunDefault(cfg Config, parserFn func() (core.Parser, error)) (*EngineContex
 	}
 
 	pipeline := NewDefaultPipeline(cfg.Concurrency, parserFn)
-	if err := pipeline.Run(ec); err != nil {
+	cpuStart, _ := profile.ProcessCPU()
+	start := time.Now()
+	err = pipeline.Run(ec)
+	wall := time.Since(start)
+	cpu, _ := profile.ProcessCPU()
+	ec.Profiler.SetPipeline(wall, cpu-cpuStart)
+	if err != nil {
 		// 返回已填充的上下文，供调用方导出已完成部分与失败清单。
 		return ec, err
 	}

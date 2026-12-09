@@ -104,13 +104,28 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 ./arch-lens-dep-analyzer -path ./my-project -lang java -level 1 -out-dir ./result
 ```
 
-输出：
+输出目录布局（`-out-dir` 未指定时默认为 `<源码根>/.archlen`）：
 
-- `<out-dir>/element.jsonl` 与 `<out-dir>/relation_{type}.jsonl`：元素与关系。
-- `<out-dir>/scan_files.jsonl`：参与扫描的候选文件。
-- `<out-dir>/scan_succeeded.jsonl`：解析并收集成功的文件（含元素数、关系数、耗时）。
-- `<out-dir>/scan_failed.jsonl`：失败文件（含失败阶段与错误信息）。
-- `<out-dir>/analysis_summary.json`：任务概览（配置、文件/元素/关系计数、各阶段耗时、状态）。
+```
+<out-dir>/
+├── result/     # 分析结果
+│   ├── element.jsonl
+│   └── relation_{type}.jsonl
+├── profile/    # 耗时诊断（仅 -profile）
+│   └── profile_files.jsonl
+└── summary/    # 运行概览与扫描清单
+    ├── analysis_summary.json
+    ├── scan_files.jsonl
+    ├── scan_succeeded.jsonl
+    └── scan_failed.jsonl
+```
+
+- `result/`：元素与关系。
+- `summary/scan_files.jsonl`：参与扫描的候选文件。
+- `summary/scan_succeeded.jsonl`：成功文件（含元素数、关系数、`collect_ms`/`extract_ms`/`duration_ms`）。
+- `summary/scan_failed.jsonl`：失败文件（含失败阶段与错误信息）。
+- `summary/analysis_summary.json`：任务概览（配置、文件/元素/关系计数、各阶段耗时、状态）。
+- `profile/profile_files.jsonl`：每文件耗时明细（仅 `-profile` 时生成）。
 
 #### 2. 核心参数说明
 
@@ -121,8 +136,9 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 | `-level` | `1` | **过滤等级**：0(Raw), 1(Balanced), 2(Pure) |
 | `-jobs` | CPU 核数 | 并发执行的任务数 |
 | `-filter` | `.*\.<lang>$` | 文件过滤正则（默认按语言扩展名） |
-| `-out-dir` | `./output` | 输出目录 |
+| `-out-dir` | `<源码根>/.archlen` | 输出根目录（其下自动创建 `result/profile/summary`） |
 | `-strict` | `false` | 任一文件失败即返回非零退出码；默认 best-effort（跳过失败文件继续分析） |
+| `-profile` | `false` | 采集阶段/子步骤/文件级耗时与 CPU、IO 指标，输出到 summary 与 `profile_files.jsonl` |
 
 ---
 
@@ -139,6 +155,7 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 | [languages/java.md](docs/languages/java.md) | Java 语言实现边界：能力清单、语法糖支持、已知限制 |
 | [roadmap.md](docs/roadmap.md) | 语言支持路标：现状矩阵、分阶段规划、范围边界 |
 | [testing.md](docs/testing.md) | 测试体系：三层单测 + 黄金回归集 |
+| [performance.md](docs/performance.md) | 耗时统计：分阶段/子步骤/文件级指标与判读方法 |
 | [qn-format.md](docs/qn-format.md) | QN 格式规范：各元素 QN 形态、消歧规则、边界情况 |
 
 ---

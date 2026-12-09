@@ -17,6 +17,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/engine"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/output"
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	_ "github.com/CodMac/arch-lens-dep-analyzer/x/cpp"  // 注册 C/C++ 语言实现
 	_ "github.com/CodMac/arch-lens-dep-analyzer/x/java" // 注册 Java 语言实现
 )
@@ -30,6 +31,7 @@ type Config struct {
 	OutDir      string
 	FilterLevel int
 	Strict      bool
+	Profile     bool
 }
 
 func main() {
@@ -41,33 +43,39 @@ func main() {
 func run() int {
 	cfg := parseFlags()
 	totalStart := time.Now()
+	totalCPUStart, _ := profile.ProcessCPU()
 
-	// 1. 扫描文件
+	absRoot, outRoot := resolveOutRoot(cfg.SourcePath, cfg.OutDir)
+	resultExp := output.NewExporter(filepath.Join(outRoot, output.DirResult))
+	profileExp := output.NewExporter(filepath.Join(outRoot, output.DirProfile))
+	summaryExp := output.NewExporter(filepath.Join(outRoot, output.DirSummary))
+
+	// 1. 扫描文件（排除输出子树，避免把上次输出当源码）。
+	scanCPUStart, _ := profile.ProcessCPU()
 	stepStart := time.Now()
 	fmt.Fprintf(os.Stderr, "[1/4] 🔍 正在扫描目录: %s\n", cfg.SourcePath)
-	files, effectiveFilter, scanErrs, err := scanFiles(cfg.SourcePath, cfg.Filter, cfg.Lang)
+	files, effectiveFilter, scanErrs, err := scanFiles(cfg.SourcePath, cfg.Filter, cfg.Lang, outRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 扫描文件失败: %v\n", err)
 		return 1
 	}
 	scanDur := time.Since(stepStart)
+	scanCPU, _ := profile.ProcessCPU()
 	fmt.Fprintf(os.Stderr, "    找到 %d 个候选文件 (耗时: %v)\n", len(files), scanDur.Round(time.Millisecond))
 
-	absRoot, _ := filepath.Abs(cfg.SourcePath)
 	relFiles := make([]string, 0, len(files))
 	for _, f := range files {
 		relFiles = append(relFiles, relPathOf(absRoot, f))
 	}
-	exporter := output.NewExporter(cfg.OutDir)
-	if err := exporter.ExportFileList(output.FileScanFiles, relFiles); err != nil {
+	if err := summaryExp.ExportFileList(output.FileScanFiles, relFiles); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 写入扫描清单失败: %v\n", err)
 		return 1
 	}
 
 	if len(files) == 0 {
 		fmt.Fprintf(os.Stderr, "❌ 没有找到待分析的源文件: 路径 %s 下无匹配文件\n", cfg.SourcePath)
-		_ = exporter.ExportFileOutcomes(nil, scanErrs)
-		_ = writeReport(cfg, effectiveFilter, nil, len(files), 0, len(scanErrs), scanDur, totalStart, time.Now(), "failed", fmt.Errorf("没有找到待分析的源文件"))
+		_ = summaryExp.ExportFileOutcomes(nil, scanErrs)
+		_ = writeReport(summaryExp, cfg, effectiveFilter, nil, len(files), 0, len(scanErrs), scanDur, totalStart, time.Now(), "failed", fmt.Errorf("没有找到待分析的源文件"))
 		return 1
 	}
 
@@ -77,8 +85,8 @@ func run() int {
 	impl, err := core.Get(core.Language(cfg.Lang))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 获取语言实现失败: %v\n", err)
-		_ = exporter.ExportFileOutcomes(nil, scanErrs)
-		_ = writeReport(cfg, effectiveFilter, nil, len(files), 0, len(scanErrs), scanDur, totalStart, time.Now(), "failed", err)
+		_ = summaryExp.ExportFileOutcomes(nil, scanErrs)
+		_ = writeReport(summaryExp, cfg, effectiveFilter, nil, len(files), 0, len(scanErrs), scanDur, totalStart, time.Now(), "failed", err)
 		return 1
 	}
 
@@ -89,6 +97,7 @@ func run() int {
 		Concurrency: cfg.Jobs,
 		FilterLevel: core.FilterLevel(cfg.FilterLevel),
 		BestEffort:  !cfg.Strict,
+		Profile:     cfg.Profile,
 	}, func() (core.Parser, error) {
 		return impl.Parser.NewParser(), nil
 	})
@@ -100,29 +109,45 @@ func run() int {
 		}
 		failed = append(failed, scanErrs...)
 		sort.Slice(failed, func(i, j int) bool { return failed[i].Path < failed[j].Path })
-		_ = exporter.ExportFileOutcomes(succeeded, failed)
-		_ = writeReport(cfg, effectiveFilter, ec, len(files), len(succeeded), len(failed), scanDur, totalStart, time.Now(), "failed", err)
+		_ = summaryExp.ExportFileOutcomes(succeeded, failed)
+		_ = writeReport(summaryExp, cfg, effectiveFilter, ec, len(files), len(succeeded), len(failed), scanDur, totalStart, time.Now(), "failed", err)
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "    分析完成 (耗时: %v)\n", time.Since(stepStart).Round(time.Millisecond))
+	ec.Profiler.AddStage("scan", scanDur, scanCPU-scanCPUStart)
 
 	// 3. 执行导出逻辑
+	exportCPUStart, _ := profile.ProcessCPU()
 	stepStart = time.Now()
 	fmt.Fprintf(os.Stderr, "[3/4] 💾 正在写入结果文件...\n")
-	ecCount, relCount, err := runExport(cfg, ec)
+	ecCount, relCount, err := runExport(resultExp, ec)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 导出失败: %v\n", err)
-		_ = exporter.ExportFileOutcomes(nil, scanErrs)
-		_ = writeReport(cfg, effectiveFilter, ec, len(files), 0, len(scanErrs), scanDur, totalStart, time.Now(), "failed", err)
+		_ = summaryExp.ExportFileOutcomes(nil, scanErrs)
+		_ = writeReport(summaryExp, cfg, effectiveFilter, ec, len(files), 0, len(scanErrs), scanDur, totalStart, time.Now(), "failed", err)
 		return 1
 	}
+	exportCPU, _ := profile.ProcessCPU()
+	ec.Profiler.AddStage("export", time.Since(stepStart), exportCPU-exportCPUStart)
 	fmt.Fprintf(os.Stderr, "    ✅ 完成: 导出实体=%d, 最终关系=%d (耗时: %v)\n", ecCount, relCount, time.Since(stepStart).Round(time.Millisecond))
+
+	// 耗时报告：总 wall/CPU 覆盖 scan+analyze+export。
+	if cfg.Profile {
+		totalCPU, _ := profile.ProcessCPU()
+		ec.Profiler.SetPipeline(time.Since(totalStart), totalCPU-totalCPUStart)
+		if rep := ec.Profiler.Report(cfg.Jobs); rep != nil {
+			if err := profileExp.ExportProfileFiles(rep.Files); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠️  写入耗时明细失败: %v\n", err)
+			}
+			fmt.Fprint(os.Stderr, rep.Text())
+		}
+	}
 
 	// 4. 文件清单与任务概览
 	succeeded, failed := splitOutcomes(ec.FileOutcomes())
 	failed = append(failed, scanErrs...)
 	sort.Slice(failed, func(i, j int) bool { return failed[i].Path < failed[j].Path })
-	if err := exporter.ExportFileOutcomes(succeeded, failed); err != nil {
+	if err := summaryExp.ExportFileOutcomes(succeeded, failed); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 写入文件清单失败: %v\n", err)
 		return 1
 	}
@@ -133,7 +158,7 @@ func run() int {
 	case len(failed) > 0:
 		status = "partial"
 	}
-	if err := writeReport(cfg, effectiveFilter, ec, len(files), len(succeeded), len(failed), scanDur, totalStart, time.Now(), status, nil); err != nil {
+	if err := writeReport(summaryExp, cfg, effectiveFilter, ec, len(files), len(succeeded), len(failed), scanDur, totalStart, time.Now(), status, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 写入任务概览失败: %v\n", err)
 		return 1
 	}
@@ -160,20 +185,16 @@ func parseFlags() Config {
 	flag.StringVar(&c.SourcePath, "path", ".", "源码根路径")
 	flag.StringVar(&c.Filter, "filter", "", "文件过滤正则")
 	flag.IntVar(&c.Jobs, "jobs", runtime.NumCPU(), "并发数")
-	flag.StringVar(&c.OutDir, "out-dir", "./output", "输出目录")
+	flag.StringVar(&c.OutDir, "out-dir", "", "输出根目录（默认 <源码根>/.archlen）")
 	flag.IntVar(&c.FilterLevel, "level", 1, "过滤等级: 0(Raw), 1(Balanced), 2(Pure)")
 	flag.BoolVar(&c.Strict, "strict", false, "任一文件失败即返回非零退出码（默认 best-effort）")
+	flag.BoolVar(&c.Profile, "profile", false, "采集阶段/子步骤/文件级耗时与 CPU、IO 指标")
 	flag.Parse()
 	return c
 }
 
-// runExport 将分析结果以 JSONL 导出到输出目录。
-func runExport(cfg Config, ec *engine.EngineContext) (int, int, error) {
-	if err := os.MkdirAll(cfg.OutDir, 0755); err != nil {
-		return 0, 0, err
-	}
-
-	exporter := output.NewExporter(cfg.OutDir)
+// runExport 将分析结果以 JSONL 导出到 result 目录。
+func runExport(exporter *output.Exporter, ec *engine.EngineContext) (int, int, error) {
 	rels := ec.Relations
 
 	// 元素列表：GlobalContext 的全部定义。
@@ -199,7 +220,7 @@ func splitOutcomes(outcomes []engine.FileOutcome) (succeeded, failed []engine.Fi
 }
 
 // writeReport 组装并写出 analysis_summary.json。
-func writeReport(cfg Config, filter string, ec *engine.EngineContext, candidate, succeeded, failed int,
+func writeReport(exporter *output.Exporter, cfg Config, filter string, ec *engine.EngineContext, candidate, succeeded, failed int,
 	scanDur time.Duration, started, finished time.Time, status string, runErr error) error {
 	s := engine.RunSummary{
 		SchemaVersion:   1,
@@ -222,6 +243,7 @@ func writeReport(cfg Config, filter string, ec *engine.EngineContext, candidate,
 	s.Stages = append(s.Stages, engine.StageTiming{Name: "scan", DurationMS: scanDur.Milliseconds()})
 	if ec != nil {
 		s.Stages = append(s.Stages, ec.StageTimings...)
+		s.Profile = ec.Profiler.Report(cfg.Jobs)
 		defs := ec.GC.Definitions()
 		s.Elements = len(defs)
 		for _, def := range defs {
@@ -236,13 +258,31 @@ func writeReport(cfg Config, filter string, ec *engine.EngineContext, candidate,
 			}
 		}
 	}
-	return output.NewExporter(cfg.OutDir).ExportSummary(s)
+	return exporter.ExportSummary(s)
+}
+
+// resolveOutRoot 解析输出根目录：
+//   - 未指定 outDir 时默认 <源码根>/.archlen（源码根为文件时取其所在目录）；
+//   - 指定时按绝对路径使用。
+//
+// 返回（绝对源码根, 绝对输出根）。
+func resolveOutRoot(sourcePath, outDir string) (absRoot, outRoot string) {
+	absRoot, _ = filepath.Abs(sourcePath)
+	if info, err := os.Stat(absRoot); err == nil && !info.IsDir() {
+		absRoot = filepath.Dir(absRoot)
+	}
+	if outDir == "" {
+		return absRoot, filepath.Join(absRoot, output.DefaultRootName)
+	}
+	outRoot, _ = filepath.Abs(outDir)
+	return absRoot, outRoot
 }
 
 // scanFiles 按正则过滤扫描目录下的源文件。
 // 未指定 filter 时，按语言的扩展名列表生成默认正则（多扩展名语言如 C/C++ 需一次匹配多个扩展名）。
+// excludeRoot 非空时跳过该子树（默认输出目录位于源码根内，避免把上次输出当源码）。
 // 返回实际使用的 filter 与遍历过程中的路径错误（不中断扫描）。
-func scanFiles(rootPath, filter, lang string) ([]string, string, []engine.FileOutcome, error) {
+func scanFiles(rootPath, filter, lang, excludeRoot string) ([]string, string, []engine.FileOutcome, error) {
 	if filter == "" {
 		exts, ok := langExtensions[lang]
 		if !ok {
@@ -261,6 +301,10 @@ func scanFiles(rootPath, filter, lang string) ([]string, string, []engine.FileOu
 	}
 
 	absRoot, _ := filepath.Abs(rootPath)
+	// 输出根等于源码根时不能排除，否则会跳过全部文件。
+	if excludeRoot == absRoot {
+		excludeRoot = ""
+	}
 
 	var files []string
 	var scanErrs []engine.FileOutcome
@@ -277,6 +321,9 @@ func scanFiles(rootPath, filter, lang string) ([]string, string, []engine.FileOu
 				Error: err.Error(),
 			})
 			return nil
+		}
+		if excludeRoot != "" && path == excludeRoot && info.IsDir() {
+			return filepath.SkipDir
 		}
 		if !info.IsDir() && re.MatchString(path) {
 			files = append(files, path)

@@ -9,6 +9,19 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 )
 
+// 默认输出根目录名与子目录布局。
+//
+//	<out-root>/.archlen/
+//	  result/   元素与关系
+//	  profile/  耗时明细
+//	  summary/  运行概览与扫描清单
+const (
+	DefaultRootName = ".archlen"
+	DirResult       = "result"
+	DirProfile      = "profile"
+	DirSummary      = "summary"
+)
+
 // Exporter 负责将分析结果以 JSONL 写入指定输出目录。
 type Exporter struct {
 	OutDir string

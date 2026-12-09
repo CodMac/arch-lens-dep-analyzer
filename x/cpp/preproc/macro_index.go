@@ -2,12 +2,13 @@ package preproc
 
 import (
 	"bytes"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 )
 
 // MacroKind 宏种类。
@@ -129,7 +130,7 @@ func BuildMacroIndex(root string, files []string) *MacroIndex {
 
 	events := make(map[string][]macroEvent, len(norm))
 	for _, f := range norm {
-		content, err := os.ReadFile(f)
+		content, err := profile.ReadFile(f)
 		if err != nil {
 			continue
 		}

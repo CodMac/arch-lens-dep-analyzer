@@ -3,6 +3,8 @@ package engine
 import (
 	"fmt"
 	"time"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 )
 
 // Stage 表示流水线中的一个处理阶段。
@@ -38,9 +40,13 @@ func (p *Pipeline) AddStage(s Stage) *Pipeline {
 // Run 按序执行全部阶段。
 func (p *Pipeline) Run(ec *EngineContext) error {
 	for _, s := range p.stages {
+		cpuStart, _ := profile.ProcessCPU()
 		start := time.Now()
 		err := s.Execute(ec)
-		ec.RecordStageDuration(s.Name(), time.Since(start))
+		wall := time.Since(start)
+		cpu, _ := profile.ProcessCPU()
+		ec.RecordStageDuration(s.Name(), wall)
+		ec.Profiler.AddStage(s.Name(), wall, cpu-cpuStart)
 		if err != nil {
 			return fmt.Errorf("stage %q failed: %w", s.Name(), err)
 		}

@@ -2,13 +2,14 @@ package cpp
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	cppast "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -45,11 +46,23 @@ func (p *cppParser) SetParsePreparation(prep core.ParsePreparation) {
 
 // ParseFile 解析指定路径的 C/C++ 源文件。
 func (p *cppParser) ParseFile(path string) (coreast.SourceFile, error) {
-	content, err := os.ReadFile(path)
+	content, err := profile.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return p.parseBytes(path, content)
+	return p.parseBytes(path, content, nil)
+}
+
+// ParseFileTraced 是 ParseFile 的计时版本（core.TracedParser）。
+func (p *cppParser) ParseFileTraced(path string, tr *profile.Trace) (coreast.SourceFile, error) {
+	readStart := time.Now()
+	content, err := profile.ReadFile(path)
+	tr.AddRead(time.Since(readStart))
+	if err != nil {
+		return nil, err
+	}
+	tr.SetBytes(int64(len(content)))
+	return p.parseBytes(path, content, tr)
 }
 
 // parseBytes 解析源码字节内容。
@@ -57,14 +70,20 @@ func (p *cppParser) ParseFile(path string) (coreast.SourceFile, error) {
 //   - .c / .h 纯 C 优先用 c grammar（cpp 是 C 超集，.h 默认 cpp 以兼容 C++ 头文件，
 //     但纯 C 项目 .c 用 c grammar 可获得与源语言一致的 AST）
 //   - .cpp/.hpp/.cc/.cxx 用 cpp grammar
-func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile, error) {
+func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (coreast.SourceFile, error) {
+	parses := 0
+	defer func() { tr.SetParseCount(parses) }()
+
 	// 换行归一化：避免 CRLF/LF 检出差异传导到 AST 文本与 Mores 原文。
+	end := tr.Sub("parse.eol")
 	content = core.NormalizeEOL(content)
+	end()
 	// 解析用源码：消除 tree-sitter C++ grammar 的「宏调用 + 换行 + <<」歧义，
 	// 以及类外析构定义中析构名后的模板实参歧义。
 	// 归一化只替换空白字节，等长，故字节偏移对原始 content 仍然有效。
 	// 另置空多行宏定义体内的注释，避免 preproc_arg 在注释处提前结束、
 	// 把宏体剩余部分解析成幻影声明。
+	end = tr.Sub("parse.macro_norm")
 	parseContent := preproc.NormalizeMacroComments(content)
 	// #pragma 行置空：pragma 出现在函数参数/成员初始化列表中间时会让
 	// tree-sitter 劈裂语法结构（如把构造函数体当成 namespace 结束）。
@@ -73,6 +92,7 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 		parseContent = normalizeShiftCalls(parseContent)
 		parseContent = normalizeDestructorTemplateArgs(parseContent)
 	}
+	end()
 	lang := sitter.NewLanguage(languageForPath(path))
 	if err := p.parser.SetLanguage(lang); err != nil {
 		return nil, err
@@ -88,12 +108,14 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 
 	// 条件编译投影：把未选中的 #if 分支按字节置空格（等长），
 	// 避免预处理分支劈裂语法结构导致 root-level ERROR。
+	end = tr.Sub("parse.project")
 	proj := preproc.ProjectWithOptions(parseContent, preproc.Options{
 		Pass:         preproc.PassFirst,
 		KeepIncludes: true,
 		Macros:       macros,
 		GlobalMacros: global,
 	})
+	end()
 
 	// 原始树：始终解析一次。
 	//   - 用于退化检测（替代 projDegraded 内部的二次解析）
@@ -101,13 +123,19 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 	//     保留全部分支体，rawTree 即「全分支树」，供 Collector/Extractor 补齐
 	//   - 需做与投影树相同的类型注解宏归一化，否则 `struct GTEST_API_ Foo`
 	//     会被解析成函数，产生错误元素（两棵树必须同口径）
+	end = tr.Sub("parse.raw")
 	rawSrc := preproc.NormalizeMacrosWith(parseContent, macros, global)
 	rawTree := p.parser.Parse(rawSrc, nil)
+	parses++
+	end()
 	if rawTree == nil {
 		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
 	}
 
+	end = tr.Sub("parse.projected")
 	tree := p.parser.Parse(proj.Source, nil)
+	parses++
+	end()
 	if tree == nil {
 		rawTree.Close()
 		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
@@ -150,7 +178,11 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 				Macros:       macros,
 				GlobalMacros: global,
 			})
+			end = tr.Sub("parse.alt")
 			altTree := p.parser.Parse(alt.Source, nil)
+			parses++
+			end()
+			tr.Count("parse.alt")
 			spans := diffRegionSpans(alt.Regions, proj.Regions)
 			if altTree == nil {
 				continue
@@ -178,7 +210,11 @@ func (p *cppParser) parseBytes(path string, content []byte) (coreast.SourceFile,
 					Macros:       macros,
 					GlobalMacros: global,
 				})
+				end = tr.Sub("parse.alt")
 				altTree := p.parser.Parse(alt.Source, nil)
+				parses++
+				end()
+				tr.Count("parse.alt")
 				spans := diffRegionSpans(alt.Regions, proj.Regions)
 				if altTree == nil {
 					continue

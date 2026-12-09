@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/engine"
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 )
 
 // 报告文件名（与 element.jsonl / relation_*.jsonl 同目录）。
@@ -15,6 +16,7 @@ const (
 	FileScanSucceeded = "scan_succeeded.jsonl"
 	FileScanFailed    = "scan_failed.jsonl"
 	FileSummary       = "analysis_summary.json"
+	FileProfileFiles  = "profile_files.jsonl"
 )
 
 // filePathRecord 是文件清单的单行记录。
@@ -49,6 +51,18 @@ func (e *Exporter) ExportFileOutcomes(succeeded, failed []engine.FileOutcome) er
 	return e.writeJSONL(FileScanFailed, func(w *JSONLWriter) error {
 		for _, o := range failed {
 			if err := w.Write(o); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ExportProfileFiles 写出每文件的耗时明细（-profile 时）。
+func (e *Exporter) ExportProfileFiles(files []profile.FileSample) error {
+	return e.writeJSONL(FileProfileFiles, func(w *JSONLWriter) error {
+		for _, f := range files {
+			if err := w.Write(f); err != nil {
 				return err
 			}
 		}

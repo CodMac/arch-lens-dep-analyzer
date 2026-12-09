@@ -11,6 +11,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
+	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
@@ -37,17 +38,34 @@ func (e *Extractor) resolveTypeAt(gc core.GlobalContext, fCtx core.FileContext, 
 
 // Extract 提取指定文件（相对路径）的全部依赖关系。
 func (e *Extractor) Extract(relPath string, gc core.GlobalContext) ([]*model.DependencyRelation, error) {
+	return e.extract(relPath, gc, nil)
+}
+
+// ExtractTraced 是 Extract 的计时版本（core.TracedExtractor）。
+func (e *Extractor) ExtractTraced(relPath string, gc core.GlobalContext, tr *profile.Trace) ([]*model.DependencyRelation, error) {
+	return e.extract(relPath, gc, tr)
+}
+
+func (e *Extractor) extract(relPath string, gc core.GlobalContext, tr *profile.Trace) ([]*model.DependencyRelation, error) {
 	fCtx, ok := gc.FileContext(relPath)
 	if !ok {
 		return nil, fmt.Errorf("file context not found: %s", relPath)
 	}
 
 	var rels []*model.DependencyRelation
+	end := tr.Sub("extract.hierarchy")
 	rels = append(rels, e.extractHierarchy(fCtx, gc)...)
+	end()
+	end = tr.Sub("extract.structural")
 	rels = append(rels, e.extractStructural(fCtx, gc)...)
+	end()
+	end = tr.Sub("extract.actions")
 	actionRels := e.extractActions(fCtx, gc)
+	end()
 	rels = append(rels, actionRels...)
+	end = tr.Sub("extract.capture")
 	rels = append(rels, deriveCaptures(actionRels)...)
+	end()
 	return rels, nil
 }
 
