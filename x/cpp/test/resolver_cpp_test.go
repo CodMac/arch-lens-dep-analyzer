@@ -1836,3 +1836,16 @@ func TestResolverCppAutoLambda(t *testing.T) {
 		t.Errorf("expected s.size() -> std::string::size")
 	}
 }
+
+// TestResolverCppAliasContainer 容器别名的模板实参恢复：
+// using Items = std::vector<Item> 的 items[0].content.size() 应解析为
+// std::string::size，而不是裸 size。
+func TestResolverCppAliasContainer(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/alias_container", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "ac::use(const Items&)" &&
+			r.Target.QualifiedName == "std::string::size"
+	})
+}

@@ -1265,7 +1265,32 @@ func (r *SymbolResolver) rawTypeTextOf(gc core.GlobalContext, fc core.FileContex
 		}
 		return ""
 	case formIdent, formMember, formScoped:
-		return declaredTypeWithArgs(r.resolveValue(gc, fc, e))
+		v := r.resolveValue(gc, fc, e)
+		raw := declaredTypeWithArgs(v)
+		// 容器别名（using Items = std::vector<Item>）的 type_with_qn 只保留
+		// 展开后的容器名，模板实参丢失；用源码别名原文找到别名元素，
+		// 回退到其 underlying 原文恢复元素类型。
+		if raw != "" && !strings.Contains(raw, "<") {
+			names := []string{raw}
+			if v != nil && v.Extra != nil {
+				for _, key := range []string{constants.VariableRawType, constants.FieldRawType} {
+					if n, ok := v.Extra.Mores[key].(string); ok && n != "" && n != raw {
+						names = append(names, n)
+					}
+				}
+			}
+			for _, name := range names {
+				base := helper.BaseTypeName(name)
+				if t := r.lookupTypeAt(gc, fc, e.node, base); t != nil &&
+					t.Kind == model.Type && t.Extra != nil {
+					if u, ok := t.Extra.Mores[constants.TypeUnderlying].(string); ok &&
+						strings.Contains(u, "<") {
+						return u
+					}
+				}
+			}
+		}
+		return raw
 	case formText:
 		return e.text
 	}
