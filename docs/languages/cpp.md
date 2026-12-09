@@ -145,7 +145,7 @@ per-TU 可见性由 `core.FileVisibility` 提供：`x/cpp/context` 的 `VisibleD
 
 - **单参数函数类型**：唯一参数是「返回 `Y`、接收 `a,b` 的函数类型」——参数类型是具名类型（`type_identifier`/`qualified_identifier`/`template_type`）且带**非空** `abstract_function_declarator`。
 - **单参数裸名**：`T x(a);` 的唯一参数是裸 `type_identifier` 或 `qualified_identifier`（无声明器），实为用值 `a` 构造 `x`（如 `std::ifstream f(file);`、`vector<mwSize> dims(num_axes);`、`vector<float> window(E::NUM);`）。仅在**块作用域**成立，且声明类型必须是具名类型。`qualified_identifier` 与裸 `type_identifier` 一样无法从语法上区分「值」与「类型」，按既有启发式一律视为值。
-- **多参数裸名/函数调用**：`T x(a, b, c);` / `T x(f(), y);` 的每个参数是裸 `type_identifier`/`qualified_identifier`，或是「函数调用形态」——`type_identifier`/`qualified_identifier`/`template_type` + `abstract_function_declarator`（`f()` 被解析为「返回 `f` 的函数类型参数」）。调用表达式不可能是参数类型，故一律按值处理。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
+- **多参数裸名/函数调用/下标**：`T x(a, b, c);` / `T x(f(), y);` / `T x(a[i]);` 的每个参数是裸 `type_identifier`/`qualified_identifier`，或是「函数调用形态」——`type_identifier`/`qualified_identifier`/`template_type` + `abstract_function_declarator`（`f()` 被解析为「返回 `f` 的函数类型参数」），或是「下标形态」——同前缀 + `abstract_array_declarator`（`a[i]` 被解析为「`a` 的数组类型参数」，实为下标表达式）。调用/下标表达式不可能是参数类型，故一律按值处理。仅在**块作用域**成立（文件/类作用域的同形写法是函数原型），且声明类型必须是具名类型（`void f(Foo, Bar);` 的 `void` 被排除）。
 
 - Collector 在 `declaration` 中把此类声明器重分类为 `VARIABLE`；`decl_type` 只取基类型，不含初始化器文本。类体内不允许括号初始化成员，故 `field_declaration` 不重分类。
 - Extractor 为同一形态产出构造器/被调者的 `CALL`（`cpp.rel.ast_kind=vexing_init`）与各实参的 `USE`；多参数形态按栈对象构造解析真实构造器元素（无显式构造器时不产 CALL）。函数调用形态的实参（`f()`）产出 `CALL f` 而非 `USE f`。
@@ -460,6 +460,7 @@ type expr struct {
 6. **命名空间接收者只在目标命名空间子树内查找**：`ns::f` / `ns::v` 先查精确 QN，再查 QN 前缀为 `ns::` 的候选（覆盖 inline namespace），**不回退全局短名**。否则源码内存在 `namespace std`（gtest 等）时，`std::set` 会命中其它文件的同名方法（如 `testing::internal::ThreadLocal::set`）。
 7. **限定名的构造器兜底按完整 QN 查类型**：`ns::T(...)` 用 `ns::T` 查类型，不能用短名 `T`；否则 `std::string` 会命中其它文件的同名类型（如 `testing::internal::string`），再因无构造器返回 nil，吞掉本应产出的外部函数兜底（`using std::string;` 的 USE 因此丢失）。
 8. **无作用域枚举的枚举项注入直接外层作用域**：`enum Brew { CPU };` 的 `CPU` 同时可写作 `Class::CPU`（`Brew` 非 `enum class`）。成员查找在精确 QN 未命中后，检查「直接外层作用域为当前类型/命名空间、且 `cpp.enum.is_scoped != true`」的嵌套枚举项；`enum class` 的枚举项不注入。
+9. **局部作用域不跨文件回退**：作用域链中函数/方法/块/Lambda 等局部作用域（QN 含 `(`）内的名字只在本文件可见。`lookupScopedSymbol` / `lookupLocalVariable` / `lookupTypeAt` / `lookupScopedFunc` 在局部作用域只查本文件定义，不做全局 QN 回退；否则两个文件各自定义的 `main` 共享 QN，会命中其它文件的局部变量（如 `main::block$1::datum`）。类/命名空间作用域仍允许跨文件查找（类外定义成员）。
 
 **重载选择**：候选集按「类型优先、个数兜底」挑选。
 

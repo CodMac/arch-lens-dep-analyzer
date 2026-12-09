@@ -563,7 +563,9 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 //     E::NUM 解析为 qualified_identifier（值可为枚举常量/静态成员等）；
 //   - 函数调用实参：`T x(f(), y);` 的 `f()` 被 tree-sitter 解析为
 //     「返回 f、无参」的函数类型参数（type_identifier + abstract_function_declarator），
-//     `f(a)` 同理。调用表达式不可能是参数类型，故按值处理。
+//     `f(a)` 同理。调用表达式不可能是参数类型，故按值处理；
+//   - 下标实参：`T x(a[i]);` 的 `a[i]` 被解析为 type_identifier + abstract_array_declarator，
+//     语义是下标表达式而非数组类型参数，按值处理。
 func isVexingValueArg(p coreast.Node) bool {
 	switch p.NamedChildCount() {
 	case 1:
@@ -580,7 +582,8 @@ func isVexingValueArg(p coreast.Node) bool {
 			return false
 		}
 		for i := 0; i < p.NamedChildCount(); i++ {
-			if ch := p.NamedChild(i); ch != nil && ch.Kind() == "abstract_function_declarator" {
+			if ch := p.NamedChild(i); ch != nil &&
+				(ch.Kind() == "abstract_function_declarator" || ch.Kind() == "abstract_array_declarator") {
 				return true
 			}
 		}

@@ -896,6 +896,12 @@ func TestCollectorCppVariable(t *testing.T) {
 	AssertMores(t, gc, "call_arg_user(int)::cah", constants.VariableRawType, "CallArgHolder")
 	AssertMores(t, gc, "call_arg_user(int)::cah", constants.VariableDeclType, "CallArgHolder")
 
+	// 单参数下标实参 most vexing parse：T x(a[i]); 实为变量构造，不是函数声明
+	AssertDef(t, gc, "subscript_user(char**)::sh", model.Variable)
+	AssertNoKind(t, gc, "subscript_user(char**)::sh", model.FunctionDecl)
+	AssertMores(t, gc, "subscript_user(char**)::sh", constants.VariableRawType, "SubscriptHolder")
+	AssertMores(t, gc, "subscript_user(char**)::sh", constants.VariableDeclType, "SubscriptHolder")
+
 	// 结构化绑定：每个绑定名各产一个变量
 	AssertDef(t, gc, "var_user(int)::sb_first", model.Variable)
 	AssertDef(t, gc, "var_user(int)::sb_second", model.Variable)
@@ -2638,6 +2644,11 @@ var cppElementInventory = map[string][]string{
 		"FUNCTION|call_arg_user(int)|collector/cpp/variable/var.cpp",
 		"VARIABLE|call_arg_user(int)::count|collector/cpp/variable/var.cpp",
 		"VARIABLE|call_arg_user(int)::cah|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|SubscriptHolder::SubscriptHolder(int)|collector/cpp/variable/var.cpp",
+		"STRUCT|SubscriptHolder|collector/cpp/variable/var.cpp",
+		"FUNCTION|subscript_user(char**)|collector/cpp/variable/var.cpp",
+		"VARIABLE|subscript_user(char**)::argv|collector/cpp/variable/var.cpp",
+		"VARIABLE|subscript_user(char**)::sh|collector/cpp/variable/var.cpp",
 		"SCOPE_BLOCK|var_user(int)::block$1|collector/cpp/variable/var.cpp",
 		"STRUCT|Holder|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_aligned|collector/cpp/variable/var.cpp",

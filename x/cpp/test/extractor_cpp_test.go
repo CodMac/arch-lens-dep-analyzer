@@ -1345,3 +1345,24 @@ func TestExtractorCppCondDupDefinition(t *testing.T) {
 		t.Errorf("PARAMETER(setup -> int) count = %d, want 2 (decl + one definition, not per branch)", paramCount)
 	}
 }
+
+// TestExtractorCppLocalVarCrossFile 验证局部变量查找不跨文件回退：
+// 两个文件各自定义 main(int,char**)，a.cpp 在 main 作用域声明 datum、在 for 块内使用；
+// 不得命中 b.cpp 中同 QN 的 main::block$1::datum。
+func TestExtractorCppLocalVarCrossFile(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/local_var_cross_file", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	const aPath = "resolver/cpp/local_var_cross_file/a.cpp"
+	rel := FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use &&
+			r.Source.Path == aPath &&
+			r.Target.Name == "datum"
+	})
+	if rel.Target.Path != aPath {
+		t.Fatalf("USE datum target path = %q, want %q", rel.Target.Path, aPath)
+	}
+	if rel.Target.QualifiedName != "main(int,char**)::datum" {
+		t.Fatalf("USE datum target QN = %q, want main(int,char**)::datum", rel.Target.QualifiedName)
+	}
+}

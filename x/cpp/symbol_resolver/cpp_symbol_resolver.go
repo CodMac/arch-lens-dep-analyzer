@@ -1684,6 +1684,10 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 					}
 				}
 			}
+			// 局部作用域内的类型只在本文件可见，不能跨文件按 QN 回退。
+			if isLocalScopeQN(scope) {
+				continue
+			}
 			for _, entry := range gc.FindAllByQualifiedName(qn) {
 				if isTypeKind(entry.Element.Kind) {
 					return entry.Element
@@ -2066,6 +2070,13 @@ func enclosingScope(fc core.FileContext, node coreast.Node) *model.CodeElement {
 	return best
 }
 
+// isLocalScopeQN 判断作用域 QN 是否为函数/方法/块/lambda 等局部作用域。
+// 局部作用域内的名字只在本文件可见，不能跨文件按 QN 回退（不同文件的同名
+// 函数如 main 会共享 QN，跨文件回退会命中其它文件的局部变量）。
+func isLocalScopeQN(scope string) bool {
+	return strings.Contains(scope, "(")
+}
+
 // lookupLocalVariable 仅沿词法作用域链查找局部变量（不跨文件、不查全局短名）。
 // 用于判定「被调用者其实是局部可调用对象」，避免误产外部函数。
 func (r *SymbolResolver) lookupLocalVariable(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string) *model.CodeElement {
@@ -2075,6 +2086,9 @@ func (r *SymbolResolver) lookupLocalVariable(gc core.GlobalContext, fc core.File
 			if e.Element.Kind == model.Variable {
 				return e.Element
 			}
+		}
+		if isLocalScopeQN(scope) {
+			continue
 		}
 		qn := helper.BuildQN(scope, name)
 		for _, entry := range gc.FindAllByQualifiedName(qn) {
@@ -2104,6 +2118,12 @@ func (r *SymbolResolver) lookupScopedSymbol(gc core.GlobalContext, fc core.FileC
 			case model.Variable, model.Field, model.EnumConstant:
 				return e.Element
 			}
+		}
+		// 局部作用域（函数/方法/块/lambda）内的名字只在本文件可见，不能跨文件
+		// 按 QN 回退：不同文件的同名函数（如 main）会共享 QN，跨文件回退会命中
+		// 其它文件的局部变量（如两个文件各自 main 里的 datum）。
+		if isLocalScopeQN(scope) {
+			continue
 		}
 		for _, entry := range gc.FindAllByQualifiedName(qn) {
 			switch entry.Element.Kind {
@@ -2250,6 +2270,10 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 			if e := r.pickOverload(gc, fc, localFuncs, call); e != nil {
 				return e.Element
 			}
+		}
+		// 局部作用域内不能跨文件按 QN 回退（不同文件的同名函数共享 QN）。
+		if isLocalScopeQN(scope) {
+			continue
 		}
 		qn := helper.BuildQN(scope, name)
 		if entries, ok := gc.FindOverloadCandidates(qn); ok {

@@ -97,3 +97,9 @@ int call_arg_source();
 void call_arg_user(int count) {
     CallArgHolder cah(call_arg_source(), count);
 }
+
+/* 单参数下标实参 most vexing parse：T x(a[i]); 实为变量构造 */
+struct SubscriptHolder { SubscriptHolder(int); };
+void subscript_user(char** argv) {
+    SubscriptHolder sh(argv[1]);
+}
