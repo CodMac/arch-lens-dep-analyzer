@@ -1849,3 +1849,15 @@ func TestResolverCppAliasContainer(t *testing.T) {
 			r.Target.QualifiedName == "std::string::size"
 	})
 }
+
+// TestResolverCppRangeForAuto range-for 的 auto 循环变量按容器元素类型推导：
+// item.content.size() → std::string::size。
+func TestResolverCppRangeForAuto(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/range_for_auto", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "rf::use(const std::vector&)::block$1" &&
+			r.Target.QualifiedName == "std::string::size"
+	})
+}

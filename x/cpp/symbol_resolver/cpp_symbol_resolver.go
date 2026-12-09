@@ -1476,6 +1476,14 @@ func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.Fi
 	if entry.Node.EndByte() > len(src) {
 		return nil
 	}
+	// range-for 循环变量（for (const auto &x : items)）没有初始化器：
+	// 元素类型由被遍历容器的元素类型决定。
+	if entry.Node.Kind() == "for_range_loop" {
+		if right := entry.Node.ChildByFieldName("right"); right != nil {
+			return r.elementTypeOf(gc, fc, r.normalize(right, src))
+		}
+		return nil
+	}
 	init := initializerNodeOf(entry.Node, v.Name, src)
 	if init == nil {
 		return nil
