@@ -470,10 +470,14 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 
 	target := e.lookupTypeQN(gc, fCtx, qn, tparams)
 	if target == nil {
+		// typedef 展开为基本类型（`typedef int cJSON_bool;` 的 cJSON_bool）时，
+		// qn 是 int 而 raw 仍是别名。此时回退按 raw 解析可命中别名元素，
+		// 不能把基本类型当外部符号产 TYPE_ARG（会丢失对别名的依赖并产生噪音）。
+		primitiveQN := qn != "" && e.resolver.IsPrimitive(helper.BaseTypeName(qn))
 		// Binder 已解析出 QN 但源码集内无定义（外部符号，如 caffe.pb.h 不在源码集）：
 		// 保留该 QN 作为外部符号，不能用原始短名重新解析（会丢掉命名空间）。
 		// qn==raw 时说明未做归一化（基本类型/未解析短名），仍走原文解析。
-		if qn != "" && qn != raw && !strings.Contains(qn, " ") {
+		if qn != "" && qn != raw && !strings.Contains(qn, " ") && !primitiveQN {
 			target = helper.NewExternalElement(model.Class, helper.BaseTypeName(qn), qn)
 		} else {
 			target = e.resolveTypeAt(gc, fCtx, node, raw)

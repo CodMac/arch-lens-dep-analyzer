@@ -908,6 +908,8 @@ func TestExtractorCppTypedefDependency(t *testing.T) {
 		{"TdAlias", "TdBase"},
 		{"TdBoxFoo", "TdBox"},
 		{"TdBoxFoo", "TdFoo"},
+		// typedef 展开为基本类型时仍依赖别名本身，不能退化为外部 int。
+		{"g_count_alias", "TdCount"},
 	} {
 		src, tgt := tc.src, tc.tgt
 		FindRel(t, rels, func(r *model.DependencyRelation) bool {

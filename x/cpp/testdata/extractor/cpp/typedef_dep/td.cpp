@@ -18,3 +18,6 @@ typedef TdBox<TdFoo> TdBoxFoo;
 typedef struct {
     int x;
 } TdAnon;
+
+typedef int TdCount;
+TdCount g_count_alias;
