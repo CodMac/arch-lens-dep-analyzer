@@ -2,15 +2,16 @@
 
 **Arch-Lens-Dep-Analyzer** 是一款基于 **tree-sitter** 的多语言静态架构依赖分析引擎。它读取源码文件，解析出代码元素（类、方法、字段、变量等）及其之间的依赖关系（调用、创建、使用、赋值、继承、实现、泛型、闭包捕获等），以 JSONL 形式输出，用于架构可视化、依赖审计与演化追踪。
 
-设计文档位于 [docs/](docs/overview.md)，含架构、数据模型、流水线、动作解析、测试体系与语言扩展等专题。
+当前已支持 **Java** 与 **C/C++** 两类语言实现（C 与 C++ 共用同一套 SPI 链），设计文档位于 [docs/](docs/overview.md)，含架构、数据模型、流水线、动作解析、测试体系与语言扩展等专题。
 
 ---
 
 ## 核心能力
 
-* **15 类依赖关系**：Contain / Import / Extend / Implement / Call / Create / Assign / Use / Capture / TypeArg / Parameter / Return / Throw / Annotation / Cast，经 `Mores` 字典提供细粒度元数据（见[数据模型速查](#依赖关系速查)）。
+* **16 类依赖关系**：Contain / Import / Extend / Implement / Friend / Call / Create / Assign / Use / Capture / TypeArg / Parameter / Return / Throw / Annotation / Cast，经 `Mores` 字典提供细粒度元数据（见[数据模型速查](#依赖关系速查)）。其中 Annotation 为 Java 专属，Friend 为 C++ 专属。
 * **多阶段消解管线**：Collector → Binder → Extractor → Linker → NoiseFilter 五阶段，阶段间经 `EngineContext` 传递数据，Collector / Extractor 文件级并行（见 [pipeline.md](docs/pipeline.md)）。
 * **三段式动作解析**：NodeContextResolver → ExpressionSegmenter → ChainResolver，从 AST 动作节点推导目标符号，含继承链回溯、重载打分、泛型元素传播与断链兜底（见 [action-resolution.md](docs/action-resolution.md)）。
+* **C/C++ 统一实现**：C 与 C++ 共用 `x/cpp/`，Parser 按扩展名选 grammar；支持声明/定义双元素与 `ImplLink` 配对、条件编译全分支保留、函数指针字段（方法槽 + 间接调用）、类外/跨文件定义、命名空间/模板/运算符重载（见 [languages/cpp.md](docs/languages/cpp.md)）。
 * **闭包捕获**：Lambda / 匿名类对外部变量的捕获（`capture_depth`、`is_effectively_final`）。
 * **语法糖合成**：Record 组件/访问器/构造器、枚举 `values()`/`valueOf()`、Lombok 系列（`@Data`/`@Builder`/`@Slf4j` 等）。
 * **SPI 多语言扩展**：core 定义契约、各语言经注册表接入（见 [language-extension.md](docs/language-extension.md)）。
@@ -51,6 +52,7 @@ Collector → Binder → Extractor → Linker → NoiseFilter
 | **Import** | 源码级导入依赖 |
 | **Extend** | 类/接口继承、匿名类实现接口 |
 | **Implement** | 类实现接口 |
+| **Friend** | C++ 友元：类授予类/函数访问权限 |
 | **Call** | 方法调用、构造函数、方法引用 |
 | **Create** | 对象实例化、数组创建 |
 | **Assign** | 变量赋值、复合赋值、自增减 |
@@ -67,10 +69,12 @@ Collector → Binder → Extractor → Linker → NoiseFilter
 
 ## 语言支持
 
-| 语言 | 状态 | 说明 |
-| --- | --- | --- |
-| Java | ✅ 已落地 | 15 类关系 + 语法糖，能力边界见 [languages/java.md](docs/languages/java.md) |
-| Go | 🚧 已声明未实现 | `core` 已有 `LangGo` 常量，`x/go/` 尚未落地，推进计划见 [roadmap.md](docs/roadmap.md) |
+| 语言 | 状态 | 默认扩展名 | 说明 |
+| --- | --- | --- | --- |
+| Java | ✅ 已落地 | `.java` | 15 类关系 + 语法糖，能力边界见 [languages/java.md](docs/languages/java.md) |
+| C | ✅ 已落地 | `.c` / `.h` | 与 C++ 共用 `x/cpp/`，注册为 `core.LangC` |
+| C++ | ✅ 已落地 | `.cpp` / `.hpp` / `.cc` / `.cxx` / `.h` | 全部 SPI + 声明/定义配对、条件编译、函数指针方法槽，能力边界见 [languages/cpp.md](docs/languages/cpp.md) |
+| Go | 🚧 已声明未实现 | `.go` | `core` 已有 `LangGo` 常量，`x/go/` 尚未落地，推进计划见 [roadmap.md](docs/roadmap.md) |
 
 ---
 
@@ -101,7 +105,11 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 分析指定目录，并将结果导出为可供后续处理的 `jsonl` 格式：
 
 ```bash
+# Java
 ./arch-lens-dep-analyzer -path ./my-project -lang java -level 1 -out-dir ./result
+
+# C/C++（C 用 -lang c；C++ 用 -lang cpp）
+./arch-lens-dep-analyzer -path ./my-cpp-project -lang cpp -level 1 -out-dir ./result
 ```
 
 输出目录布局（`-out-dir` 未指定时默认为 `<源码根>/.archlen`）：
@@ -131,11 +139,11 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-lang` | `java` | 分析的目标语言 |
+| `-lang` | `java` | 分析的目标语言：`java` / `c` / `cpp`（`cpp` 覆盖 C++ 常见扩展名） |
 | `-path` | `.` | 源码根路径 |
 | `-level` | `1` | **过滤等级**：0(Raw), 1(Balanced), 2(Pure) |
 | `-jobs` | CPU 核数 | 并发执行的任务数 |
-| `-filter` | `.*\.<lang>$` | 文件过滤正则（默认按语言扩展名） |
+| `-filter` | 按 `-lang` 扩展名生成 | 文件过滤正则（如 `cpp`：`.*\.(\.cpp|\.hpp|\.cc|\.cxx|\.h)$`） |
 | `-exclude` | 空 | 排除文件/目录的正则，匹配相对源码根的 `/` 路径（如 `src/gtest/`） |
 | `-out-dir` | `<源码根>/.archlen` | 输出根目录（其下自动创建 `result/profile/summary`） |
 | `-strict` | `false` | 任一文件失败即返回非零退出码；默认 best-effort（跳过失败文件继续分析） |
@@ -154,6 +162,7 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 | [action-resolution.md](docs/action-resolution.md) | 三段式动作解析：Context → Segment → Chain |
 | [language-extension.md](docs/language-extension.md) | 语言扩展 SPI：注册表、接入新语言的步骤 |
 | [languages/java.md](docs/languages/java.md) | Java 语言实现边界：能力清单、语法糖支持、已知限制 |
+| [languages/cpp.md](docs/languages/cpp.md) | C/C++ 语言实现边界：元素/关系覆盖、声明-实现配对、条件编译、已知限制 |
 | [roadmap.md](docs/roadmap.md) | 语言支持路标：现状矩阵、分阶段规划、范围边界 |
 | [testing.md](docs/testing.md) | 测试体系：三层单测 + 黄金回归集 |
 | [performance.md](docs/performance.md) | 耗时统计：分阶段/子步骤/文件级指标与判读方法 |
@@ -172,17 +181,22 @@ go test ./...
 # 仅 Java 层
 go test ./x/java/...
 
-# Java 三层 + e2e 测试
+# 仅 C/C++ 层（C 与 C++ 共用 x/cpp）
+go test ./x/cpp/...
+
+# 语言三层 + e2e 测试
 go test ./x/java/test/...
+go test ./x/cpp/test/...
 
 # 更新 e2e 黄金快照
 go test ./x/java/test -run TestE2EGolden -update
+go test ./x/cpp/test -run TestE2EGolden -update
 ```
 
 ---
 
 ## 贡献与许可
 
-* 欢迎提交 PR 增加新语言支持（如 Go, C++, Python），接入步骤见 [language-extension.md](docs/language-extension.md)。
-* 如果你发现了特定的 Java 语法糖未能解析，请提交 Issue 并附带代码片段。
+* 欢迎提交 PR 增加新语言支持（如 Go, Python），接入步骤见 [language-extension.md](docs/language-extension.md)。
+* 如果你发现特定 Java 语法糖或 C/C++ 语法结构未能解析，请提交 Issue 并附带代码片段。
 * 本项目基于 **MIT License** 开源。
