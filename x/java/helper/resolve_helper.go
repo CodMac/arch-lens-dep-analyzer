@@ -180,6 +180,128 @@ func resolveDottedNestedType(gc core.GlobalContext, fc core.FileContext, symbol 
 	return nil
 }
 
+// ResolveTypeStrictScoped 在类型位置按词法嵌套作用域优先解析短名，再回退到
+// ResolveTypeStrict。用于继承（extends/implements）等「声明所在作用域」语义：
+// 短名应优先命中声明所在类型的外层类型（JLS 作用域），而非全局首个同名类型。
+//   - scopeStart：声明所在类型的外层类型 QN；对顶层类型即其包名。
+//   - 单类型导入（非通配符）按 JLS §7.5.1 遮蔽作用域查找，直接走严格解析。
+func ResolveTypeStrictScoped(gc core.GlobalContext, fc core.FileContext, scopeStart, raw string) *model.CodeElement {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	simple := Clean(raw)
+	if simple != "" {
+		// 点分嵌套名（A.B / A.B.C）：外层 A 可能本身来自继承的成员类型
+		// （如子类实现 RestClient.RequestHeadersSpec.Convertible... 时，
+		// RequestHeadersSpec 是父接口 RestClient 的成员类型）。先按作用域
+		// 解析首段，再拼剩余后缀。
+		if idx := strings.Index(simple, "."); idx > 0 {
+			if outer := resolveSimpleScoped(gc, fc, scopeStart, simple[:idx]); outer != nil {
+				if def, ok := gc.FindByQualifiedName(outer.QualifiedName + simple[idx:]); ok && IsTypeKind(def.Element.Kind) {
+					return def.Element
+				}
+			}
+		} else if elem := resolveSimpleScoped(gc, fc, scopeStart, simple); elem != nil {
+			return elem
+		}
+	}
+	return ResolveTypeStrict(gc, fc, raw)
+}
+
+// resolveSimpleScoped 在声明所在外层类型链上解析简单类型名：
+// 先查词法作用域内的成员类型，再查继承自父类/接口的成员类型。
+// 存在同名单类型导入时不做作用域解析（JLS §7.5.1 导入优先）。
+func resolveSimpleScoped(gc core.GlobalContext, fc core.FileContext, scopeStart, simple string) *model.CodeElement {
+	if simple == "" || strings.Contains(simple, ".") || hasSingleTypeImport(fc, simple) {
+		return nil
+	}
+	visited := make(map[string]bool)
+	for scope := scopeStart; scope != ""; {
+		if !visited[scope] {
+			visited[scope] = true
+			// 1. 词法作用域内的成员类型（含自身嵌套、外层类型嵌套）。
+			if entry, ok := gc.FindByQualifiedName(scope + "." + simple); ok && IsTypeKind(entry.Element.Kind) {
+				return entry.Element
+			}
+			// 2. 继承的成员类型：子类可按简单名引用父类/接口中声明的嵌套类型
+			//    （如 Child extends Base 内 `class Inner extends Nested`，Nested
+			//    声明在 Base 中）。仅查词法链会漏掉这类目标，退化为外部裸名后
+			//    被噪声过滤，导致 EXTEND/IMPLEMENT 缺失。
+			if owner, ok := gc.FindByQualifiedName(scope); ok && IsTypeKind(owner.Element.Kind) {
+				if elem := findInheritedMemberType(gc, fc, owner.Element, simple, make(map[string]bool)); elem != nil {
+					return elem
+				}
+			}
+		}
+		parent, ok := gc.FindByQualifiedName(scope)
+		if !ok || parent.Element.Kind == model.Package {
+			break
+		}
+		scope = parent.ParentQN
+	}
+	return nil
+}
+
+// findInheritedMemberType 在 owner 的父类/接口继承链上查找名为 simple 的成员类型。
+// 用于解析子类中以简单名引用的父类嵌套类型（Java 成员类型可被继承）。
+// 继承父类型用 ResolveInheritanceParent 解析（按父类型声明文件 import 解析，跨包可靠）。
+func findInheritedMemberType(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement, simple string, visited map[string]bool) *model.CodeElement {
+	if owner == nil || owner.Extra == nil {
+		return nil
+	}
+	key := owner.QualifiedName
+	if key == "" || visited[key] {
+		return nil
+	}
+	visited[key] = true
+
+	mores := owner.Extra.Mores
+	var supers []string
+	if owner.Kind == model.Interface {
+		if itfs, ok := mores[constants.InterfaceImplementedInterfaces].([]string); ok {
+			supers = append(supers, itfs...)
+		}
+	} else {
+		if sc, ok := mores[constants.ClassSuperClass].(string); ok && sc != "" {
+			supers = append(supers, sc)
+		}
+		if itfs, ok := mores[constants.ClassImplementedInterfaces].([]string); ok {
+			supers = append(supers, itfs...)
+		}
+	}
+
+	for _, name := range supers {
+		for _, parentDef := range ResolveInheritanceParent(gc, fc, owner, Clean(name)) {
+			parent := parentDef.Element
+			if parent == nil || !IsTypeKind(parent.Kind) {
+				continue
+			}
+			if def, ok := gc.FindByQualifiedName(parent.QualifiedName + "." + simple); ok && IsTypeKind(def.Element.Kind) {
+				return def.Element
+			}
+			if elem := findInheritedMemberType(gc, fc, parent, simple, visited); elem != nil {
+				return elem
+			}
+		}
+	}
+	return nil
+}
+
+// hasSingleTypeImport 判断文件是否存在指定短名的非通配符单类型导入。
+func hasSingleTypeImport(fc core.FileContext, shortName string) bool {
+	imps, ok := fc.Imports()[shortName]
+	if !ok {
+		return false
+	}
+	for _, imp := range imps {
+		if !imp.BoolAttr(constants.ImportAttrIsWildcard) {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolveTypeStrict 是类型位置的统一解析入口：只返回类型类元素。
 // 基本类型产 PRIMITIVE 元素；符号表未命中时产外部类型（有 import 用 import
 // 包前缀，否则归 <external>），与 ResolveType 的外部兜底口径一致。

@@ -223,31 +223,36 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 		if entry.Element.Location != nil {
 			varRow = entry.Element.Location.StartLine
 		}
+		// 3. 在容器范围内找「包含变量声明行」的最内层 block。
+		// 不能只看容器的直接子 block：switch 箭头规则（case X -> { ... }）等
+		// 块嵌套在容器内部的更深层，若统一挂到容器的直接子块（如外层 if 体块），
+		// 多个 case 的局部同名变量会坍缩成同一 QN（重复 CONTAIN 且元素丢失）。
+		cStart, cEnd := int(containerNode.StartPoint().Row)+1, int(containerNode.EndPoint().Row)+1
+		var best *core.DefinitionEntry
+		bestSpan := 1 << 30
 		var fallback *core.DefinitionEntry
-		for i := 0; i < containerNode.ChildCount(); i++ {
-			child := containerNode.Child(i)
-			// 只有当子节点是 block，且不是变量自身的定义节点时才处理
-			if child.Kind() != "block" {
+		for _, bDef := range blocks {
+			loc := bDef.Element.Location
+			if loc == nil {
 				continue
 			}
-
-			// 3. 在已采集的定义中，通过 Location 匹配找到对应的 block 实体
-			for _, bDef := range blocks {
-				if helper.MatchLocation(child, bDef.Element) {
-					if fallback == nil {
-						fallback = bDef
-					}
-					if varRow >= 0 {
-						sp, ep := child.StartPoint(), child.EndPoint()
-						if varRow >= int(sp.Row)+1 && varRow <= int(ep.Row)+1 {
-							// 4. 变量声明行落在该 block 内：优先重定位到此 block
-							entry.ParentQN = bDef.Element.QualifiedName
-							entry.Element.QualifiedName = c.resolver.BuildQualifiedName(bDef.Element.QualifiedName, entry.Element.Name)
-							goto nextVariable
-						}
-					}
+			if loc.StartLine < cStart || loc.EndLine > cEnd {
+				continue
+			}
+			if fallback == nil {
+				fallback = bDef
+			}
+			if varRow >= 0 && varRow >= loc.StartLine && varRow <= loc.EndLine {
+				if span := loc.EndLine - loc.StartLine; span < bestSpan {
+					bestSpan, best = span, bDef
 				}
 			}
+		}
+		if best != nil {
+			// 4. 变量声明行落在该 block 内：重定位到最内层包含它的 block。
+			entry.ParentQN = best.Element.QualifiedName
+			entry.Element.QualifiedName = c.resolver.BuildQualifiedName(best.Element.QualifiedName, entry.Element.Name)
+			continue
 		}
 
 		// 5. 无 block 包含变量声明行：回退到第一个 block（try-with-resources/catch/for 头/instanceof 模式变量）
@@ -255,7 +260,6 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 			entry.ParentQN = fallback.Element.QualifiedName
 			entry.Element.QualifiedName = c.resolver.BuildQualifiedName(fallback.Element.QualifiedName, entry.Element.Name)
 		}
-	nextVariable:
 	}
 }
 
@@ -358,9 +362,25 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, p
 		// 隐式 public static final，收集为 Field 供 Type.CONST 静态访问解析。
 		kind = model.Field
 		names = c.extractAllVariableNames(node, fCtx.SourceBytes())
-	case "local_variable_declaration", "formal_parameter", "spread_parameter", "resource", "catch_formal_parameter":
+	case "local_variable_declaration", "formal_parameter", "spread_parameter", "catch_formal_parameter":
 		kind = model.Variable
 		names = c.extractAllVariableNames(node, fCtx.SourceBytes())
+	case "resource":
+		// try-with-resources 有两种形态：
+		//   1. 声明新变量 `try (BufferedReader br = ...)` -> variable_declarator；
+		//   2. 复用既有变量 `try (in)` / `try (in; out)` -> 裸 identifier（无 declarator）。
+		// 形态 2 若只取 variable_declarator 会得到空名字，产出 QN 以 "." 结尾的
+		// 非法 VARIABLE 元素（多资源时还因全局索引去重而丢失）。此处直接取 identifier。
+		kind = model.Variable
+		names = c.extractAllVariableNames(node, fCtx.SourceBytes())
+		if len(names) == 0 {
+			if ident := helper.FindNamedChildOfType(node, "identifier"); ident != nil {
+				names = []string{helper.GetNodeContent(ident, *fCtx.SourceBytes())}
+			} else {
+				// 字段访问形态（try (this.res)）不是声明，不产元素。
+				kind = ""
+			}
+		}
 	case "enhanced_for_statement", "instanceof_expression":
 		if nameNode := node.ChildByFieldName("name"); nameNode != nil {
 			kind = model.Variable

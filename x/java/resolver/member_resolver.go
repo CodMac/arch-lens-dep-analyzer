@@ -80,6 +80,16 @@ func (mr *MemberResolver) collectMethodCandidates(container *model.CodeElement, 
 				}
 			}
 		}
+
+		// 递归父接口（接口 extends 接口，Mores 键与类的 implements 不同）。
+		// 缺此分支时接口接收者无法解析父接口中声明的方法。
+		if itfs, ok := elem.Extra.Mores[constants.InterfaceImplementedInterfaces].([]string); ok {
+			for _, itf := range itfs {
+				if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(itf)); len(parents) > 0 {
+					visit(parents[0].Element)
+				}
+			}
+		}
 	}
 
 	visit(container)
@@ -120,10 +130,17 @@ func (mr *MemberResolver) resolveFromInheritance(elem *model.CodeElement, symbol
 	if itfs, ok := elem.Extra.Mores[constants.ClassImplementedInterfaces].([]string); ok {
 		supers = append(supers, itfs...)
 	}
+	if itfs, ok := elem.Extra.Mores[constants.InterfaceImplementedInterfaces].([]string); ok {
+		supers = append(supers, itfs...)
+	}
 
 	for _, rawSuper := range supers {
-		cleanSuper := strings.Split(rawSuper, "<")[0]
-		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, cleanSuper); len(parents) > 0 {
+		// 父接口名可能带泛型实参（如 Iterable<T>），解析前剥离。旧代码对超类做
+		// strings.Split("<")[0]，接口分支未剥离，带泛型实参的父接口会解析失败。
+		if idx := strings.Index(rawSuper, "<"); idx >= 0 {
+			rawSuper = rawSuper[:idx]
+		}
+		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, rawSuper); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := mr.gc.BuildQualifiedName(parent.QualifiedName, symbol)
 			if entry, ok := mr.gc.FindByQualifiedName(targetQN); ok {

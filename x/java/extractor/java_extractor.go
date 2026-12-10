@@ -110,14 +110,14 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 		// --- 1. 处理 Class (Extend/Implement) ---
 		if elem.Kind == model.Class {
 			if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
-				target := helper.ResolveTypeStrict(gc, fCtx, sc)
+				target := helper.ResolveTypeStrictScoped(gc, fCtx, entry.ParentQN, sc)
 				if target != nil {
 					rels = append(rels, &model.DependencyRelation{Type: model.Extend, Source: elem, Target: target})
 				}
 			}
 			if impls, ok := elem.Extra.Mores[constants.ClassImplementedInterfaces].([]string); ok {
 				for _, implName := range impls {
-					target := helper.ResolveTypeStrict(gc, fCtx, implName)
+					target := helper.ResolveTypeStrictScoped(gc, fCtx, entry.ParentQN, implName)
 					if target != nil {
 						rels = append(rels, &model.DependencyRelation{Type: model.Implement, Source: elem, Target: target})
 					}
@@ -126,7 +126,7 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 		}
 		if elem.Kind == model.AnonymousClass {
 			if ac, ok := elem.Extra.Mores[constants.AnonymousClassType].(string); ok && ac != "" {
-				target := helper.ResolveTypeStrict(gc, fCtx, ac)
+				target := helper.ResolveTypeStrictScoped(gc, fCtx, entry.ParentQN, ac)
 				if target == nil {
 					continue
 				}
@@ -145,7 +145,7 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 		if elem.Kind == model.Interface {
 			if impls, ok := elem.Extra.Mores[constants.InterfaceImplementedInterfaces].([]string); ok {
 				for _, implName := range impls {
-					target := helper.ResolveTypeStrict(gc, fCtx, implName)
+					target := helper.ResolveTypeStrictScoped(gc, fCtx, entry.ParentQN, implName)
 					if target != nil {
 						rels = append(rels, &model.DependencyRelation{Type: model.Extend, Source: elem, Target: target})
 					}
