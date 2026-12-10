@@ -30,7 +30,13 @@ func (e *AnnotationEnricher) _mapElementKindToAnnotationTarget(elem *model.CodeE
 	switch elem.Kind {
 	case model.Class, model.Interface, model.Enum:
 		return "TYPE"
+	case model.KAnnotation:
+		// 注解类型上的元注解：JLS ElementType 语义为 ANNOTATION_TYPE。
+		return "ANNOTATION_TYPE"
 	case model.Field:
+		return "FIELD"
+	case model.EnumConstant:
+		// JLS：枚举常量作为字段，@Target(FIELD) 的注解可标注枚举常量。
 		return "FIELD"
 	case model.Method:
 		return "METHOD"
