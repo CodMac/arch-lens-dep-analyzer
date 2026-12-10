@@ -214,16 +214,23 @@ func StripGenericArgs(t string) string {
 }
 
 // Clean 清洗类型/符号文本：去掉 new/extends/super 前缀、泛型、参数括号、数组尾缀等。
+//
+// 关键顺序：先剥离泛型实参（嵌套感知），再处理通配符关键字前缀。
+// 否则 `ServiceHelper<..., Set<? super SomeEnum>>` 会因包含 `super ` 被截断成
+// `SomeEnum>>>`，最终误解析为 SomeEnum（而非 ServiceHelper）。
+// 通配符/前缀剥离只对“整串以 ? / extends / super 开头”生效，不会误伤泛型内部。
 func Clean(s string) string {
 	s = strings.TrimPrefix(s, "@")
 	s = strings.TrimPrefix(s, "new ")
-	if strings.Contains(s, "extends ") {
-		s = strings.Split(s, "extends ")[1]
+	s = StripGenericArgs(s)
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "?")
+	s = strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(s, "extends "); ok {
+		s = rest
+	} else if rest, ok := strings.CutPrefix(s, "super "); ok {
+		s = rest
 	}
-	if strings.Contains(s, "super ") {
-		s = strings.Split(s, "super ")[1]
-	}
-	s = strings.Split(s, "<")[0]
 	s = strings.Split(s, "(")[0]
 	s = strings.TrimSuffix(s, "...")
 	return strings.TrimSpace(strings.TrimRight(s, "> ,[]"))
