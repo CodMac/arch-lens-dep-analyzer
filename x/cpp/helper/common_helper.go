@@ -459,6 +459,8 @@ func BaseTypeName(s string) string {
 			break
 		}
 	}
+	// const/typename 等前缀之后仍可能带前导 `::`（const ::std::string&）。
+	s = strings.TrimPrefix(s, "::")
 	s = StripArraySuffix(s)
 	s = strings.ReplaceAll(s, "*", "")
 	s = strings.ReplaceAll(s, "&", "")
@@ -469,6 +471,7 @@ func BaseTypeName(s string) string {
 	s = strings.TrimSpace(s)
 	s = StripTemplateArgs(s)
 	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "::")
 	// 依赖模板类型（typename Context::template partial<N-1>）在模板定义中
 	// 没有具体类型，返回空，避免把 `Context::template partial` 当作外部类型。
 	if IsDependentTemplateType(s) {
@@ -647,6 +650,60 @@ func isVexingValueArg(p coreast.Node) bool {
 		}
 	}
 	return false
+}
+
+// IsExpressionInitializedDecl 识别块作用域中「括号初始化器被解析成函数声明」
+// 的变量声明：`const T& x(cond ? a : b);` / `T x(*this);`。
+// 参数列表含表达式运算符（三元、this）时不是合法的参数类型。
+func IsExpressionInitializedDecl(d coreast.Node, src []byte) bool {
+	if d == nil {
+		return false
+	}
+	// 声明器可能被引用/指针/括号声明器包裹，向下找到函数声明器。
+	// reference_declarator 没有 declarator 字段，需按子节点类型查找内层声明器。
+	fd := d
+	for fd != nil && fd.Kind() != "function_declarator" {
+		switch fd.Kind() {
+		case "reference_declarator", "pointer_declarator", "init_declarator",
+			"parenthesized_declarator":
+			fd = innerDeclaratorNode(fd)
+		default:
+			return false
+		}
+	}
+	if fd == nil || !inBlockScope(fd) {
+		return false
+	}
+	pl := fd.ChildByFieldName("parameters")
+	if pl == nil {
+		return false
+	}
+	txt := GetNodeContent(pl, src)
+	return (strings.Contains(txt, "?") && strings.Contains(txt, ":")) ||
+		strings.Contains(txt, "this")
+}
+
+// innerDeclaratorNode 返回声明器节点包裹的内层声明器。
+// 优先取 declarator 字段；reference_declarator 等无该字段时按子节点类型查找。
+func innerDeclaratorNode(n coreast.Node) coreast.Node {
+	if n == nil {
+		return nil
+	}
+	if d := n.ChildByFieldName("declarator"); d != nil {
+		return d
+	}
+	for i := 0; i < n.NamedChildCount(); i++ {
+		ch := n.NamedChild(i)
+		if ch == nil {
+			continue
+		}
+		switch ch.Kind() {
+		case "function_declarator", "reference_declarator", "pointer_declarator",
+			"init_declarator", "parenthesized_declarator", "identifier":
+			return ch
+		}
+	}
+	return nil
 }
 
 // inBlockScope 判断声明节点是否位于函数体等块作用域内（而非文件/类作用域）。

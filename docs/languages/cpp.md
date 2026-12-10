@@ -150,6 +150,7 @@ per-TU 可见性由 `core.FileVisibility` 提供：`x/cpp/context` 的 `VisibleD
 - Collector 在 `declaration` 中把此类声明器重分类为 `VARIABLE`；`decl_type` 只取基类型，不含初始化器文本。类体内不允许括号初始化成员，故 `field_declaration` 不重分类。
 - Extractor 为同一形态产出构造器/被调者的 `CALL`（`cpp.rel.ast_kind=vexing_init`）与各实参的 `USE`；多参数形态按栈对象构造解析真实构造器元素（无显式构造器时不产 CALL）。函数调用形态的实参（`f()`）产出 `CALL f` 而非 `USE f`。
 - 空实参（`T x(Y());`）是经典函数声明，不重分类；真正的函数类型参数（`void f(int g(int));`）返回类型为基本类型，不受影响。
+- **条件表达式初始化器**：`const T& x(cond ? a : b);` / `T x(*this);` 的参数列表含三元运算符或 `this`，不可能是合法参数类型，块作用域下同样重分类为变量（`helper.IsExpressionInitializedDecl`）。该形态不产 `vexing_init` CALL，初始化器表达式按普通变量初始化处理。
 
 ### 2.4 展示层三字段（NamespaceQN / EnclosingQN / TypeQN）
 
@@ -504,6 +505,8 @@ type expr struct {
 
 限定调用（`std::max(...)`、`ns::f(...)`）按命名空间/类型作用域查找，局部同名变量（如 `Dtype max = ...;`）**不遮蔽**限定名；仅非限定调用 `f(...)` 才检查局部可调用变量并抑制外部函数兜底。
 
+**宿主类字段遮蔽**：成员函数体内的非限定裸名 `f(args)` 按 C++ 名字查找先查类作用域，字段 `f` 会隐藏命名空间/全局的 `f`。字段为函数指针时解析到同名 METHOD 方法槽；`std::function` / 模板参数类型等可调用字段没有静态目标，不产 `CALL`，也不得退化为其它类的同名方法或外部函数（如 crow `wvalue::execute` 的 `f(txt)` 不应命中 `is_before_handle_arity_3_impl::f`）。
+
 ### 6.3 typedef / using 别名链
 
 - Collector 记录 `cpp.type.underlying`（底层类型文本）。
@@ -725,6 +728,7 @@ type expr struct {
   | `TestResolverCppScopedType` | 同名类型按使用作用域解析（`B` 内 `Foo` 命中 `B::Foo`，EXTEND/CREATE/CAST/THROW） |
   | `TestResolverCppThisPtr` | `this->` 按宿主类型与继承链解析（类内/类外定义，命中 `Base::*` 而非同名 `X::*`） |
   | `TestResolverCppUnknownReceiver` | 接收者类型未知时不回退非限定查找（`zz.freeFn`/`zz.baseField` 不误命中） |
+  | `TestResolverCppFieldShadowsFunction` | 宿主类字段遮蔽命名空间同名函数：`std::function` 字段调用不产 CALL，成员方法正常命中 |
   | `TestResolverCppReturnExternalChain` | 返回类型链式调用：外部返回类型归属外部类型，源码内返回类型仍优先 |
   | `TestResolverCppUsingAlias` | using 声明 / 命名空间别名参与解析（函数/变量/类型 + `na::f()`） |
   | `TestResolverCppUsingNamespace` | `using namespace` 参与限定名解析（`db::DB`→`caffe::db::DB`）+ `boost::scoped_ptr` 解包 |

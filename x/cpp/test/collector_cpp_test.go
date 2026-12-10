@@ -2692,6 +2692,13 @@ var cppElementInventory = map[string][]string{
 		"FUNCTION|subscript_user(char**)|collector/cpp/variable/var.cpp",
 		"VARIABLE|subscript_user(char**)::argv|collector/cpp/variable/var.cpp",
 		"VARIABLE|subscript_user(char**)::sh|collector/cpp/variable/var.cpp",
+		"METHOD_DECL|CondHolder::CondHolder(int)|collector/cpp/variable/var.cpp",
+		"STRUCT|CondHolder|collector/cpp/variable/var.cpp",
+		"FUNCTION|cond_user(bool,const CondHolder&,const CondHolder&)|collector/cpp/variable/var.cpp",
+		"VARIABLE|cond_user(bool,const CondHolder&,const CondHolder&)::a|collector/cpp/variable/var.cpp",
+		"VARIABLE|cond_user(bool,const CondHolder&,const CondHolder&)::b|collector/cpp/variable/var.cpp",
+		"VARIABLE|cond_user(bool,const CondHolder&,const CondHolder&)::c|collector/cpp/variable/var.cpp",
+		"VARIABLE|cond_user(bool,const CondHolder&,const CondHolder&)::ch|collector/cpp/variable/var.cpp",
 		"SCOPE_BLOCK|var_user(int)::block$1|collector/cpp/variable/var.cpp",
 		"STRUCT|Holder|collector/cpp/variable/var.cpp",
 		"VARIABLE|g_aligned|collector/cpp/variable/var.cpp",
@@ -2810,4 +2817,16 @@ func assertQualifiedVarDeclType(t *testing.T, gc core.GlobalContext, qn, want st
 	if !found {
 		t.Errorf("VARIABLE not found: %s", qn)
 	}
+}
+
+// TestCollectorCppConditionalInit 条件表达式初始化器被 tree-sitter 解析成
+// 函数声明时，块作用域内应重分类为变量。
+func TestCollectorCppConditionalInit(t *testing.T) {
+	paths := ResolvePaths(t, "collector/cpp/variable", "*.cpp")
+	gc := RunCollection(t, "x/cpp/testdata", paths)
+
+	qn := "cond_user(bool,const CondHolder&,const CondHolder&)::ch"
+	AssertDef(t, gc, qn, model.Variable)
+	AssertNoKind(t, gc, qn, model.FunctionDecl)
+	AssertMores(t, gc, qn, constants.VariableRawType, "CondHolder")
 }

@@ -1425,7 +1425,10 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 		if isFunc, _ := classifyDeclarator(d, src); isFunc {
 			// most vexing parse：`T x(Y(a));` 在块/文件作用域实为变量构造，
 			// 不是函数声明（类体内不允许括号初始化成员，故只在此处重分类）。
-			if _, _, vexing := helper.VexingInit(d, src); !vexing {
+			// 条件表达式初始化器（`T x(cond ? a : b)`）同样被解析成函数声明。
+			_, _, vexing := helper.VexingInit(d, src)
+			exprInit := helper.IsExpressionInitializedDecl(d, src)
+			if !vexing && !exprInit {
 				k := model.FunctionDecl
 				if isMethodContext(node, d, src) {
 					k = model.MethodDecl

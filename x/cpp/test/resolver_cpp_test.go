@@ -1861,3 +1861,21 @@ func TestResolverCppRangeForAuto(t *testing.T) {
 			r.Target.QualifiedName == "std::string::size"
 	})
 }
+
+// TestResolverCppFieldShadowsFunction 宿主类字段遮蔽命名空间同名函数：
+// 成员函数体内裸名 `f(x)` 先查类作用域，std::function 字段没有静态 CALL
+// 目标，不能退化为 fsh::f 或其它类的同名方法；真正的成员方法正常命中。
+func TestResolverCppFieldShadowsFunction(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/field_shadow_func", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "fsh::MethodOwner::run(int)" &&
+			r.Target.QualifiedName == "fsh::MethodOwner::f(int)"
+	})
+	for _, r := range ec.Relations {
+		if r.Type == model.Call && r.Source.QualifiedName == "fsh::CallableField::run(int)" {
+			t.Errorf("std::function field call should not produce CALL relation: -> %s", r.Target.QualifiedName)
+		}
+	}
+}

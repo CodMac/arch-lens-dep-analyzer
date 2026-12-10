@@ -306,6 +306,18 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if e.recv == nil && r.lookupLocalVariable(gc, fc, e.node, e.name) != nil {
 			return nil
 		}
+		// 宿主类字段遮蔽全局同名函数（`f(x)` 在成员函数内指向字段 f）：
+		// 字段为函数指针时解析到方法槽，否则无可调用目标，不产外部函数幻影。
+		if e.recv == nil {
+			if owner := enclosingType(fc, e.node); owner != nil {
+				if f := r.lookupMember(gc, fc, owner, e.name); f != nil && f.Kind == model.Field {
+					if m := functionPointerFieldMethod(f, e.name); m != nil {
+						return m
+					}
+					return nil
+				}
+			}
+		}
 		// 模板类型参数的函数式转换（`T(x)`）：T 是未知类型，无显式构造器可解析，
 		// 与 typedef 构造一致不产关系。覆盖词法模板声明与测试宏合成函数
 		// （TYPED_TEST 的 TypeParam）。
@@ -839,6 +851,17 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			}
 		}
 		return nil
+	}
+	// 宿主类字段遮蔽全局同名函数：成员函数体内的裸名 `f(args)` 先查类作用域，
+	// 字段 f 会隐藏命名空间/全局的 f。字段是可调用对象（std::function、模板
+	// 参数类型等）时没有静态函数目标，不产 CALL，也不能退化为其它类的同名方法。
+	if owner := enclosingType(fc, e.node); owner != nil {
+		if f := r.lookupMember(gc, fc, owner, e.name); f != nil && f.Kind == model.Field {
+			if m := functionPointerFieldMethod(f, e.name); m != nil {
+				return m
+			}
+			return nil
+		}
 	}
 	// using 声明引入的外部短名优先于全局短名：`using boost::filesystem::path; path(x)`
 	// 中 path 是外部类型，不能命中其它文件里同名的全局函数（gtest 的 FilePath::path）。

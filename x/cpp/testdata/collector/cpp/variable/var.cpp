@@ -103,3 +103,9 @@ struct SubscriptHolder { SubscriptHolder(int); };
 void subscript_user(char** argv) {
     SubscriptHolder sh(argv[1]);
 }
+
+/* 条件表达式初始化器：T x(cond ? a : b); 实为变量，不是函数声明 */
+struct CondHolder { CondHolder(int); };
+void cond_user(bool c, const CondHolder& a, const CondHolder& b) {
+    const CondHolder& ch(c ? a : b);
+}

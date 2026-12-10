@@ -44,8 +44,15 @@ func TestBaseTypeNameExpressionType(t *testing.T) {
 			t.Errorf("BaseTypeName(%q) = %q, want empty", s, got)
 		}
 	}
-	if got := BaseTypeName("::std::string"); got != "std::string" {
-		t.Errorf("BaseTypeName global-qualified = %q, want std::string", got)
+	for _, c := range []struct{ raw, want string }{
+		{"::std::string", "std::string"},
+		{"const ::std::string&", "std::string"},
+		{"::std::vector<int>", "std::vector"},
+		{"volatile ::std::wstring *", "std::wstring"},
+	} {
+		if got := BaseTypeName(c.raw); got != c.want {
+			t.Errorf("BaseTypeName(%q) = %q, want %q", c.raw, got, c.want)
+		}
 	}
 	if got := BaseTypeName("const std::vector<int>&"); got != "std::vector" {
 		t.Errorf("BaseTypeName normal type = %q, want std::vector", got)
