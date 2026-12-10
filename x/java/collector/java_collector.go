@@ -489,7 +489,14 @@ func (c *Collector) findNearestBlockParent(node coreast.Node) coreast.Node {
 		if k == "for_statement" || k == "enhanced_for_statement" || k == "try_with_resources_statement" || k == "catch_clause" || k == "if_statement" {
 			return curr
 		}
-		if k == "method_declaration" || k == "class_declaration" {
+		// 作用域容器是边界：变量/形参不得越过 lambda、方法引用、方法/构造器/类型声明
+		// 被重定位到外层 if/for 块。否则 lambda 形参会从 `lambda$N.param` 被错误
+		// 改写为外层 `block$M.param`，多个同名 lambda 形参坍缩成同一 QN。
+		if k == "lambda_expression" || k == "method_reference" ||
+			k == "method_declaration" || k == "constructor_declaration" ||
+			k == "class_declaration" || k == "interface_declaration" ||
+			k == "enum_declaration" || k == "record_declaration" ||
+			k == "annotation_type_declaration" {
 			break
 		}
 		curr = curr.Parent()

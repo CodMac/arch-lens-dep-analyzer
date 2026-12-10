@@ -1,6 +1,7 @@
 package derived
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
@@ -46,7 +47,32 @@ func (e *TypeArgExtractor) Extract(ctx *Context) []*model.DependencyRelation {
 		}
 	}
 
-	return rels
+	return dedupeTypeArgs(rels)
+}
+
+// dedupeTypeArgs 去除完全相同的 TypeArg 边（同 Source/Target/index/raw_text/ast_kind）。
+// 同一元素内多次出现相同的泛型用法（如两个 List<Int> 形参）会产生重复边，语义上只是
+// 同一条「Source 依赖 Target」；而同一 Target 出现在不同 index 槽（如 Cache<Int,Int>）
+// 是不同的类型实参位置，保留。
+func dedupeTypeArgs(rels []*model.DependencyRelation) []*model.DependencyRelation {
+	if len(rels) == 0 {
+		return rels
+	}
+	seen := make(map[string]struct{}, len(rels))
+	out := make([]*model.DependencyRelation, 0, len(rels))
+	for _, r := range rels {
+		idx, _ := r.Mores[constants.RelTypeArgIndex].(int)
+		raw, _ := r.Mores[constants.RelRawText].(string)
+		ak, _ := r.Mores[constants.RelAstKind].(string)
+		key := r.Source.QualifiedName + "\x00" + r.Target.QualifiedName + "\x00" +
+			strconv.Itoa(idx) + "\x00" + ak + "\x00" + raw
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, r)
+	}
+	return out
 }
 
 // getRawTypesForTypeArgs 收集用于泛型解析的原始类型文本（字段/变量/方法返回/参数）。
