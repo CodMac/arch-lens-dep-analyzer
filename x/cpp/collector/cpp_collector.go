@@ -914,7 +914,10 @@ func (c *Collector) collectUsingNamespace(node coreast.Node, ua cppctx.UsingAwar
 			continue
 		}
 		switch ch.Kind() {
-		case "namespace_identifier", "nested_namespace_specifier", "identifier":
+		case "namespace_identifier", "nested_namespace_specifier", "qualified_identifier", "identifier":
+			// qualified_identifier 覆盖 `using namespace boost::property_tree;`：
+			// 该形态此前未被记录，导致 Resolver 无法借助 using-directive 解析
+			// `json_parser::detail::X` 这类相对限定类型名。
 			target = ch
 		}
 	}
@@ -1789,10 +1792,33 @@ func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
 		}
 		t = joinReturnQualifiers(t, decl, src)
 		return normalizeTypeText("operator " + t), false
-	case "destructor_name", "operator_name", "field_identifier", "identifier", "type_identifier":
+	case "operator_name":
+		return canonicalOperatorName(decl.Utf8Text(src)), false
+	case "destructor_name", "field_identifier", "identifier", "type_identifier":
 		return strings.TrimSpace(decl.Utf8Text(src)), false
 	}
 	return "", false
+}
+
+// canonicalOperatorName 归一化运算符名称的空白：
+// `operator ()` → `operator()`、`operator =` → `operator=`。
+// C++ 允许 operator 与运算符符号之间任意空白，两种写法是同一个运算符；
+// 若 QN 保留原文空白，声明与定义的签名会不一致，导致 ImplLink 丢失。
+// 字面运算符（operator new / operator delete）必须保留一个分隔空格，
+// 否则会拼成 `operatornew`。
+func canonicalOperatorName(text string) string {
+	s := strings.TrimSpace(text)
+	if !strings.HasPrefix(s, "operator") {
+		return s
+	}
+	rest := strings.TrimSpace(s[len("operator"):])
+	if rest == "" {
+		return s
+	}
+	if c := rest[0]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+		return "operator " + rest
+	}
+	return "operator" + rest
 }
 
 // normalizeDeclaredTypeName 归一化类型定义的名称节点：剥离模板实参。

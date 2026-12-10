@@ -612,7 +612,7 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 	}
 	for i := 0; i < pl.NamedChildCount(); i++ {
 		p := pl.NamedChild(i)
-		if p == nil || p.Kind() != "parameter_declaration" || !isVexingValueArg(p) {
+		if p == nil || p.Kind() != "parameter_declaration" || !isVexingValueArg(p, src) {
 			return nil, nil, false
 		}
 	}
@@ -627,7 +627,7 @@ func VexingInit(fd coreast.Node, src []byte) (typeNode, args coreast.Node, ok bo
 //     `f(a)` 同理。调用表达式不可能是参数类型，故按值处理；
 //   - 下标实参：`T x(a[i]);` 的 `a[i]` 被解析为 type_identifier + abstract_array_declarator，
 //     语义是下标表达式而非数组类型参数，按值处理。
-func isVexingValueArg(p coreast.Node) bool {
+func isVexingValueArg(p coreast.Node, src []byte) bool {
 	switch p.NamedChildCount() {
 	case 1:
 		ch := p.NamedChild(0)
@@ -645,6 +645,15 @@ func isVexingValueArg(p coreast.Node) bool {
 		for i := 0; i < p.NamedChildCount(); i++ {
 			if ch := p.NamedChild(i); ch != nil &&
 				(ch.Kind() == "abstract_function_declarator" || ch.Kind() == "abstract_array_declarator") {
+				return true
+			}
+		}
+		// `new T` / `delete p` 表达式实参：tree-sitter 把关键字 new/delete
+		// 当作参数类型（type_identifier），后跟一个 identifier 作为参数名。
+		// 关键字不可能是类型名，故该参数是值实参而非函数原型形参。
+		if t.Kind() == "type_identifier" {
+			switch strings.TrimSpace(t.Utf8Text(src)) {
+			case "new", "delete":
 				return true
 			}
 		}

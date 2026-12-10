@@ -453,6 +453,7 @@ C/C++ 的 QN 分隔符为 **`::`**（`x/cpp/symbol_builder`），其余拼接语
 - **成员函数的 cv/ref 限定符计入签名**（参数列表之后）：`int get() const` → `get() const`、`void f() &` → `f() &`、`void g() const &&` → `g() const &&`。限定符是 C++ 函数签名的一部分，仅靠 const 区分的重载（`int& operator[](int)` 与 `const int& operator[](int) const`）必须产出不同 QN，否则会被 `QN|Kind` 去重合并。
 - `f(void)` → `f()`。
 - **转换运算符的目标类型计入 QN，含指针/引用**：`operator S&()` → `operator S&()`、`operator S*()` → `operator S*()`。仅取 `operator_cast.type` 会使二者坍缩为同一 `operator S()` 而被去重合并。
+- **运算符名称的空白归一**：`operator` 与运算符符号之间的空白不参与身份，`operator ()` / `operator =` / `operator ==` 归一为 `operator()` / `operator=` / `operator==`；否则同名运算符的声明与定义 QN 不一致，ImplLink 丢失。字面运算符（`operator new` / `operator delete`）必须保留一个分隔空格。
 - **模板实参从 QN 剥离**：`app::Box<int>::run` → `app::Box::run(int)`；模板参数原文记 `cpp.template.params`。
 
 ### 8.3 声明 / 定义双元素

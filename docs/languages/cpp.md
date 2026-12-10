@@ -272,6 +272,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - 函数名 QN 含 namespace / 类前缀，可区分重载与同名；尾部参数列表先剥离，避免与参数列表重复。
 - 参数类型以 Binder 的 `cpp.function.parameters_with_qn` 为基（已展开 typedef/using、剥离 `struct/class/union/enum` tag、数组/指针退化），再从原始文本补回 `const`/指针/引用限定，保证 `f(S)` 与 `f(const S&)` 不误并。
 - 基本类型等价拼写归一：`unsigned`→`unsigned int`、`signed`→`int`、`long int`→`long`、`unsigned long int`→`unsigned long`、`short int`→`short`。
+- **QN 兜底键**：除规范化签名外，同一函数还以 `QN`（折叠空白）作为第二个索引键。声明与定义对参数类型的 `WithQN` 展开可能不一致（如类模板成员在头文件用 `key_type`、在实现文件退化为模板参数名），但两者 QN 相同，应视为同一函数。两键任一命中即配对，关系去重键仍按定义/声明 QN + 路径。
 - 签名写入关系 Mores `cpp.rel.impl_link.signature`。
 - 变量签名 = `<变量 QN>|<原始类型>`（如 `extern_var|int`），避免同名不同类型误配。
 
@@ -525,6 +526,7 @@ type expr struct {
 - **模板类型参数不绑定同名 typedef**：`template <typename Dtype> class Blob` 中的 `Dtype` 由 `helper.TemplateParamNames` 从 `cpp.template.params` 解析（支持多参数、默认实参、`typename...`、concept 约束），Binder 命中后保留裸名，不展开到其它文件的同名 typedef（如 `python/caffe/_caffe.cpp` 的 `typedef float Dtype;`）。Extractor 在 PARAMETER / RETURN / TYPE_ARG 中同样跳过模板参数，避免 764 条误指向；变量类型同时检查 `raw_type` 与展开后的 `type_with_qn`（局部 `typedef TypeParam Dtype;` 展开后才是模板参数名），调用模板实参（`f<TypeParam>(...)`）也按所在元素（含 TYPED_TEST 合成函数及其嵌套块）的 `cpp.template.params` 跳过。Resolver 的 `typeOf`（C 风格转换 `(Dtype)1.` / `(const Dtype*)` 走此路径）在 `lookupTypeAt` 前也用 `templateParamAt` 守卫，模板参数不命中其它 TU 的同名 typedef（否则产出指向 `caffe::Dtype` 等错误 CAST）。
 - **传递 include 的命名空间感知 using**：本文件未直接 include 时，Binder/Resolver 沿 include BFS 查找传递头文件中的 `using X;`（`cppctx.TransitiveUsingTarget`）。using 声明记录所在命名空间 QN，仅当 `aliasNS == useNS` 或 `useNS` 以 `aliasNS::` 为前缀时可见；全局 using 对所有作用域可见。例如 blob.hpp 经 `common.hpp` 的 `using std::string;`（位于 `namespace caffe`）把 `string` 解析为 `std::string`，而非 gtest 的 `testing::internal::string`。
 - **命名空间别名依赖边**：`namespace a = ns;` / `namespace a = ns1::ns2;` 产声明作用域→目标的 USE；目标为源码命名空间时指向源码元素，外部命名空间（`google` / `boost::python`）兜底为外部 `NAMESPACE` 元素，不静默丢弃（与 `using namespace` 口径一致）。
+- **using-directive 记录与相对解析**：`using namespace A::B;` 的限定目标（`qualified_identifier`）会记入 FileContext 的 `usingNamespaces`，供 Resolver 解析 `json_parser::detail::X` 一类相对限定类型名。`using namespace detail::rapidxml;` 位于 `boost::property_tree::xml_parser` 内时，Extractor 按当前命名空间逐级补前缀，USE 目标解析为 `boost::property_tree::detail::rapidxml`，不再误兜底为外部 `detail::rapidxml`。
 - 底层类型绑定写入 `cpp.type.underlying_with_qn`（`constants.TypeUnderlyingWithQN`）。
 
 ### 6.4 外部符号兜底

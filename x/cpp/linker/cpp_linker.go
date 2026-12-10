@@ -115,8 +115,9 @@ func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.
 // 只声明无定义不建链接。
 func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
 	type sigInfo struct {
-		defs  []*model.CodeElement
-		decls []*model.CodeElement
+		signature string
+		defs      []*model.CodeElement
+		decls     []*model.CodeElement
 	}
 	index := make(map[string]*sigInfo)
 
@@ -134,20 +135,30 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 		if sig == "" {
 			continue
 		}
-		info := index[sig]
-		if info == nil {
-			info = &sigInfo{}
-			index[sig] = info
-		}
 		if isDeclKind(elem.Kind) {
-			info.decls = append(info.decls, elem)
+			for _, key := range implLinkKeys(elem, sig) {
+				info := index[key]
+				if info == nil {
+					info = &sigInfo{signature: sig}
+					index[key] = info
+				}
+				info.decls = append(info.decls, elem)
+			}
 		} else {
-			info.defs = append(info.defs, elem)
+			for _, key := range implLinkKeys(elem, sig) {
+				info := index[key]
+				if info == nil {
+					info = &sigInfo{signature: sig}
+					index[key] = info
+				}
+				info.defs = append(info.defs, elem)
+			}
 		}
 	}
 
 	closures := newIncludeClosureCache(gc)
-	for sig, info := range index {
+	for _, info := range index {
+		sig := info.signature
 		if len(info.defs) == 0 || len(info.decls) == 0 {
 			continue
 		}
@@ -356,6 +367,21 @@ func implSignature(elem *model.CodeElement) string {
 	}
 	base, qual := splitTrailingQualifier(elem.QualifiedName)
 	return stripParamList(base) + "(" + strings.Join(types, ",") + ")" + qual
+}
+
+// implLinkKeys 返回一个函数的 ImplLink 索引键集合：
+//   - 基于参数类型展开的规范化签名（可跨 typedef 拼写差异配对）；
+//   - 基于 QN 的字面签名（同一函数的声明/定义 QN 本就相同，作为兜底）。
+//
+// QN 兜底用于「声明与定义对参数类型的 WithQN 展开不一致」的场景：
+// 如类模板成员在头文件用 key_type、在实现文件用模板参数名，展开结果不同，
+// 但两者 QN 完全一致，应视为同一函数。键加 "sig:"/"qn:" 前缀隔离两类。
+func implLinkKeys(elem *model.CodeElement, sig string) []string {
+	keys := []string{"sig:" + sig}
+	if qn := strings.Join(strings.Fields(elem.QualifiedName), " "); qn != "" {
+		keys = append(keys, "qn:"+qn)
+	}
+	return keys
 }
 
 // splitTrailingQualifier 把 QN 拆成「参数列表结尾部分」与「cv/ref 限定符后缀」：

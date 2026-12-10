@@ -93,6 +93,28 @@ func TestLinkerCppImplLinkDirection(t *testing.T) {
 	})
 }
 
+// TestLinkerCppImplLinkKeytype 类模板成员的声明/定义参数 WithQN 展开不一致
+// （声明侧 `Dict::key_type`、定义侧模板参数名）时，仍按相同 QN 配对。
+// `operator =` 与 `operator=` 的空白差异同样不应阻断配对。
+func TestLinkerCppImplLinkKeytype(t *testing.T) {
+	paths := ResolvePaths(t, "linker/cpp/impl_keytype", "*.h", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	for _, qn := range []string{
+		"kt::Dict::find(const key_type&) const",
+		"kt::Dict::operator=(const Dict&)",
+	} {
+		qn := qn
+		FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink &&
+				r.Source.QualifiedName == qn && r.Source.Kind == model.Method &&
+				r.Source.Path == "linker/cpp/impl_keytype/kt.cpp" &&
+				r.Target.QualifiedName == qn && r.Target.Kind == model.MethodDecl &&
+				r.Target.Path == "linker/cpp/impl_keytype/kt.h"
+		})
+	}
+}
+
 // TestLinkerCppVariableImplLink extern 全局变量的声明/定义建 ImplLink（定义 → 声明）。
 func TestLinkerCppVariableImplLink(t *testing.T) {
 	paths := ResolvePaths(t, "collector/cpp/decl_def", "*.h", "*.cpp")

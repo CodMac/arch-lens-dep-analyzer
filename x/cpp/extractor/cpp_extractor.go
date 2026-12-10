@@ -1648,16 +1648,42 @@ func (ac *actionCtx) handleUsingNamespace(node coreast.Node) {
 	if name == "" {
 		return
 	}
-	var target *model.CodeElement
-	if entry, ok := ac.gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Namespace {
-		target = entry.Element
-	} else {
-		target = helper.NewExternalElement(model.Namespace, name, name)
-	}
+	target := ac.resolveNamespaceTarget(source, name)
 	ac.add(model.Use, source, target, node, map[string]interface{}{
 		constants.RelRawText: name,
 		constants.RelAstKind: "using_declaration",
 	})
+}
+
+// resolveNamespaceTarget 解析 `using namespace` 的目标命名空间：
+// 先精确匹配；相对限定名（`using namespace detail::rapidxml;` 位于
+// `boost::property_tree::xml_parser` 内）按当前命名空间逐级补前缀，
+// 命中源码命名空间后返回其 QN，否则按外部符号兜底。
+func (ac *actionCtx) resolveNamespaceTarget(source *model.CodeElement, name string) *model.CodeElement {
+	if entry, ok := ac.gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Namespace {
+		return entry.Element
+	}
+	if source != nil {
+		ns := ""
+		if v, ok := source.GetMores()[constants.NamespaceName].(string); ok {
+			ns = v
+		}
+		// Namespace 元素自身的 mores 记录的是父命名空间，需用其 QN 作为起点。
+		if source.Kind == model.Namespace {
+			ns = source.QualifiedName
+		}
+		if ns == "" {
+			ns = helper.PkgOf(source.QualifiedName)
+		}
+		for ns != "" {
+			if entry, ok := ac.gc.FindByQualifiedName(helper.BuildQN(ns, name)); ok &&
+				entry.Element.Kind == model.Namespace {
+				return entry.Element
+			}
+			ns = helper.PkgOf(ns)
+		}
+	}
+	return helper.NewExternalElement(model.Namespace, name, name)
 }
 
 // isUsingTargetKind 判断 using 声明可指向的元素种类。

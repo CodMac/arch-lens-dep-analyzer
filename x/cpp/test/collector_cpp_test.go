@@ -505,6 +505,23 @@ func TestCollectorCppOperator(t *testing.T) {
 	AssertMores(t, gc, "operator+(int,const Num&)", constants.FunctionIsOperator, true)
 }
 
+// TestCollectorCppOperatorSpace 运算符与符号之间的空白不影响 QN 身份：
+// `operator ()` / `operator =` / `operator ==` 归一化为紧凑写法；
+// 字面运算符 `operator new` 保留分隔空格。
+func TestCollectorCppOperatorSpace(t *testing.T) {
+	gc := collectCpp(t, "operator_space")
+
+	for _, qn := range []string{
+		"opspace::S::operator=(const S&)",
+		"opspace::S::operator==(const S&) const",
+		"opspace::S::operator()(int) const",
+		"opspace::S::operator new(unsigned long)",
+		"opspace::S::operator delete(void*)",
+	} {
+		AssertDef(t, gc, qn, model.Method)
+	}
+}
+
 // =============================================================================
 // 7. 模板
 // =============================================================================
@@ -2829,4 +2846,15 @@ func TestCollectorCppConditionalInit(t *testing.T) {
 	AssertDef(t, gc, qn, model.Variable)
 	AssertNoKind(t, gc, qn, model.FunctionDecl)
 	AssertMores(t, gc, qn, constants.VariableRawType, "CondHolder")
+}
+
+// TestCollectorCppVexingNewArg `new T` 表达式实参被 tree-sitter 解析成
+// 参数声明（关键字 new 当作类型名）时，块作用域内应重分类为变量。
+func TestCollectorCppVexingNewArg(t *testing.T) {
+	gc := collectCpp(t, "vexing_new")
+
+	qn := "vex_new_user()::loc"
+	AssertDef(t, gc, qn, model.Variable)
+	AssertNoKind(t, gc, qn, model.FunctionDecl)
+	AssertMores(t, gc, qn, constants.VariableRawType, "VexLocale")
 }

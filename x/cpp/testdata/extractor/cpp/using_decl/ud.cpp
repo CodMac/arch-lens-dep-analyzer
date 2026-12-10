@@ -39,3 +39,16 @@ namespace ext_alias2 = boost::python;
 void ud_fn() {
     using udns::ud_free;
 }
+
+// 相对非限定/限定命名空间：按当前命名空间逐级补前缀解析到源码命名空间。
+namespace rel_ns {
+namespace inner {}
+namespace deep {
+void rel_user() {
+    using namespace inner;
+}
+}
+void rel_qual_user() {
+    using namespace rel_ns::inner;
+}
+}

@@ -1033,6 +1033,15 @@ func TestExtractorCppUsingDecl(t *testing.T) {
 				r.Target.Kind == model.Namespace && r.Target.IsFormExternal
 		})
 	}
+	// using namespace 的相对命名空间按当前作用域补前缀解析到源码命名空间。
+	for _, src := range []string{"rel_ns::deep::rel_user()", "rel_ns::rel_qual_user()"} {
+		src := src
+		FindRel(t, rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source.QualifiedName == src &&
+				r.Target.QualifiedName == "rel_ns::inner" &&
+				r.Target.Kind == model.Namespace && !r.Target.IsFormExternal
+		})
+	}
 }
 
 // TestExtractorCppCallTemplateArg 调用表达式模板实参产 TYPE_ARG。
