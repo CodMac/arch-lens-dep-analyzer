@@ -1862,6 +1862,33 @@ func TestResolverCppRangeForAuto(t *testing.T) {
 	})
 }
 
+// TestResolverCppTemplateParamAliasLeak 模板参数别名作接收者时没有具体
+// 静态类型，不产 `ParentType::operator!=` / `CurrentType::next_sibling`
+// 这类幻影 CALL。
+func TestResolverCppTemplateParamAliasLeak(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/template_alias_leak", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	for _, src := range []string{
+		"tal::Iterator::advance()",
+		"tal::Iterator::neq(const Iterator&) const",
+	} {
+		for _, r := range ec.Relations {
+			if r.Type == model.Call && r.Source.QualifiedName == src {
+				t.Errorf("%s 产生幻影 CALL -> %s", src, r.Target.QualifiedName)
+			}
+		}
+	}
+
+	// `this->operator!=(other)` 被 tree-sitter 解析为 function=this + ERROR，
+	// 应归一化为成员调用并命中真正的运算符方法。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call &&
+			r.Source.QualifiedName == "tal::Ops::operator==(const Ops&) const" &&
+			r.Target.QualifiedName == "tal::Ops::operator!=(const Ops&) const"
+	})
+}
+
 // TestResolverCppFieldShadowsFunction 宿主类字段遮蔽命名空间同名函数：
 // 成员函数体内裸名 `f(x)` 先查类作用域，std::function 字段没有静态 CALL
 // 目标，不能退化为 fsh::f 或其它类的同名方法；真正的成员方法正常命中。

@@ -516,6 +516,17 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		}
 
 	case "call_expression":
+		// `this->operator!=(x)` / `this->operator*()`：tree-sitter 把 function
+		// 字段退化为 `this`，运算符名在 ERROR 子节点。按成员调用归一化。
+		if opName, ok := helper.ThisOperatorCall(node, src); ok {
+			return &expr{
+				form:  formMember,
+				node:  node,
+				recv:  r.normalize(node.ChildByFieldName("function"), src),
+				name:  opName,
+				arrow: true,
+			}
+		}
 		fnNode := node.ChildByFieldName("function")
 		callee := r.normalize(fnNode, src)
 		if callee == nil {
@@ -1337,6 +1348,15 @@ func (r *SymbolResolver) expandAliasType(gc core.GlobalContext, fc core.FileCont
 	if qn == "" || qn == elem.QualifiedName {
 		return elem
 	}
+	// 别名底层是模板类型参数（using ParentType = P / using CurrentType = C）：
+	// 没有具体静态类型，返回 nil 表示未知，避免把别名 QN 当成真实类型去拼
+	// `ParentType::method` 这类幻影外部方法。必须先于短名查找：同文件可能
+	// 存在另一类的同名别名 `using C = int;`，会把模板参数错误绑定过去。
+	if params, ok := elem.Extra.Mores[constants.TemplateParams].(string); ok {
+		if helper.TemplateParamNames(params)[helper.BaseTypeName(qn)] {
+			return nil
+		}
+	}
 	if t := r.lookupType(gc, fc, qn); t != nil {
 		return t
 	}
@@ -1373,7 +1393,8 @@ func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileConte
 		}
 	}
 	if t := r.lookupType(gc, fc, base); t != nil {
-		return t
+		// typedef/using 别名展开到底层类型；别名指向模板类型参数时返回 nil。
+		return r.expandAliasType(gc, fc, t)
 	}
 	// 智能指针/optional 解包：p->run() 的接收者类型是内层 T，而非包装类型。
 	// type_with_qn 已剥离模板实参，需从原始声明文本取实参。

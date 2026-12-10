@@ -706,6 +706,36 @@ func innerDeclaratorNode(n coreast.Node) coreast.Node {
 	return nil
 }
 
+// ThisOperatorCall 识别 tree-sitter 解析失败的显式运算符成员调用
+// `this->operator!=(x)` / `this->operator*()`。
+// 语法树把 function 字段退化为 `this`，运算符名落在 `->operatorX` 的 ERROR
+// 子节点中。返回运算符名（如 "operator!="）与 ok。
+func ThisOperatorCall(node coreast.Node, src []byte) (string, bool) {
+	if node == nil || node.Kind() != "call_expression" {
+		return "", false
+	}
+	fn := node.ChildByFieldName("function")
+	if fn == nil || fn.Kind() != "this" {
+		return "", false
+	}
+	for i := 0; i < node.NamedChildCount(); i++ {
+		ch := node.NamedChild(i)
+		if ch == nil || ch.Kind() != "ERROR" {
+			continue
+		}
+		for j := 0; j < ch.NamedChildCount(); j++ {
+			op := ch.NamedChild(j)
+			if op == nil || op.Kind() != "operator_name" {
+				continue
+			}
+			if name := strings.TrimSpace(op.Utf8Text(src)); name != "" {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
 // inBlockScope 判断声明节点是否位于函数体等块作用域内（而非文件/类作用域）。
 // 用于区分多参数 most vexing parse（块作用域变量构造）与函数原型。
 func inBlockScope(decl coreast.Node) bool {

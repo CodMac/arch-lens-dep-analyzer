@@ -139,6 +139,18 @@ func TestBinderCppTemplateParamNoAlias(t *testing.T) {
 	AssertMores(t, gc, "Blob::data_", constants.FieldTypeWithQN, "Dtype")
 }
 
+// TestBinderCppTemplateParamAliasLeak 别名链展开到模板类型参数时停止：
+// `using ParentType = P` 的 P 不能命中同文件另一类的 `using P = int;`。
+func TestBinderCppTemplateParamAliasLeak(t *testing.T) {
+	paths := ResolvePaths(t, "resolver/cpp/template_alias_leak", "*.cpp")
+	gc, _ := RunExtraction(t, "x/cpp/testdata", paths)
+
+	AssertMores(t, gc, "tal::Iterator::parent", constants.FieldTypeWithQN,
+		"tal::Iterator::ParentType")
+	AssertMores(t, gc, "tal::Iterator::current", constants.FieldTypeWithQN,
+		"tal::Iterator::CurrentType")
+}
+
 // TestBinderCppTransitiveUsing 传递 include 的命名空间感知 using：
 // blob.hpp 经 base.hpp -> common.hpp 的 `using std::string;`（位于 namespace caffe）
 // 把 string 解析为 std::string，而不是退化为全局短名。

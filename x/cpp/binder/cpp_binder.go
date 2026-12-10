@@ -182,9 +182,17 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 			}
 		}
 	}
-	base = b.expandAlias(gc, fCtx, ownerQN, base, 8)
+	base = b.expandAlias(gc, fCtx, ownerQN, tparamNames, base, 8)
 	if base == "" {
 		return rawType
+	}
+	// 别名链展开到模板类型参数（using ParentType = P）：P 不是真实类型，
+	// 保留别名 QN（与模板别名退化口径一致），不能按短名命中同名的源码类型。
+	if base != origBase && tparamNames[base] {
+		if elem := b.findAliasElem(gc, fCtx, ownerQN, origBase); elem != nil {
+			return elem.QualifiedName
+		}
+		return base
 	}
 	if b.resolver.IsPrimitive(base) {
 		return base
@@ -227,8 +235,14 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 // expandAlias 展开 typedef/using 别名链。
 // 查找顺序：限定名 → owner 词法作用域上溯 → 文件内短名 → 全局唯一短名。
 // 全局存在多个同名别名时视为歧义、不展开（交给 ResolveType 按文件作用域解析）。
-func (b *Binder) expandAlias(gc core.GlobalContext, fCtx core.FileContext, ownerQN, name string, depth int) string {
+func (b *Binder) expandAlias(gc core.GlobalContext, fCtx core.FileContext, ownerQN string, tparamNames map[string]bool, name string, depth int) string {
 	if depth <= 0 {
+		return name
+	}
+	// 别名链展开到模板类型参数（using ParentType = P）时停止：
+	// P 不是可解析的类型，不能继续按短名命中其它类/文件的同名别名（如 another
+	// class 的 `using P = pugi::xml_node;`）。
+	if tparamNames[name] {
 		return name
 	}
 	elem := b.findAliasElem(gc, fCtx, ownerQN, name)
@@ -267,7 +281,7 @@ func (b *Binder) expandAlias(gc core.GlobalContext, fCtx core.FileContext, owner
 	if next == "" || next == name {
 		return name
 	}
-	return b.expandAlias(gc, fCtx, elem.QualifiedName, next, depth-1)
+	return b.expandAlias(gc, fCtx, elem.QualifiedName, tparamNames, next, depth-1)
 }
 
 // findAliasElem 按作用域优先级查找 typedef/using 元素：

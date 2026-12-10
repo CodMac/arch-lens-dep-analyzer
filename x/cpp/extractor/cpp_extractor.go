@@ -806,6 +806,12 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	if fn == nil {
 		return
 	}
+	// `this->operator!=(x)`：function 字段退化为 `this`，运算符名在 ERROR 子节点。
+	// 交给 Resolver 按整个 call 节点归一化为 this->operatorX 成员调用。
+	resolveNode := fn
+	if _, ok := helper.ThisOperatorCall(node, *ac.fCtx.SourceBytes()); ok {
+		resolveNode = node
+	}
 	// 链式调用 `f()(a)(b)`：外层 call_expression 的 function 是内层
 	// call_expression，被调者是「内层调用的返回值」而非最内层函数。
 	// 内层已产出 CALL，这里不能把整条链都记成对最内层函数的重复调用。
@@ -846,11 +852,11 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 		}
 		return
 	}
-	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, fn, model.Call)
+	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, resolveNode, model.Call)
 	// 目标解析为类型：说明这是转换/typedef 构造（如 const_cast<T>(x)），语义为 CAST。
 	if target != nil && isTypeElementKind(target.Kind) {
-		ac.add(model.Cast, source, target, fn, map[string]interface{}{
-			constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
+		ac.add(model.Cast, source, target, resolveNode, map[string]interface{}{
+			constants.RelRawText: helper.GetNodeContent(resolveNode, *ac.fCtx.SourceBytes()),
 			constants.RelAstKind: "call_expression",
 		})
 		return
@@ -867,7 +873,7 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 		}
 	}
 	callMores := map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
+		constants.RelRawText: helper.GetNodeContent(resolveNode, *ac.fCtx.SourceBytes()),
 		constants.RelAstKind: "call_expression",
 	}
 	// 经函数指针字段的间接调用：目标为方法槽，标记便于展示层区分直接/间接调用。
@@ -876,7 +882,7 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 			callMores[constants.RelCallIsIndirect] = true
 		}
 	}
-	ac.add(model.Call, source, target, fn, callMores)
+	ac.add(model.Call, source, target, resolveNode, callMores)
 	ac.emitCallTemplateArgs(source, fn)
 }
 

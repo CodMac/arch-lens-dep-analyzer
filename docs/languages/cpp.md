@@ -486,6 +486,7 @@ type expr struct {
 | `a.b.c` | 递归 `typeOf(e.recv)`，取字段的 `cpp.field.type_with_qn`（退回 `raw_type`） |
 | `makeL1(h)->g()` | 同上，自由函数返回值作接收者 |
 | `this->f()->g()` | `this` → 所属类，后续段按调用/字段继续传播。测试宏合成函数（`TEST_F`/`TYPED_TEST` 等）位于命名空间作用域，但函数体语义上是测试套件类的成员函数：`this` 绑定到套件类（合成函数名 `<套件名>[$N]` 剥壳后按类型查找），不会退化为命名空间内同名成员 |
+| `this->operator!=(x)` / `this->operator*()` | tree-sitter 把显式运算符成员调用解析为 `call_expression`，function 字段退化为 `this`、运算符名落在 `->operatorX` 的 ERROR 子节点（`helper.ThisOperatorCall` 识别）。归一化为 `this->operatorX` 成员调用，命中真实运算符方法，不产 `CALL -> this` 幻影 |
 | `*p` / `(expr)` | 归一化阶段剥去解引用/括号后递归 |
 | `(cond ? a : b)->m()` | 三元条件表达式接收者：依次尝试 `consequence` / `alternative` 分支的静态类型（两分支同类型时即该类型），如 `(bottom.size() > 1 ? bottom[1] : blobs_[0].get())->cpu_data()` → `Blob::cpu_data` |
 | `arr[i]` / `f()[0]` | 保留 `formSubscript`；静态类型取容器元素类型（`vector<T>`→`T`，`map<K,V>`→`V`）。容器原始类型文本取自变量声明或函数 `return_decl_type`（含模板实参），否则 `type_with_qn` 已剥离实参无法解包。元素类型为不带限定的嵌套类型（类内 `vector<Callback*>`）时按容器表达式所在作用域解析，命中本类的 `Callback` 而非跨文件同名嵌套类 |
@@ -514,7 +515,7 @@ type expr struct {
 - **using 声明优先于全局短名（调用位置）**：`using ns::T; T(...)` / `using ns::f; f(...)` 的非限定调用必须解析到 using 目标，不能退化为全局短名。源码内目标交给 `resolveExpr`（函数/构造器）；外部目标以 using 目标限定名兜底为外部符号，避免命中其它文件的同名函数（如 `using boost::filesystem::path; path(...)` 命中 gtest 的 `path`）。
 - **前导 `::` 的 using 声明**：`using ::ns::T;` 中 tree-sitter 把外层 `qualified_identifier` 的 `name` 字段解析为内层限定名（`ns::T`），Collector 取最后一段作为短名、并去掉目标前导 `::`（`ns::T`）。否则别名不注册，裸名 `T` 会退化为全局短名命中其它文件的同名类型（如 gtest 的 `proto2::Message` 遮蔽 `google::protobuf::Message`）。
 - **前导 `::` 的调用按绝对 QN 解析**：`::g_global_fn(...)` / `::testing::PrintToString(...)` 只在全局/绝对 QN 查找（`lookupAbsoluteFunc`），不补当前命名空间前缀，避免 `::accept` 命中 `sockets::accept`；命中源码全局函数时返回源码元素，否则兜底外部符号。
-- Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。
+- Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。别名链展开到**模板类型参数**时停止：`using ParentType = P` 的 `P` 不是可解析类型，不能按文件短名命中另一类的 `using P = int;`；此时保留别名自身 QN（与模板别名退化口径一致）。Resolver 侧对底层为模板参数的别名返回“类型未知”，不拼 `ParentType::method` 幻影。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
 - **模板别名退化保护**：`template<class T> using Vec = T*;` 的底层展开为模板变量 `T`（无意义），此时保留别名自身 QN（`Vec`）而非 `T`。
 - **concept 不参与别名展开**：C++20 concept 的 `cpp.type.underlying` 是约束表达式（如 `sizeof(T) <= 4`）而非类型，元素带 `cpp.type.is_concept=true`；Binder 的别名查找与底层类型绑定均跳过 concept，避免同名类型引用被约束表达式污染。
