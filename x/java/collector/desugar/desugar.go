@@ -427,7 +427,10 @@ func (c *DeSugar) lombokSetter(elem *model.CodeElement, node coreast.Node, fCtx 
 					constants.MethodIsConstructor:     false,
 					constants.MethodIsLombokGenerated: true,
 					constants.LombokAnnotationType:    "Setter",
-					constants.MethodParameters:        []string{fieldType + " " + fieldName},
+					// Lombok setter 返回 void；缺失会导致方法无 return_type Mores
+					// （下游 RETURN 判空、展示层与方法契约不一致）。
+					constants.MethodReturnType: "void",
+					constants.MethodParameters: []string{fieldType + " " + fieldName},
 				},
 			},
 			IsFormSugar: true,
