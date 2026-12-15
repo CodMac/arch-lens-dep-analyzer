@@ -160,17 +160,93 @@ func NormalizeMacrosWith(src []byte, macros, global map[string]MacroInfo) []byte
 	return out
 }
 
+// typeKeywordLine 判断行首（跳过前导空白）是否为 class/struct/enum/union 关键字。
+// 仅作锚定行首正则的廉价预筛：绝大多数行不含类型关键字，逐行的 O(行长) 判断
+// 可避免对整文件反复跑 `(?m)^...` 正则（大文件归一化热点）。
+func typeKeywordLine(line []byte) bool {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	t := line[i:]
+	for _, kw := range [...]string{"class", "struct", "enum", "union"} {
+		if len(t) <= len(kw) {
+			continue
+		}
+		match := true
+		for j := 0; j < len(kw); j++ {
+			if t[j] != kw[j] {
+				match = false
+				break
+			}
+		}
+		if match && (t[len(kw)] == ' ' || t[len(kw)] == '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+// lineEnd 返回从 pos 开始的那一行结束后的位置（含换行符）。
+func lineEnd(src []byte, pos int) int {
+	if pos >= len(src) {
+		return len(src)
+	}
+	if e := bytes.IndexByte(src[pos:], '\n'); e >= 0 {
+		return pos + e + 1
+	}
+	return len(src)
+}
+
+// replaceTypeMacroLines 逐行扫描 src，仅对行首为类型关键字的候选行运行锚定正则 re，
+// 并要求匹配锚定该行行首（loc[0]==0）。fn 返回与匹配等长的替换文本。
+// 相比全文 ReplaceAllFunc，把「逐字节位置试匹配」限定到少量候选行。
+func replaceTypeMacroLines(src []byte, re *regexp.Regexp, fn func(m []byte, sub [][]byte) []byte) []byte {
+	out := append([]byte(nil), src...)
+	pos := 0
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		if typeKeywordLine(src[pos:next]) {
+			// 正则仅允许跨一行（group5 的 `(?:\r?\n[ \t]*)?`），
+			// 切片限定到当前行 + 下一行，避免对剩余全文反复扫描（平方级）。
+			limit := next
+			if lim := lineEnd(src, next); lim > limit {
+				limit = lim
+			}
+			loc := re.FindSubmatchIndex(src[pos:limit])
+			if loc != nil && loc[0] == 0 {
+				mEnd := pos + loc[1]
+				m := src[pos:mEnd]
+				sub := make([][]byte, 0, len(loc)/2)
+				for i := 0; i < len(loc); i += 2 {
+					sub = append(sub, src[pos+loc[i]:pos+loc[i+1]])
+				}
+				rep := fn(m, sub)
+				if len(rep) == len(m) {
+					copy(out[pos:mEnd], rep)
+				}
+				pos = mEnd
+				continue
+			}
+		}
+		pos = next
+	}
+	return out
+}
+
 // normalizeTypeMacros 置空类型注解宏，返回等长新切片与归一化记录。
 func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byte, []MacroAnn) {
 	var anns []MacroAnn
 
-	out := typeMacroBeforeRe.ReplaceAllFunc(src, func(m []byte) []byte {
-		sub := typeMacroBeforeRe.FindSubmatch(m)
+	out := replaceTypeMacroLines(src, typeMacroBeforeRe, func(m []byte, sub [][]byte) []byte {
 		anns = append(anns, MacroAnn{Macro: string(sub[2]), Type: string(sub[4])})
 		return rebuildWithBlanked(m, sub, 2)
 	})
-	out = typeMacroAfterRe.ReplaceAllFunc(out, func(m []byte) []byte {
-		sub := typeMacroAfterRe.FindSubmatch(m)
+	out = replaceTypeMacroLines(out, typeMacroAfterRe, func(m []byte, sub [][]byte) []byte {
 		// `enum class E {` / `enum struct COLOR {` 会被该正则误判为
 		// 「类型名 + 宏」：group2 是 `class`/`struct` 关键字，group4 才是枚举名。
 		// 关键字不是类型名，枚举名也不是宏，必须跳过，否则全大写枚举名被置空。
@@ -198,13 +274,27 @@ var typeNameFunctionMacroRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|un
 func normalizeTypeNameFunctionMacros(src []byte) []byte {
 	out := make([]byte, len(src))
 	copy(out, src)
-	for _, idx := range typeNameFunctionMacroRe.FindAllSubmatchIndex(src, -1) {
-		// idx: [fullStart, fullEnd, g1s,g1e, g2s,g2e]；g2e 即 `(` 的位置。
-		if len(idx) < 6 {
+	pos := 0
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		if !typeKeywordLine(src[pos:next]) {
+			pos = next
 			continue
 		}
-		open := idx[5]
+		// 该正则不跨行，切片限定到当前行，避免逐候选行扫描剩余全文。
+		idx := typeNameFunctionMacroRe.FindSubmatchIndex(src[pos:next])
+		if idx == nil || idx[0] != 0 || len(idx) < 6 {
+			pos = next
+			continue
+		}
+		// idx: [fullStart, fullEnd, g1s,g1e, g2s,g2e]；g2e 即 `(` 的位置。
+		open := pos + idx[5]
 		if open >= len(src) || src[open] != '(' {
+			pos = next
 			continue
 		}
 		depth := 0
@@ -224,9 +314,11 @@ func normalizeTypeNameFunctionMacros(src []byte) []byte {
 			}
 		}
 		if end < 0 {
+			pos = next
 			continue
 		}
 		blankRange(out, open, end)
+		pos = next
 	}
 	return out
 }
@@ -1596,7 +1688,7 @@ func blankSubmatch(m, part []byte) []byte {
 func normalizeProtoMacros(src []byte) []byte {
 	out := make([]byte, len(src))
 	copy(out, src)
-	for _, idx := range protoMacroRe.FindAllSubmatchIndex(src, -1) {
+	for _, idx := range findProtoMacroIndices(src) {
 		// idx: [fullStart, fullEnd, g1s,g1e, g2s,g2e, g3s,g3e, g4s,g4e, g5s,g5e]
 		if len(idx) < 12 {
 			continue
@@ -1611,6 +1703,37 @@ func normalizeProtoMacros(src []byte) []byte {
 		//   `CJSON_PUBLIC(const char*) f()` → `            const char* f()`
 		blankRange(out, g2s, g3s)
 		blankRange(out, g3e, g3e+1)
+	}
+	return out
+}
+
+// findProtoMacroIndices 逐行预筛后返回 protoMacroRe 的匹配下标。
+// 仅「行首（跳过空白）为全大写宏名且本行含 (」的候选行才尝试正则，
+// 避免对整文件反复跑锚定行首的 protoMacroRe。
+func findProtoMacroIndices(src []byte) [][]int {
+	var out [][]int
+	pos := 0
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		line := src[pos:next]
+		i := 0
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i < len(line) && (line[i] == '_' || (line[i] >= 'A' && line[i] <= 'Z')) && bytes.IndexByte(line[i:], '(') >= 0 {
+			// 该正则不跨行，仅对当前行切片试匹配。
+			if loc := protoMacroRe.FindSubmatchIndex(line); loc != nil && loc[0] == 0 {
+				for j := range loc {
+					loc[j] += pos
+				}
+				out = append(out, loc)
+			}
+		}
+		pos = next
 	}
 	return out
 }

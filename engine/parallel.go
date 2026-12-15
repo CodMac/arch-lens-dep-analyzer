@@ -1,11 +1,38 @@
 package engine
 
 import (
+	"os"
+	"sort"
 	"sync"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 )
+
+// OrderBySizeDesc 返回按文件字节数降序排列的副本（LPT 调度）。
+// 文件级并行的墙钟常由最大文件的尾延迟决定，大文件优先可缩短整体完成时间。
+// 相同大小保持原有相对顺序（SliceStable），且不修改入参切片——注册顺序另由
+// 相对路径排序决定，因此不影响结果确定性。Stat 失败按 0 处理。
+func OrderBySizeDesc(paths []string) []string {
+	type sized struct {
+		path string
+		size int64
+	}
+	items := make([]sized, len(paths))
+	for i, p := range paths {
+		var size int64
+		if info, err := os.Stat(p); err == nil {
+			size = info.Size()
+		}
+		items[i] = sized{path: p, size: size}
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].size > items[j].size })
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.path
+	}
+	return out
+}
 
 // Scheduler 提供文件级并发调度：将任务并行分发给 N 个 worker。
 // 每个 worker 独立持有语言资源（parser），避免并发争用。

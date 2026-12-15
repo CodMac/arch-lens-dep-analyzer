@@ -60,7 +60,9 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 	var mu sync.Mutex
 	var pending []collectedFile
 
-	err := s.scheduler.Run(ec.Config.FilePaths, func(path string, p core.Parser) error {
+	// LPT 调度：大文件先解析，压缩文件级并行的尾延迟。注册顺序仍在全部完成后
+	// 按相对路径排序，故调度顺序不影响结果确定性。
+	err := s.scheduler.Run(OrderBySizeDesc(ec.Config.FilePaths), func(path string, p core.Parser) error {
 		relPath := relPathOf(absRoot, path)
 		taskStart := time.Now()
 		queueWait := taskStart.Sub(stageStart)
@@ -246,7 +248,8 @@ func (s *ExtractorStage) Execute(ec *EngineContext) error {
 	stageStart := time.Now()
 	var mu sync.Mutex
 
-	err := s.scheduler.Run(ec.Config.FilePaths, func(path string, p core.Parser) error {
+	// 同样按文件大小降序调度：关系顺序非契约，LPT 不改变产出集合。
+	err := s.scheduler.Run(OrderBySizeDesc(ec.Config.FilePaths), func(path string, p core.Parser) error {
 		relPath := relPathOf(absRoot, path)
 		// 收集阶段失败的文件没有 FileContext，跳过以免二次报错。
 		if !ec.fileSucceeded(relPath) {
