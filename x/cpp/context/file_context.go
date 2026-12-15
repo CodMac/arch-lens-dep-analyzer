@@ -7,10 +7,14 @@
 package context
 
 import (
+	"sort"
+	"sync"
+
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 )
 
@@ -111,6 +115,22 @@ type ActionRoots struct {
 	Dead []preproc.Region
 }
 
+// ScopeSpanAware 是 C/C++ 专属的可选能力接口：
+// 按字节区间定位最内层作用域元素与 ScopeBlock 的 QN。
+// 解析器对每个动作节点都要做这类查找，逐次扫描全部定义在大型文件上退化为平方级。
+type ScopeSpanAware interface {
+	core.FileContext
+
+	// EnclosingScopeAt 返回包含 [start,end] 的最内层作用域元素。
+	EnclosingScopeAt(start, end int) *model.CodeElement
+
+	// EnclosingTypeAt 返回包含 [start,end] 的最内层类/结构体元素。
+	EnclosingTypeAt(start, end int) *model.CodeElement
+
+	// BlockQNAt 返回起止区间完全匹配的 ScopeBlock QN（无匹配返回空）。
+	BlockQNAt(start, end int) string
+}
+
 // FileContext 是 C/C++ 的文件上下文：在通用实现之上增加命名空间列表。
 type FileContext struct {
 	*core.BaseFileContext
@@ -122,7 +142,22 @@ type FileContext struct {
 	usingAliasNS     map[string]string
 	namespaceAliases map[string]string
 	usingNamespaces  []string
+
+	// spanOnce 惰性构建区间索引（定义在收集阶段完成后不再变化）。
+	spanOnce   sync.Once
+	scopeSpans []scopeSpan
+	typeSpans  []scopeSpan
+	blockQNs   map[blockSpanKey]string
 }
+
+// scopeSpan 是作用域元素的字节区间索引项；parent 为最近的外层作用域下标（-1 无）。
+type scopeSpan struct {
+	start, end int
+	parent     int
+	elem       *model.CodeElement
+}
+
+type blockSpanKey struct{ start, end int }
 
 // NewFileContext 创建 C/C++ 文件上下文。
 func NewFileContext(filePath string, root coreast.Node, sourceBytes *[]byte) *FileContext {
@@ -203,3 +238,81 @@ func (fc *FileContext) SetActionRoots(r ActionRoots) { fc.actionRoots = r }
 
 // ActionRoots 返回动作提取需要遍历的语法树根节点。
 func (fc *FileContext) ActionRoots() ActionRoots { return fc.actionRoots }
+
+// EnclosingScopeAt 返回包含 [start,end] 的最内层作用域元素。
+func (fc *FileContext) EnclosingScopeAt(start, end int) *model.CodeElement {
+	fc.spanOnce.Do(fc.buildSpanIndex)
+	return innermostSpanAt(fc.scopeSpans, start, end)
+}
+
+// EnclosingTypeAt 返回包含 [start,end] 的最内层类/结构体元素。
+func (fc *FileContext) EnclosingTypeAt(start, end int) *model.CodeElement {
+	fc.spanOnce.Do(fc.buildSpanIndex)
+	return innermostSpanAt(fc.typeSpans, start, end)
+}
+
+// BlockQNAt 返回起止区间完全匹配的 ScopeBlock QN。
+func (fc *FileContext) BlockQNAt(start, end int) string {
+	fc.spanOnce.Do(fc.buildSpanIndex)
+	return fc.blockQNs[blockSpanKey{start: start, end: end}]
+}
+
+// innermostSpanAt 返回包含 [start,end] 的最内层区间。
+// 区间按起点升序（同起点外层在前），parent 链接到最近的外层区间。
+func innermostSpanAt(spans []scopeSpan, start, end int) *model.CodeElement {
+	// 起点不超过 start 的最后一个区间即最深的候选。
+	i := sort.Search(len(spans), func(i int) bool { return spans[i].start > start }) - 1
+	for ; i >= 0; i = spans[i].parent {
+		if spans[i].end >= end {
+			return spans[i].elem
+		}
+	}
+	return nil
+}
+
+// buildSpanIndex 构建区间索引：按起点升序（同起点外层在前），
+// 并用栈计算每个区间最近的外层区间。
+func (fc *FileContext) buildSpanIndex() {
+	fc.blockQNs = make(map[blockSpanKey]string)
+	for _, entry := range fc.BaseFileContext.Definitions() {
+		if entry.Node == nil {
+			continue
+		}
+		s, e := entry.Node.StartByte(), entry.Node.EndByte()
+		switch entry.Element.Kind {
+		case model.ScopeBlock:
+			fc.blockQNs[blockSpanKey{start: s, end: e}] = entry.Element.QualifiedName
+		case model.Class, model.Struct:
+			fc.typeSpans = append(fc.typeSpans, scopeSpan{start: s, end: e, parent: -1, elem: entry.Element})
+		}
+		if helper.IsScopeContainer(entry.Element.Kind) {
+			fc.scopeSpans = append(fc.scopeSpans, scopeSpan{start: s, end: e, parent: -1, elem: entry.Element})
+		}
+	}
+	buildSpanParents(fc.scopeSpans)
+	buildSpanParents(fc.typeSpans)
+}
+
+// buildSpanParents 按起点升序排序并用栈填充 parent（最近的外层区间）。
+func buildSpanParents(spans []scopeSpan) {
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+	stack := make([]int, 0, 16)
+	for i := range spans {
+		cur := spans[i]
+		for len(stack) > 0 && spans[stack[len(stack)-1]].end < cur.start {
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) > 0 {
+			top := stack[len(stack)-1]
+			if spans[top].end >= cur.end {
+				spans[i].parent = top
+			}
+		}
+		stack = append(stack, i)
+	}
+}

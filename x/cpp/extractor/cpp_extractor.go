@@ -8,6 +8,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
@@ -22,6 +23,12 @@ import (
 // Extractor 实现 core.Extractor。
 type Extractor struct {
 	resolver core.SymbolResolver
+
+	// includeIdxMu/includeIdxGC/includeIdx 按全局上下文缓存 include 路径索引：
+	// 索引只依赖全局定义集，逐文件重建会重复复制并遍历全部定义（O(files×defs)）。
+	includeIdxMu sync.Mutex
+	includeIdxGC core.GlobalContext
+	includeIdx   *fileIncludeIndex
 }
 
 // New 创建 C/C++ Extractor。
@@ -116,12 +123,12 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 	fileDef, ok := gc.FindByQualifiedName(fCtx.FilePath())
 	if ok {
 		fileSource := fileDef.Element
-		// 项目内 include 的路径索引按需构建一次（避免每个 include 扫描全部定义）。
+		// 项目内 include 的路径索引按全局上下文构建一次（避免每个文件都复制并扫描全部定义）。
 		var fileIdx *fileIncludeIndex
 		for _, imports := range fCtx.Imports() {
 			for _, imp := range imports {
 				if fileIdx == nil && !imp.BoolAttr(constants.ImportAttrIsSystem) {
-					fileIdx = newFileIncludeIndex(gc)
+					fileIdx = e.includeIndex(gc)
 				}
 				target := e.resolveInclude(gc, fCtx, imp, fileIdx)
 				if target == nil {
@@ -174,6 +181,18 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 		})
 	}
 	return rels
+}
+
+// includeIndex 返回按全局上下文缓存的 include 路径索引（只读，构建一次）。
+func (e *Extractor) includeIndex(gc core.GlobalContext) *fileIncludeIndex {
+	e.includeIdxMu.Lock()
+	defer e.includeIdxMu.Unlock()
+	if e.includeIdx != nil && e.includeIdxGC == gc {
+		return e.includeIdx
+	}
+	e.includeIdxGC = gc
+	e.includeIdx = newFileIncludeIndex(gc)
+	return e.includeIdx
 }
 
 // resolveInclude 解析 #include 目标：项目内头文件 → File 元素；系统头 → 外部符号。

@@ -2,7 +2,9 @@ package context
 
 import (
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
@@ -14,6 +16,22 @@ import (
 // 故 RegisterFileContext 直接委托 Base，无需额外注册步骤。
 type GlobalContext struct {
 	*core.BaseGlobalContext
+
+	// includeIdx 是 include 路径后缀索引（惰性构建，只读）：
+	// suffix -> 以 "/"+suffix 结尾的文件路径。避免每次 include 解析都全量扫描文件集。
+	includeOnce sync.Once
+	includeIdx  map[string][]string
+
+	// usingCache 记忆化 TransitiveUsingTarget 的结果（含否定结果）：
+	// Binder/Extractor 对同一文件的同名类型会反复查询 include 闭包。
+	usingMu    sync.RWMutex
+	usingCache map[usingKey]string
+}
+
+type usingKey struct {
+	file string
+	name string
+	ns   string
 }
 
 // NewGlobalContext 创建 C/C++ 全局上下文。
@@ -55,7 +73,7 @@ func (gc *GlobalContext) VisibleDefinitions(fromFile string) []*core.DefinitionE
 				if imp == nil {
 					continue
 				}
-				for _, included := range resolveInclude(files, imp.RawImportPath) {
+				for _, included := range gc.resolveInclude(imp.RawImportPath) {
 					if !seen[included] {
 						queue = append(queue, included)
 					}
@@ -91,7 +109,41 @@ func TransitiveUsingTarget(gc core.GlobalContext, fromFile core.FileContext, nam
 	if fromFile == nil || name == "" {
 		return ""
 	}
+	// 走语言实现的记忆化版本（Binder/Extractor 会重复查询同一文件的大量同名类型）。
+	if c, ok := gc.(*GlobalContext); ok {
+		return c.transitiveUsingTarget(fromFile, name, useNS)
+	}
+	return transitiveUsingTarget(gc, fromFile, name, useNS)
+}
+
+// transitiveUsingTarget 是带记忆化的语言实现版本。
+func (gc *GlobalContext) transitiveUsingTarget(fromFile core.FileContext, name, useNS string) string {
+	key := usingKey{file: fromFile.FilePath(), name: name, ns: useNS}
+	gc.usingMu.RLock()
+	if v, ok := gc.usingCache[key]; ok {
+		gc.usingMu.RUnlock()
+		return v
+	}
+	gc.usingMu.RUnlock()
+
+	v := transitiveUsingTargetWith(gc, fromFile, name, useNS, gc.resolveInclude)
+
+	gc.usingMu.Lock()
+	if gc.usingCache == nil {
+		gc.usingCache = make(map[usingKey]string)
+	}
+	gc.usingCache[key] = v
+	gc.usingMu.Unlock()
+	return v
+}
+
+func transitiveUsingTarget(gc core.GlobalContext, fromFile core.FileContext, name, useNS string) string {
 	files := gc.FileContexts()
+	fallback := func(raw string) []string { return resolveInclude(files, raw) }
+	return transitiveUsingTargetWith(gc, fromFile, name, useNS, fallback)
+}
+
+func transitiveUsingTargetWith(gc core.GlobalContext, fromFile core.FileContext, name, useNS string, resolve func(string) []string) string {
 	seen := map[string]bool{fromFile.FilePath(): true}
 	queue := []core.FileContext{fromFile}
 	for len(queue) > 0 {
@@ -102,12 +154,12 @@ func TransitiveUsingTarget(gc core.GlobalContext, fromFile core.FileContext, nam
 				if imp == nil {
 					continue
 				}
-				for _, path := range resolveInclude(files, imp.RawImportPath) {
+				for _, path := range resolve(imp.RawImportPath) {
 					if seen[path] {
 						continue
 					}
 					seen[path] = true
-					inc, ok := files[path]
+					inc, ok := gc.FileContext(path)
 					if !ok {
 						continue
 					}
@@ -140,6 +192,33 @@ func usingNamespaceVisible(aliasNS, useNS string) bool {
 		return true
 	}
 	return useNS == aliasNS || strings.HasPrefix(useNS, aliasNS+"::")
+}
+
+// resolveInclude 是语言上下文的后缀索引版本：首次调用时构建索引，之后 O(1) 查询。
+func (gc *GlobalContext) resolveInclude(raw string) []string {
+	raw = filepath.ToSlash(raw)
+	if raw == "" {
+		return nil
+	}
+	gc.includeOnce.Do(func() {
+		idx := make(map[string][]string)
+		for p := range gc.FileContexts() {
+			for i := 0; i < len(p); i++ {
+				if p[i] == '/' {
+					suffix := p[i+1:]
+					idx[suffix] = append(idx[suffix], p)
+				}
+			}
+		}
+		for k := range idx {
+			sort.Strings(idx[k])
+		}
+		gc.includeIdx = idx
+	})
+	if _, ok := gc.FileContext(raw); ok {
+		return []string{raw}
+	}
+	return gc.includeIdx[raw]
 }
 
 // resolveInclude 把 include 原始路径解析为项目内文件路径：

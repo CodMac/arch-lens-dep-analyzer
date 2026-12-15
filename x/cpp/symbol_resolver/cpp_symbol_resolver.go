@@ -2154,6 +2154,9 @@ func enclosingType(fc core.FileContext, node coreast.Node) *model.CodeElement {
 		return nil
 	}
 	start, end := node.StartByte(), node.EndByte()
+	if sc, ok := fc.(cppctx.ScopeSpanAware); ok {
+		return sc.EnclosingTypeAt(start, end)
+	}
 	var best *model.CodeElement
 	bestSpan := -1
 	for _, entry := range fc.Definitions() {
@@ -2216,6 +2219,9 @@ func enclosingScope(fc core.FileContext, node coreast.Node) *model.CodeElement {
 		return nil
 	}
 	start, end := node.StartByte(), node.EndByte()
+	if sc, ok := fc.(cppctx.ScopeSpanAware); ok {
+		return sc.EnclosingScopeAt(start, end)
+	}
 	var best *model.CodeElement
 	bestSpan := -1
 	for _, entry := range fc.Definitions() {
@@ -3095,6 +3101,9 @@ func nodeInStatementHead(node, stmt coreast.Node) bool {
 // 用区间而非节点身份，兼容主树/原始树/回补树的不同节点实例。
 func blockQNByRange(fc core.FileContext, body coreast.Node) string {
 	s, e := body.StartByte(), body.EndByte()
+	if sc, ok := fc.(cppctx.ScopeSpanAware); ok {
+		return sc.BlockQNAt(s, e)
+	}
 	for _, entry := range fc.Definitions() {
 		if entry.Element.Kind != model.ScopeBlock || entry.Node == nil {
 			continue
