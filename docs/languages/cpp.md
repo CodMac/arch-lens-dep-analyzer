@@ -377,9 +377,9 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 4. `normalizeStatementMacros`：逐行处理
   - 独占一行的对象式宏（Unity `EXPECT_ABORT_BEGIN`）置空；
   - 行首连续对象式宏 + 内置/限定类型（`GTEST_NO_INLINE_ std::string`）置空；
-  - 限定符后的函数式宏（`static GTEST_ADD_REF_(...)`）连同平衡括号置空；
+  - 限定符后的函数式宏（`static GTEST_ADD_REF_(...)`）连同平衡括号置空，但**只接受全大写宏名**：混合大小写的函数式宏可能是与构造函数同名的守卫宏（类后 `#define MutexLockGuard(x) error ...` 经项目级并集在构造函数处可见），若把 `explicit MutexLockGuard(...)` 当返回类型宏置空会抹掉构造声明符；
   - 整行单个函数式宏调用且不带分号（`GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)`）置空；
-  - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`）置空；语句式宏（断言等）保留以维持调用关系；
+  - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符/内置类型关键字，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`、`STRINGPIECE_BINARY_PREDICATE(<, <)` 展开为 `bool operator<`）置空；语句式宏（断言等）保留以维持调用关系；
   - 紧邻 `operator` 之前的对象式宏（`PUGIXML_FUNCTION operator&&`）置空；
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空；
   - 函数式属性宏调用（展开体为空/纯属性，如 `CASABLANCA_DEPRECATED("..." "...")`）整段置空，**右括号跨行时**在整段源码上配平括号，避免属性宏残留在返回类型前劈裂整个 class（否则 `template<...> class X` 的 `class` 被吞进 ERROR，成员被上提为命名空间级函数）；
@@ -393,7 +393,7 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 
 名字拼接宏（`#define PRIV(x) x##_suffix`）的调用若跨行（`PRIV(\n name)`），逐物理行配对找不到右括号，会在整段源码上配对括号并同样置空包装宏，避免宏名被解析成函数名。此外，Parser 解析前调用 `preproc.NormalizeMacroComments`：把 `#define` 逻辑行（含 `\` 续行）内的注释按字节置空（等长、保留换行，跳过字符串/字符字面量；注释内的行尾 `\` 是 C 预处理续行符，必须保留，否则逻辑行会在注释处提前结束、宏体尾部泄漏成源码）。tree-sitter 的 `preproc_arg` 在宏体内遇到块注释后不再把后续续行视为宏体，宏定义会提前结束、剩余宏体被当作源码解析成幻影声明/变量；置空后宏体可被完整识别，Collector 仍从原始源码按字节区间取宏体原文。该归一化只影响解析用源码，不改变元素/关系的字节坐标。
 
-宏名识别：本文件有 `#define` 时用宏表；宏定义在被包含头文件（本文件不可见）时，按「全大写且含下划线」的宏名形态兜底（`isMacroLikeName`）。
+宏名识别：本文件有 `#define` 时用宏表；宏定义在被包含头文件（本文件不可见）时，按「全大写且含下划线」的宏名形态兜底（`isMacroLikeName`）。除项目内宏外，另内置少量平台/标准库宏：纯属性对象宏（`CALLBACK`/`WINAPI` 等调用约定、glibc `__BEGIN_DECLS`/`__END_DECLS`、`<inttypes.h>` 的 `PRI*8/16/32/64/MAX` 格式化串）按属性置空；纯属性函数宏（GNU `__attribute__((...))`、MSVC `__declspec(...)`）在属性调用位置连同实参置空。
 
 宏表构建（`preproc.BuildMacroIndex`）按翻译单元（文件 + 传递 include 闭包）求可见宏，并以项目级并集兜底头文件片段场景。`.inc` 宏片段（如 protobuf `port_def.inc`、`port_undef.inc`）不在语言的扫描扩展名内，但常被头文件 include 并定义属性/可见性宏；构建宏表时会递归收集 root 下的 `.inc` 作为**仅用于宏表**的输入（不参与元素收集），否则 `PROTOBUF_NONNULL` 等宏会被当作标识符劈裂声明语法。项目级并集取「曾定义」并集（忽略 `#undef`）：成对的 `def.inc`/`undef.inc` 在文件末尾撤销宏，按最终状态会漏掉中途使用点；单文件 TU 表仍严格尊重 `#undef`。
 

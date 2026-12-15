@@ -446,6 +446,13 @@ type macroTable struct {
 	declMemo map[string]bool
 }
 
+// builtinAttributeCalls 是未在项目内定义、但可判定为纯属性的函数式宏：
+// GNU/MSVC 的属性说明符 `__attribute__((...))` / `__declspec(...)`。
+// 它们出现在声明符之后或类型之前，整段置空不改变语法。
+var builtinAttributeCalls = map[string]bool{
+	"__attribute__": true, "__attribute": true, "__declspec": true,
+}
+
 // builtinAttributeMacros 是常见平台 SDK 中未在本项目头文件集内定义的
 // 「纯属性/调用约定」对象式宏。它们出现在返回类型与声明符之间
 // （`void CALLBACK f(...)`），不置空会让 tree-sitter 把宏名当成类型后的
@@ -454,6 +461,16 @@ var builtinAttributeMacros = map[string]bool{
 	"CALLBACK": true, "WINAPI": true, "WINAPIV": true, "APIENTRY": true,
 	"STDAPICALLTYPE": true, "STDMETHODCALLTYPE": true, "CDECL": true,
 	"NTAPI": true, "PASCAL": true, "FAR": true, "NEAR": true,
+	// glibc 的 extern "C" 开闭括号宏：成对置空后括号平衡，声明按普通
+	// C++ 声明解析。
+	"__BEGIN_DECLS": true, "__END_DECLS": true,
+	// <inttypes.h> 的格式化串拼接宏（`"%" PRId64`）：置空后为合法字符串。
+	"PRId8": true, "PRId16": true, "PRId32": true, "PRId64": true, "PRIdMAX": true,
+	"PRIi8": true, "PRIi16": true, "PRIi32": true, "PRIi64": true, "PRIiMAX": true,
+	"PRIo8": true, "PRIo16": true, "PRIo32": true, "PRIo64": true, "PRIoMAX": true,
+	"PRIu8": true, "PRIu16": true, "PRIu32": true, "PRIu64": true, "PRIuMAX": true,
+	"PRIx8": true, "PRIx16": true, "PRIx32": true, "PRIx64": true, "PRIxMAX": true,
+	"PRIX8": true, "PRIX16": true, "PRIX32": true, "PRIX64": true, "PRIXMAX": true,
 }
 
 func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable {
@@ -491,6 +508,14 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 		}
 		t.obj[name] = true
 		t.info[name] = MacroInfo{Name: name, Kind: MacroObject, Shape: ShapeAttribute}
+	}
+	for name := range builtinAttributeCalls {
+		if _, ok := t.info[name]; ok {
+			continue
+		}
+		t.fn[name] = true
+		delete(t.obj, name)
+		t.info[name] = MacroInfo{Name: name, Kind: MacroFunction, Shape: ShapeAttribute}
 	}
 	return t
 }
@@ -747,6 +772,12 @@ var declBodyKeywords = map[string]bool{
 	"typedef": true, "using": true, "template": true, "namespace": true,
 	"friend": true, "static": true, "const": true, "constexpr": true,
 	"extern": true,
+	// 展开体以类型关键字开头的声明（如 STRINGPIECE_BINARY_PREDICATE →
+	// `bool operator<(...) const { ... }`）。按声明式宏整行置空，避免
+	// 未展开的宏调用在类体内成为语法错误。
+	"void": true, "bool": true, "char": true, "short": true, "int": true,
+	"long": true, "float": true, "double": true, "signed": true, "unsigned": true,
+	"auto": true, "size_t": true, "ssize_t": true, "wchar_t": true,
 	// 访问说明符只可能出现在类声明体内（DISABLE_COPY_AND_ASSIGN 等）。
 	"private": true, "public": true, "protected": true,
 }
@@ -1180,7 +1211,11 @@ func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, table *macroTabl
 		i++
 	}
 	name := string(src[s:i])
-	if !table.isFunction(name) && !isMacroLikeName(name) {
+	// 只接受形如返回类型宏的全大写名（GTEST_ADD_REF_ 等）。混合大小写的
+	// 函数式宏可能是与构造函数同名的守卫宏（如 `#define MutexLockGuard(x)`，
+	// 定义在类之后，但项目级宏并集会让它在构造函数处可见），把
+	// `explicit MutexLockGuard(...)` 误当返回类型宏会抹掉构造函数声明符。
+	if !isMacroLikeName(name) {
 		return
 	}
 	for i < eol && (src[i] == ' ' || src[i] == '\t') {
