@@ -1,6 +1,8 @@
 package context
 
 import (
+	"strings"
+
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 )
@@ -48,7 +50,11 @@ func (idx *DefinitionIndex) Add(def *core.DefinitionEntry) (*core.DefinitionEntr
 	idx.qnAllIndex[def.Element.QualifiedName] = append(idx.qnAllIndex[def.Element.QualifiedName], def)
 	idx.shortNameIndex[def.Element.Name] = append(idx.shortNameIndex[def.Element.Name], def)
 
-	if _, exists := idx.primaryIndex[def.Element.QualifiedName]; !exists {
+	if existing, exists := idx.primaryIndex[def.Element.QualifiedName]; !exists {
+		idx.primaryIndex[def.Element.QualifiedName] = def
+	} else if shouldReplacePrimary(existing, def) {
+		// Java 无声明/定义分离，同一 FQN 可能同时出现在生产源与测试桩中。
+		// 主条目选择必须与并行收集顺序无关，否则解析目标会随运行漂移。
 		idx.primaryIndex[def.Element.QualifiedName] = def
 	}
 
@@ -87,6 +93,23 @@ func (idx *DefinitionIndex) FindByShortName(name string) []*core.DefinitionEntry
 func (idx *DefinitionIndex) FindOverloadCandidates(noParamsQN string) ([]*core.DefinitionEntry, bool) {
 	entries, ok := idx.overloadIndex[noParamsQN]
 	return entries, ok
+}
+
+// shouldReplacePrimary 判断同一裸 QN 的新条目是否应取代当前主条目。
+// 优先非测试源码（生产定义），其次取路径字典序较小者，保证并行收集下的选择确定。
+func shouldReplacePrimary(current, candidate *core.DefinitionEntry) bool {
+	currentTest := isTestSourcePath(current.Element.Path)
+	candidateTest := isTestSourcePath(candidate.Element.Path)
+	if currentTest != candidateTest {
+		return !candidateTest
+	}
+	return candidate.Element.Path < current.Element.Path
+}
+
+// isTestSourcePath 判断相对路径是否位于 Maven/Gradle 的测试源码根（src/test/）。
+func isTestSourcePath(path string) bool {
+	path = strings.ReplaceAll(path, "\\", "/")
+	return strings.HasPrefix(path, "src/test/") || strings.Contains(path, "/src/test/")
 }
 
 // qnKey 构造全量索引键：QN + "|" + Kind + "|" + Path。

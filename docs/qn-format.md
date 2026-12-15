@@ -396,7 +396,7 @@ GlobalContext / FileContext 提供两类 QN 索引（文件级实现在 `core.Ba
 |---|---|---|
 | `qualifiedNameMap`（文件内） | 精确 QN | 同 QN 多条目（不同 Kind），查找定义优先 |
 | `shortNameMap`（文件内） | 短名（Name） | 可多个（重载/重名） |
-| `qnIndex`（全局） | **`QN + "|" + Kind`** | 声明/定义共存（C/C++ 的 `FUNCTION_DECL` 与 `FUNCTION` 同 QN 不互相吞并） |
+| `qnIndex`（全局） | **`QN + "|" + Kind + "|" + Path`** | 声明/定义共存，且跨文件同 QN 不互相吞并（C/C++ 的 `FUNCTION_DECL` 与 `FUNCTION`；Java 的生产类与同名测试桩） |
 | `primaryIndex`（全局） | 裸 QN | 主索引，**定义优先**（声明不覆盖定义；纯声明仍可命中） |
 | `declDefIndex`（文件内） | **`QN + "|" + Kind`** | 同文件「声明 → 定义」原地替换（元数据 `cpp.is_declaration` + 语言 `FileIndexPolicy`），避免前向声明遮蔽后续定义 |
 | `overloadIndex`（全局） | 去参 QN | 重载消解用（`类QN.方法名` → 多候选）；参与 kind 由语言 `DefinitionIndex` 实现决定（Java=`Method`；C/C++=`Method/Function/MethodDecl/FunctionDecl`） |
@@ -405,7 +405,9 @@ GlobalContext / FileContext 提供两类 QN 索引（文件级实现在 `core.Ba
 1. 文件内短名 → 全局精确 QN → 包内 QN → 通配符导入 QN。
 2. 方法解析先用 `overloadIndex`（去参 QN）收集候选，再用参数数量/类型打分选最佳重载。
 
-> 索引键含 Kind 是 2026-11-06 上下文接口化改造的关键变更（G2），使 C/C++ 的声明与定义能同时注册并分别查找。
+> 索引键含 Kind 是 2026-11-06 上下文接口化改造的关键变更（G2），使 C/C++ 的声明与定义能同时注册并分别查找；键再含 Path 使跨文件同 QN 的元素（多 `main`、amalgamation 副本、Java 生产类与测试桩）不会被静默丢弃。
+
+Java 无声明/定义分离，同一裸 QN 可能跨文件重复（典型为生产类与其测试桩）。此时 `primaryIndex` 的选择必须与并行收集顺序无关：优先非 `src/test/` 源码，其余取路径字典序较小者；`qnAllIndex` 仍保留全部条目。
 
 ## 7. 测试校准
 
