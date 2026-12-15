@@ -64,7 +64,7 @@ Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp
 | # | 边界 | 说明 |
 |---|---|---|
 | D1 | ~~**枚举常量带类体**~~ **已修复** | `enum E { A { int f; void m(){} } }` 的类体成员挂到常量之下（`E.A.f`、`E.A.m()`），`EnclosingQN=E.A`、`TypeQN=E`；`enum_constant` 已纳入作用域容器 |
-| D2 | **record 紧凑构造器块** | 紧凑构造器体收集为 `Record.block$N`（`EnclosingQN=record`），未单独建模为构造器方法 |
+| D2 | **record 紧凑构造器块** | 紧凑构造器体收集为 `Record.block$N`（`EnclosingQN=record`），未单独建模为构造器方法；体内赋值/调用等动作关系的 Source 即该 `block$N`（`determinePreciseSource` 已把 `compact_constructor_declaration` 下的 block 归为 ScopeBlock） |
 | D3 | **默认包** | 无 `package` 声明时 `NamespaceQN="(default)"`（哨兵 QN，见下）；其余字段不受影响 |
 | D4 | **外部符号** | resolver 兜底的外部元素只有 `NamespaceQN`（包前缀或 `<external>`），`EnclosingQN`/`TypeQN` 为空（无源码词法上下文） |
 
@@ -91,10 +91,10 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | Extend | 类继承 / 接口继承 / 匿名类实现接口（`new Runnable(){}` 记 EXTEND） |
 | Implement | 类实现接口 |
 | Annotation | 注解引用（`java.rel.annotation.target`） |
-| Parameter | 方法形参类型（`java.rel.parameter.index`） |
-| Return | 方法返回类型（`java.rel.return.dimensions` / `has_type_arguments`） |
+| Parameter | 方法形参类型（`java.rel.parameter.index` / `java.rel.parameter.name` / `java.rel.parameter.is_varargs`） |
+| Return | 方法返回类型（`java.rel.raw_text` + `java.rel.return.is_array` / `java.rel.return.is_primitive`） |
 | Throw | 异常：签名声明（`is_signature`）或主动抛出（`is_runtime`/`is_rethrow`） |
-| TypeArg | 泛型实参（`parent_type` / `depth` / `is_wildcard`） |
+| TypeArg | 泛型实参（`java.rel.type_arg.index` / `java.rel.ast_kind` / `java.rel.raw_text`） |
 
 ### 3.2 动作关系（带 Location，Source 由 `determinePreciseSource` 定位）
 
@@ -174,6 +174,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | 7 | 注解处理器 | 不执行编译期注解处理器；仅按源码注解文本识别 Lombok 等 |
 | 8 | 构造引用 `Type::new` | 与 `new Type(...)` 同路径消解为真实构造器元素（`OnlyArg::new` → `OnlyArg.OnlyArg(String)`）；tree-sitter 对 `::new` 无 `object`/`name` 字段，由 segmenter 手工取 `::` 前类型节点 |
 | 9 | 接口/注解匿名类实例化 | `new Iface(){}` 只产 CREATE，不产 CALL（接口无构造器，`resolveConstructor` 返回 nil），避免悬空 `Iface.Iface()` |
+| 10 | `var` 局部变量类型推断 | 未实现：`var x = ...` 的 `java.variable.raw_type` / `type_with_qn` 记录字面量 `"var"`，`receiverTypeUnknown` 将其视为类型不可知，因此 `x.method()` 的 CALL 不产出（USE 仍产出，`java.rel.use.receiver_type="var"`）。需要真实类型推断时显式声明类型 |
 
 ### 6.2 外部符号兜底行为（2026-11-05 重评估）
 

@@ -327,8 +327,12 @@ func (e *Extractor) determinePreciseSource(n coreast.Node, fCtx core.FileContext
 			k = model.ScopeBlock
 		case "block":
 			// 实例初始化块（父为 class_body）归为 ScopeBlock；
+			// record 紧凑构造器体（父为 compact_constructor_declaration）同样归为
+			// ScopeBlock（Collector 已将其注册为 `Record.block$N`）。若在此处 continue，
+			// 会一路越过 record 的 class_body 返回 nil，导致紧凑构造器体内的赋值/调用
+			// 等动作关系全部静默丢失。
 			// 普通块（方法体/循环体等）继续向上定位到所属方法/静态块/Lambda。
-			if p := curr.Parent(); p != nil && p.Kind() == "class_body" {
+			if p := curr.Parent(); p != nil && (p.Kind() == "class_body" || p.Kind() == "compact_constructor_declaration") {
 				k = model.ScopeBlock
 			} else {
 				continue

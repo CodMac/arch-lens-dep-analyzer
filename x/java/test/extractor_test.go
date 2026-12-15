@@ -1019,6 +1019,49 @@ func TestExtractorInitializerBlocks(t *testing.T) {
 	}
 }
 
+// TestExtractorRecordCompactConstructorSource 验证 record 紧凑构造器体内的动作关系不再丢失。
+// 缺陷：determinePreciseSource 的 block 分支此前只认 class_body 父节点（实例初始化块），
+// 未覆盖 compact_constructor_declaration，导致紧凑构造器体内的赋值/引用越过 record 的
+// class_body 返回 nil，动作关系被静默丢弃。修复后该体被注册为 RecordQN.block$N，
+// 体内 ASSIGN/USE 以该 block 为 Source 产出。本用例锁定该回归。
+func TestExtractorRecordCompactConstructorSource(t *testing.T) {
+	paths := resolveSuitePaths(t, "compact_ctor")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		recordQN = "com.example.rel.compact_ctor.CompactCtorSuite"
+		blockQN  = recordQN + ".block$1"
+		nameQN   = recordQN + ".name"
+	)
+
+	// 1. ASSIGN：紧凑构造器 block 体 -> record 组件字段 name（Kind=FIELD）。
+	assign := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Assign || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == blockQN &&
+			r.Target.QualifiedName == nameQN && r.Target.Kind == model.Field
+	})
+	if assign == nil {
+		t.Errorf("紧凑构造器体内 ASSIGN %s -> %s (FIELD) 未找到（紧凑构造器 Source 丢失回归?）", blockQN, nameQN)
+	}
+
+	// 2. USE：同一 Source 对组件字段 name 的引用，出现次数 >= 1（体现多重性）。
+	useCount := 0
+	for _, r := range rels {
+		if r.Type != model.Use || r.Source == nil || r.Target == nil {
+			continue
+		}
+		if r.Source.QualifiedName == blockQN &&
+			r.Target.QualifiedName == nameQN && r.Target.Kind == model.Field {
+			useCount++
+		}
+	}
+	if useCount < 1 {
+		t.Errorf("紧凑构造器体内 USE %s -> %s (FIELD) 出现次数 = %d, want >= 1", blockQN, nameQN, useCount)
+	}
+}
+
 // TestExtractorStreamLambdaChainSource 验证 stream 链式 filter+forEach 两级 lambda 的 Source 归属。
 // 场景（use/case10 StreamLambdaChainSuite）：list.stream().filter(e -> ...).forEach(config -> { body })，
 // filter 谓词 lambda 与 forEach 消费者 lambda 起始行在同一行（链式写法）。
