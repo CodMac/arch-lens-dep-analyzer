@@ -77,7 +77,7 @@ func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) [
 	// 点分嵌套名：Class.NestedInterface 形态（如 CodecConfigurer.DefaultCodecs）。
 	// import 键是外层短名（CodecConfigurer），整串查 import 必然 miss；
 	// 拆外层逐级解析：先按标准检索解析外层，再在解析 QN 下拼后缀查全局定义。
-	if strings.Contains(symbol, ".") {
+	if strings.Contains(symbol, ".") && isDottedIdentifierName(symbol) {
 		if def := resolveDottedNested(gc, fc, symbol); def != nil {
 			return []*core.DefinitionEntry{def}
 		}
@@ -140,7 +140,7 @@ func PreciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol strin
 	}
 
 	// 点分嵌套类型名。
-	if strings.Contains(symbol, ".") {
+	if strings.Contains(symbol, ".") && isDottedIdentifierName(symbol) {
 		if def := resolveDottedNestedType(gc, fc, symbol); def != nil {
 			return []*core.DefinitionEntry{def}
 		}
@@ -397,6 +397,44 @@ func typeParamName(part string) string {
 		part = part[:idx]
 	}
 	return part
+}
+
+// isDottedIdentifierName 判断 symbol 是否为合法的点分 Java 标识符（A.B.C）。
+// 只有这种形态才值得按嵌套类型逐段解析；字符串字面量/表达式文本（含引号、
+// 空格、括号等）进入 resolveDottedNested 会按其中的 '.' 指数级递归，必须拦截。
+func isDottedIdentifierName(symbol string) bool {
+	if symbol == "" {
+		return false
+	}
+	start := 0
+	for i := 0; i <= len(symbol); i++ {
+		if i != len(symbol) && symbol[i] != '.' {
+			continue
+		}
+		if i == start {
+			return false // 空段（前导/连续/尾随 '.'）
+		}
+		first := symbol[start]
+		if !isIdentStart(first) {
+			return false
+		}
+		for j := start + 1; j < i; j++ {
+			if !isIdentPart(symbol[j]) {
+				return false
+			}
+		}
+		start = i + 1
+	}
+	return true
+}
+
+func isIdentStart(c byte) bool {
+	return c == '_' || c == '$' || c >= 0x80 ||
+		(c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func isIdentPart(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
 }
 
 // resolveDottedNested 解析点分嵌套类型名（Class.NestedInterface / A.B.C 多级嵌套）。
