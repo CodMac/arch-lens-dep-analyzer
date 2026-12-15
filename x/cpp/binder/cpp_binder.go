@@ -149,10 +149,19 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 		if helper.IsDependentTemplateType(rawType) {
 			return ""
 		}
+		// 宏文本/表达式文本剥不出类型名时，原文也不是合法类型 QN。
+		if !helper.IsValidQualifiedTypeName(strings.TrimSpace(rawType)) {
+			return ""
+		}
 		return rawType
 	}
 	if b.resolver.IsPrimitive(base) {
 		return base
+	}
+	// 宏文本（如 PB_TEST_CHOOSE_TYPE((...), ...)）按类型语法剥壳后可能残留
+	// 分隔符，不是真实类型名，不能写入 WithQN 下游。
+	if !helper.IsValidQualifiedTypeName(base) {
+		return ""
 	}
 	// 模板类型参数（Dtype/TypeParam/N）不是真实类型依赖：保留原名，
 	// 不能因其它文件存在同名 typedef 就展开（如 python 的 caffe::Dtype）。
@@ -319,7 +328,9 @@ func (b *Binder) findAliasElem(gc core.GlobalContext, fCtx core.FileContext, own
 		return nil
 	}
 	var found *model.CodeElement
-	for _, def := range gc.Definitions() {
+	// 走全局短名索引而非全量 Definitions 扫描：大型仓库（protobuf）中
+	// 未命中的别名查询极多，全量扫描会退化为 O(查询数 × 定义数)。
+	for _, def := range gc.FindByShortName(name) {
 		if def.Element.Kind != model.Type || def.Element.Name != name {
 			continue
 		}

@@ -2,6 +2,7 @@ package preproc
 
 import (
 	"bytes"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -57,6 +58,10 @@ type MacroInfo struct {
 // 头（如 asio 的 impl/*.hpp 依赖外层 TU 已 include config.hpp）。按单文件 TU
 // 计算会漏掉这类宏，故以「全局并集」作为兜底（宏名在项目内具有唯一性，
 // 过近似只会多置空宏 token，不会误伤真实标识符）。
+//
+// 全局并集取「曾定义」并集（忽略 #undef）：归一化只关心某名字是否曾为宏，
+// 成对的 def.inc/undef.inc 会在末尾撤销宏，按最终状态会漏掉中途使用点。
+// 单文件 byFile 表仍严格按文本顺序处理 #undef。
 type MacroIndex struct {
 	byFile map[string]map[string]MacroInfo
 	global map[string]MacroInfo
@@ -108,6 +113,10 @@ type macroEvent struct {
 // include 解析：引号形式先查同目录，再按路径后缀匹配已知文件集；
 // 尖括号形式仅做后缀匹配（项目内头文件），系统头不在文件集内则忽略。
 func BuildMacroIndex(root string, files []string) *MacroIndex {
+	// `.inc` 宏片段（如 protobuf 的 port_def.inc）不在语言的扫描扩展名内，
+	// 但常被头文件 include 并定义属性/可见性宏。纳入预扫集合，仅用于宏表
+	// 构建（不参与元素收集），否则这些宏被当作标识符，劈裂类型/声明语法。
+	files = appendIncMacroFiles(root, files)
 	norm := make([]string, 0, len(files))
 	fileSet := make(map[string]bool, len(files))
 	byBase := make(map[string][]string)
@@ -145,14 +154,56 @@ func BuildMacroIndex(root string, files []string) *MacroIndex {
 		global: make(map[string]MacroInfo),
 	}
 	for _, f := range norm {
-		m := b.macrosFor(f, make(map[string]bool))
-		idx.byFile[f] = m
-		// 全局并集：按文件排序顺序合并，保证确定性（后者覆盖前者）。
-		for name, info := range m {
-			idx.global[name] = info
+		idx.byFile[f] = b.macrosFor(f, make(map[string]bool))
+	}
+	// 全局并集取「曾定义」并集（忽略 #undef），按文件排序顺序合并保证确定性。
+	// 归一化需要的是「某名字在 TU 内曾是宏」：成对出现的 def.inc/undef.inc
+	// （如 upb 的 UPB_PRIVATE、protobuf 的 PROTOBUF_*）在文件末尾被 #undef，
+	// 按最终状态会漏掉中途使用点的宏，导致宏名被当作标识符劈裂语法。
+	// 仅用于归一化兜底，byFile 仍严格按文本顺序尊重 #undef。
+	for _, f := range norm {
+		for _, ev := range events[f] {
+			if ev.kind == evDefine {
+				idx.global[ev.name] = ev.info
+			}
 		}
 	}
 	return idx
+}
+
+// appendIncMacroFiles 递归收集 root 下的 `.inc` 宏片段，追加到预扫文件集。
+// 仅用于宏表构建：这些文件不会被语言 Collector 当作翻译单元分析。
+func appendIncMacroFiles(root string, files []string) []string {
+	if root == "" {
+		return files
+	}
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		seen[normalizeMacroPath(f)] = true
+	}
+	var extras []string
+	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info.IsDir() {
+			// 跳过隐藏目录（.git 等），避免无谓遍历。
+			if p != root && strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.EqualFold(filepath.Ext(p), ".inc") {
+			return nil
+		}
+		n := normalizeMacroPath(p)
+		if !seen[n] {
+			seen[n] = true
+			extras = append(extras, p)
+		}
+		return nil
+	})
+	return append(files, extras...)
 }
 
 type macroBuilder struct {

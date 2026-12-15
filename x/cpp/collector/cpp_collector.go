@@ -1756,10 +1756,12 @@ func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
 		// 结构化绑定（auto [a, b] = ...）：无单一名称，由 identifyDeclaration 展开。
 		return "", false
 	case "qualified_identifier":
-		// 类外转换运算符（Holder::operator Target）的 name 是 operator_cast，
-		// 其文本含空格；整体 normalizeQualified 会去空白拼成 operatorTarget()const。
-		// 按 scope/name 结构化拼接，名称部分交给 operator_cast 分支归一化。
-		if name := decl.ChildByFieldName("name"); name != nil && name.Kind() == "operator_cast" {
+		// 类外运算符（Holder::operator Target / Holder::operator delete）的 name
+		// 是 operator_cast / operator_name，其文本含空格；整体 normalizeQualified
+		// 会去空白拼成 operatorTarget()const / operatordelete，破坏运算符身份。
+		// 按 scope/name 结构化拼接，名称部分交给对应分支归一化。
+		if name := decl.ChildByFieldName("name"); name != nil &&
+			(name.Kind() == "operator_cast" || name.Kind() == "operator_name") {
 			n, _ := declaratorFullName(name, src)
 			if scope := decl.ChildByFieldName("scope"); scope != nil {
 				s, _ := declaratorFullName(scope, src)

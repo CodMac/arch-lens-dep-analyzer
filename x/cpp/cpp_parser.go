@@ -133,8 +133,12 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
 	}
 
+	// 投影树同样做完整宏归一化（与原始树同口径）：投影阶段只处理了类型注解
+	// 宏，语句/属性/拼接/默认实参等宏若留到解析器，会破坏语法或产生畸形的
+	// cast/声明节点。归一化等长，不影响投影区间与字节坐标。
 	end = tr.Sub("parse.projected")
-	tree := p.parser.Parse(proj.Source, nil)
+	projSrc := preproc.NormalizeMacrosWith(proj.Source, macros, global)
+	tree := p.parser.Parse(projSrc, nil)
 	parses++
 	end()
 	if tree == nil {
@@ -185,8 +189,11 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 				tr.Count("parse.alt_skip_empty")
 				return
 			}
+			// 补充投影与主树同口径做完整宏归一化，否则宏名会被当作标识符
+			// 劈裂语法（等长，不影响分支区间）。
+			altSrc := preproc.NormalizeMacrosWith(alt.Source, macros, global)
 			// 相同投影只解析一次（不同组/分支可能投影出完全相同的源码）。
-			h := hashBytes(alt.Source)
+			h := hashBytes(altSrc)
 			if _, ok := seenAlt[h]; ok {
 				tr.Count("parse.alt_skip_dup")
 				return
@@ -195,7 +202,7 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 			altBudget--
 
 			end := tr.Sub("parse.alt")
-			altTree := p.parser.Parse(alt.Source, nil)
+			altTree := p.parser.Parse(altSrc, nil)
 			parses++
 			end()
 			tr.Count("parse.alt")

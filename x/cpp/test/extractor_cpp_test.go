@@ -1034,7 +1034,7 @@ func TestExtractorCppUsingDecl(t *testing.T) {
 		})
 	}
 	// using namespace 的相对命名空间按当前作用域补前缀解析到源码命名空间。
-	for _, src := range []string{"rel_ns::deep::rel_user()", "rel_ns::rel_qual_user()"} {
+	for _, src := range []string{"rel_ns::deep::rel_user()", "rel_ns::rel_qual_user()", "rel_ns::abs_qual_user()"} {
 		src := src
 		FindRel(t, rels, func(r *model.DependencyRelation) bool {
 			return r.Type == model.Use && r.Source.QualifiedName == src &&
@@ -1384,5 +1384,27 @@ func TestExtractorCppLocalVarCrossFile(t *testing.T) {
 	}
 	if rel.Target.QualifiedName != "main(int,char**)::datum" {
 		t.Fatalf("USE datum target QN = %q, want main(int,char**)::datum", rel.Target.QualifiedName)
+	}
+}
+
+// TestExtractorCppCastMacroSanitized 拼接宏包裹的 cast 类型：宏归一化后按原始
+// 字节取节点文本会混入被置空的 `)`，畸形类型名不得臆造为外部类型 QN。
+func TestExtractorCppCastMacroSanitized(t *testing.T) {
+	paths := ResolvePaths(t, "extractor/cpp/cast_macro", "*.cpp")
+	ec := RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	// 普通 cast 仍正常解析。
+	FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Cast && r.Source.QualifiedName == "cast_known(void*)" &&
+			r.Target.QualifiedName == "Real"
+	})
+	// 拼接宏包裹的未知类型：节点文本含被置空的 `)`，直接丢弃该 CAST。
+	for _, r := range ec.Relations {
+		if r.Type != model.Cast || r.Source.QualifiedName != "cast_paste_unknown(void*)" {
+			continue
+		}
+		if strings.ContainsAny(r.Target.QualifiedName, "()*&") {
+			t.Fatalf("malformed cast target QN leaked: %q", r.Target.QualifiedName)
+		}
 	}
 }

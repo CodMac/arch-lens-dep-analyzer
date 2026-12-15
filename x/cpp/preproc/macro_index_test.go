@@ -48,6 +48,62 @@ func TestMacroIndexIncludeClosure(t *testing.T) {
 	}
 }
 
+// TestMacroIndexIncFragment 验证 `.inc` 宏片段即使不在扫描文件集中，
+// 也会被预扫并参与 include 闭包：a.h -> attrs.inc 的宏应可见。
+func TestMacroIndexIncFragment(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, dir, "attrs.inc", "#define ATTR_EMPTY\n")
+	aH := writeFixture(t, dir, "a.h", "#include \"attrs.inc\"\nATTR_EMPTY void f();\n")
+
+	idx := BuildMacroIndex(dir, []string{aH})
+
+	if _, ok := idx.ForFile(aH)["ATTR_EMPTY"]; !ok {
+		t.Errorf("a.h should see ATTR_EMPTY defined in included .inc fragment")
+	}
+}
+
+// TestMacroIndexGlobalIncludesUndef 全局并集取「曾定义」并集（忽略 #undef）：
+// 成对 def/undef 的宏在文件末尾被撤销，按最终状态会漏掉中途使用点。
+// 单文件 ForFile 表仍严格尊重 #undef。
+func TestMacroIndexGlobalIncludesUndef(t *testing.T) {
+	dir := t.TempDir()
+	aH := writeFixture(t, dir, "a.h", "#define LATE 1\n#undef LATE\n")
+	idx := BuildMacroIndex(dir, []string{aH})
+
+	if _, ok := idx.Global()["LATE"]; !ok {
+		t.Errorf("global union should keep ever-defined macro LATE (ignore #undef)")
+	}
+	if _, ok := idx.ForFile(aH)["LATE"]; ok {
+		t.Errorf("per-file table must respect #undef")
+	}
+}
+
+// TestNormalizeMultilinePasteMacro 跨行的名字拼接宏调用也要置空包装宏与括号，
+// 保留内层标识符；否则宏名会被解析成函数名、参数列表错位。
+func TestNormalizeMultilinePasteMacro(t *testing.T) {
+	dir := t.TempDir()
+	h := writeFixture(t, dir, "ml.h", "#define PRIV(x) x##_dont_copy\n")
+	cpp := writeFixture(t, dir, "ml.cpp", `#include "ml.h"
+void PRIV(
+    Foo)(int x) {}
+`)
+	idx := BuildMacroIndex(dir, []string{h, cpp})
+	src, _ := os.ReadFile(cpp)
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	if bytes.Contains(out, []byte("PRIV")) {
+		t.Errorf("multi-line paste macro wrapper should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("Foo")) {
+		t.Errorf("paste macro inner identifier should be kept: %q", out)
+	}
+	if bytes.Count(out, []byte("(")) != bytes.Count(out, []byte(")")) {
+		t.Errorf("paren imbalance: %q", out)
+	}
+}
+
 // TestNormalizeWithMacroIndex 验证跨文件宏被识别并等长置空，且花括号保持平衡。
 func TestNormalizeWithMacroIndex(t *testing.T) {
 	dir := t.TempDir()

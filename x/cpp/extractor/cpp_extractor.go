@@ -1645,6 +1645,9 @@ func (ac *actionCtx) handleUsingNamespace(node coreast.Node) {
 		return
 	}
 	name := strings.TrimSpace(helper.GetNodeContent(qual, *ac.fCtx.SourceBytes()))
+	// `using namespace ::ns;` 的前导 `::` 是全局作用域限定，不进入 QN：
+	// 否则目标会变成不存在的 `::ns`，与元素 QN（无前导 `::`）口径不一致。
+	name = strings.TrimPrefix(name, "::")
 	if name == "" {
 		return
 	}
@@ -1723,6 +1726,8 @@ func (ac *actionCtx) handleNamespaceAlias(node coreast.Node) {
 		return
 	}
 	name := strings.TrimSpace(rhs.Utf8Text(*ac.fCtx.SourceBytes()))
+	// `namespace a = ::ns;` 的前导 `::` 是全局作用域限定，不进入 QN。
+	name = strings.TrimPrefix(name, "::")
 	if name == "" {
 		return
 	}

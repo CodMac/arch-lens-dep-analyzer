@@ -35,6 +35,7 @@ namespace q_alias = udns_outer::inner;
 // 外部命名空间别名（简单名 / 限定名）不应被静默丢弃。
 namespace ext_alias = extns;
 namespace ext_alias2 = boost::python;
+namespace abs_alias = ::boost::python;
 
 void ud_fn() {
     using udns::ud_free;
@@ -50,5 +51,9 @@ void rel_user() {
 }
 void rel_qual_user() {
     using namespace rel_ns::inner;
+}
+// 前导 `::`（全局作用域）不进入 QN。
+void abs_qual_user() {
+    using namespace ::rel_ns::inner;
 }
 }

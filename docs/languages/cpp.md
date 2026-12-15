@@ -384,9 +384,13 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空。
 5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；实参列表允许跨行（`TYPED_TEST(Suite,\n    Name) {`），括号在整个源码中配对，改写保留原区间换行（落在合成声明内部的换行移到声明之后），避免投影合并行影响 `//` 注释与行结构。字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。合成函数位于命名空间作用域，但 Resolver 将其函数体中的 `this` 绑定到同名测试套件类（见 §4 接收者形态表 `this->` 行）。类型参数化测试宏（`TYPED_TEST`/`TYPED_TEST_P`）的合成函数额外记录 `cpp.template.params=<typename TypeParam>`，使测试体中的 `TypeParam` 按 fixture 类型参数处理：函数式转换 `TypeParam(x)` 不产外部 CALL，局部变量/模板实参中的 `TypeParam` 不产 TYPE_ARG。
 
-此外，Parser 解析前调用 `preproc.NormalizeMacroComments`：把 `#define` 逻辑行（含 `\` 续行）内的注释按字节置空（等长、保留换行，跳过字符串/字符字面量）。tree-sitter 的 `preproc_arg` 在宏体内遇到块注释后不再把后续续行视为宏体，宏定义会提前结束、剩余宏体被当作源码解析成幻影声明/变量；置空后宏体可被完整识别，Collector 仍从原始源码按字节区间取宏体原文。该归一化只影响解析用源码，不改变元素/关系的字节坐标。
+上述完整归一化（`NormalizeMacrosWith`）对**投影树、原始树与分支回补树都执行**：条件编译投影阶段只做类型注解宏归一化，语句/属性/拼接/默认实参等宏若留到解析器会破坏语法（如拼接宏包裹的 cast 类型产生畸形节点）。归一化等长，不影响投影区间与字节坐标；但 Extractor 按原始字节区间取文本时仍可能读到被置空的宏包裹符号，类型解析据此拒绝畸形类型名（见 §5.7 与 §4 类型解析）。
+
+名字拼接宏（`#define PRIV(x) x##_suffix`）的调用若跨行（`PRIV(\n name)`），逐物理行配对找不到右括号，会在整段源码上配对括号并同样置空包装宏，避免宏名被解析成函数名。此外，Parser 解析前调用 `preproc.NormalizeMacroComments`：把 `#define` 逻辑行（含 `\` 续行）内的注释按字节置空（等长、保留换行，跳过字符串/字符字面量）。tree-sitter 的 `preproc_arg` 在宏体内遇到块注释后不再把后续续行视为宏体，宏定义会提前结束、剩余宏体被当作源码解析成幻影声明/变量；置空后宏体可被完整识别，Collector 仍从原始源码按字节区间取宏体原文。该归一化只影响解析用源码，不改变元素/关系的字节坐标。
 
 宏名识别：本文件有 `#define` 时用宏表；宏定义在被包含头文件（本文件不可见）时，按「全大写且含下划线」的宏名形态兜底（`isMacroLikeName`）。
+
+宏表构建（`preproc.BuildMacroIndex`）按翻译单元（文件 + 传递 include 闭包）求可见宏，并以项目级并集兜底头文件片段场景。`.inc` 宏片段（如 protobuf `port_def.inc`、`port_undef.inc`）不在语言的扫描扩展名内，但常被头文件 include 并定义属性/可见性宏；构建宏表时会递归收集 root 下的 `.inc` 作为**仅用于宏表**的输入（不参与元素收集），否则 `PROTOBUF_NONNULL` 等宏会被当作标识符劈裂声明语法。项目级并集取「曾定义」并集（忽略 `#undef`）：成对的 `def.inc`/`undef.inc` 在文件末尾撤销宏，按最终状态会漏掉中途使用点；单文件 TU 表仍严格尊重 `#undef`。
 
 ### 5.8 「裸调用 + 换行 + `<<`」歧义归一化（`normalizeShiftCalls`）
 
@@ -526,7 +530,7 @@ type expr struct {
 - **模板类型参数不绑定同名 typedef**：`template <typename Dtype> class Blob` 中的 `Dtype` 由 `helper.TemplateParamNames` 从 `cpp.template.params` 解析（支持多参数、默认实参、`typename...`、concept 约束），Binder 命中后保留裸名，不展开到其它文件的同名 typedef（如 `python/caffe/_caffe.cpp` 的 `typedef float Dtype;`）。Extractor 在 PARAMETER / RETURN / TYPE_ARG 中同样跳过模板参数，避免 764 条误指向；变量类型同时检查 `raw_type` 与展开后的 `type_with_qn`（局部 `typedef TypeParam Dtype;` 展开后才是模板参数名），调用模板实参（`f<TypeParam>(...)`）也按所在元素（含 TYPED_TEST 合成函数及其嵌套块）的 `cpp.template.params` 跳过。Resolver 的 `typeOf`（C 风格转换 `(Dtype)1.` / `(const Dtype*)` 走此路径）在 `lookupTypeAt` 前也用 `templateParamAt` 守卫，模板参数不命中其它 TU 的同名 typedef（否则产出指向 `caffe::Dtype` 等错误 CAST）。
 - **传递 include 的命名空间感知 using**：本文件未直接 include 时，Binder/Resolver 沿 include BFS 查找传递头文件中的 `using X;`（`cppctx.TransitiveUsingTarget`）。using 声明记录所在命名空间 QN，仅当 `aliasNS == useNS` 或 `useNS` 以 `aliasNS::` 为前缀时可见；全局 using 对所有作用域可见。例如 blob.hpp 经 `common.hpp` 的 `using std::string;`（位于 `namespace caffe`）把 `string` 解析为 `std::string`，而非 gtest 的 `testing::internal::string`。
 - **命名空间别名依赖边**：`namespace a = ns;` / `namespace a = ns1::ns2;` 产声明作用域→目标的 USE；目标为源码命名空间时指向源码元素，外部命名空间（`google` / `boost::python`）兜底为外部 `NAMESPACE` 元素，不静默丢弃（与 `using namespace` 口径一致）。
-- **using-directive 记录与相对解析**：`using namespace A::B;` 的限定目标（`qualified_identifier`）会记入 FileContext 的 `usingNamespaces`，供 Resolver 解析 `json_parser::detail::X` 一类相对限定类型名。`using namespace detail::rapidxml;` 位于 `boost::property_tree::xml_parser` 内时，Extractor 按当前命名空间逐级补前缀，USE 目标解析为 `boost::property_tree::detail::rapidxml`，不再误兜底为外部 `detail::rapidxml`。
+- **using-directive 记录与相对解析**：`using namespace A::B;` 的限定目标（`qualified_identifier`）会记入 FileContext 的 `usingNamespaces`，供 Resolver 解析 `json_parser::detail::X` 一类相对限定类型名。`using namespace detail::rapidxml;` 位于 `boost::property_tree::xml_parser` 内时，Extractor 按当前命名空间逐级补前缀，USE 目标解析为 `boost::property_tree::detail::rapidxml`，不再误兜底为外部 `detail::rapidxml`。前导 `::`（`using namespace ::ns;`）是全局作用域限定，不进入 QN，目标统一为 `ns`。
 - 底层类型绑定写入 `cpp.type.underlying_with_qn`（`constants.TypeUnderlyingWithQN`）。
 
 ### 6.4 外部符号兜底
@@ -559,7 +563,7 @@ type expr struct {
 | S6 | **链式接收者** | `f()->g()` / `a.b.c` / `this->f()` 递归传播接收者类型；`auto` 变量可从初始化器推导（含 lambda 尾置返回类型、容器别名 `underlying` 模板实参、range-for 容器元素类型）；外部类型的方法返回类型无源码符号时链在此断开并退回短名兜底（已知边界，见 §7.2）。接收者是变量/字段但类型未知时，成员调用不拼成 `var::method` 幻影外部符号 |
 | S7 | **外部符号兜底** | 基本类型 → PRIMITIVE；单大写字母模板变量 → 不产外部元素；其余 → 外部符号（`NamespaceQN` 按 `::` 取前缀，无 `::` 归 `<external>`）。外部符号只承载「类型归属」，不猜测其成员返回类型 |
 | S8 | **条件编译** | 不做宏环境求解；元素按「投影树 + 原始树 + 回补树」合并覆盖全部分支，动作关系遍历全部树并按 `(RelType, StartByte, EndByte)` 去重；`#if 0` 死区不入图、不打 `cpp.condition`；其余分支按「多收」原则保留 |
-| S9 | **QN 形态** | 分隔符 `::`；函数 QN 含参数类型列表与 cv/ref 限定符；模板实参剥离；匿名 namespace 记 `$anon`；FILE QN == Path（正斜杠）。类型 QN 统一剥除前导 `::`（`::std::string` 与 `std::string` 为同一外部符号）；依赖模板类型（`Context::template partial<N-1>`）无具体 QN，不产外部类型/ TYPE_ARG。完整契约见 [qn-format.md](../qn-format.md) |
+| S9 | **QN 形态** | 分隔符 `::`；函数 QN 含参数类型列表与 cv/ref 限定符；模板实参剥离；匿名 namespace 记 `$anon`；FILE QN == Path（正斜杠）。类型 QN 统一剥除前导 `::`（`::std::string` 与 `std::string` 为同一外部符号）；依赖模板类型（`Context::template partial<N-1>`）无具体 QN，不产外部类型/ TYPE_ARG。宏归一化按原始字节取文本残留的畸形类型名（如 `X)` / `X)*`）不是合法 `::` 分隔标识符，按「未知类型」拒绝，不臆造外部类型 QN。完整契约见 [qn-format.md](../qn-format.md) |
 | S10 | **降噪** | LevelBalanced 过滤指向外部符号的动作关系；ImplLink 恒保留；LevelRaw 直通。审计「是否提取到」必须用 LevelRaw 探针，不能用 LevelBalanced 的缺失反推 |
 
 ### 7.2 能力边界总表（唯一 Gap 清单，按影响排序）
@@ -651,6 +655,7 @@ type expr struct {
   | `TestCollectorCppClass` | 访问级别、嵌套 class/struct/enum、friend、static/const/mutable 成员、final、抽象类、类内/模板前向声明 |
   | `TestCollectorCppCtorDtor` | 默认/带参/explicit/拷贝/移动/双参构造、析构、`= default`/`= delete`、委托构造、成员初始化列表、类外析构定义带模板实参（`Boxed<T>::~Boxed<T>()`） |
   | `TestCollectorCppOperator` | 算术/比较/赋值/下标/调用/自增自减/转换运算符/内存分配/逻辑位运算、成员与非成员；仅靠 const 区分的重载（`operator[](int)` / `operator[](int) const`）分别收集；转换目标记为返回类型 |
+  | `TestCollectorCppOperatorOutOfLine` | 类外定义的字面运算符 `Holder::operator new` / `Holder::operator delete` 与 `Holder::operator=`：按 scope + name 结构化拼接，保留字面运算符分隔空格 |
   | `TestCollectorCppTemplate` | 类/函数模板、可变参数、默认模板参数、全特化/偏特化（QN 剥离实参，主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization`/`specialization_args`）、变量/字段实例化实参 `cpp.template.args`、别名模板、concept、显式实例化（`template_instantiation` 不产元素/形参） |
   | `TestCollectorCppInherit` | 单/多继承、virtual 继承、菱形、private/protected 继承、override/final；断言 `cpp.class.superclass`（纯基类名）与 `cpp.class.base_specs`（含 virtual/access 原文）、`cpp.class.is_final`、`cpp.function.is_override`/`is_final` |
   | `TestCollectorCppEnum` | 普通 enum / enum class / 指定底层类型 / 前向声明 / 匿名 enum / 显式值；断言 `cpp.enum.underlying`（unsigned char / short / int）与 `cpp.enum_constant.value`（0 / 255 / -1 / `1 << 0` / `F_READ \| F_WRITE`） |

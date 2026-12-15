@@ -698,6 +698,15 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 							blankRange(out, pos+end-1, pos+end)
 							i = end
 						}
+					} else if open, end, ok := callSpanAcross(src, pos+i); ok {
+						// 跨行宏调用：`UPB_PRIVATE(\n  name)(...)`。逐物理行扫描
+						// 找不到右括号，需在整段源码上配对。
+						inner := strings.TrimSpace(string(src[open+1 : end-1]))
+						if isSimpleIdentifier(inner) {
+							blankRange(out, pos+s, open+1)
+							blankRange(out, end-1, end)
+							i = len(line)
+						}
 					}
 					continue
 				}
@@ -1395,6 +1404,46 @@ func callSpan(line []byte, from int) (open, end int, ok bool) {
 		if line[k] == '(' {
 			depth++
 		} else if line[k] == ')' {
+			depth--
+			if depth == 0 {
+				return j, k + 1, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// callSpanAcross 在整段源码上从 from 起配对函数式宏调用的括号（可跨行、跳过
+// 字符串/字符字面量），返回绝对下标 [open, end)（open 指向 '('，end 指向 ')' 之后）。
+func callSpanAcross(src []byte, from int) (open, end int, ok bool) {
+	j := from
+	for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+		j++
+	}
+	if j >= len(src) || src[j] != '(' {
+		return 0, 0, false
+	}
+	depth := 0
+	for k := j; k < len(src); k++ {
+		c := src[k]
+		if c == '"' || c == '\'' {
+			quote := c
+			k++
+			for k < len(src) {
+				if src[k] == '\\' {
+					k += 2
+					continue
+				}
+				if src[k] == quote {
+					break
+				}
+				k++
+			}
+			continue
+		}
+		if c == '(' {
+			depth++
+		} else if c == ')' {
 			depth--
 			if depth == 0 {
 				return j, k + 1, true

@@ -522,6 +522,21 @@ func TestCollectorCppOperatorSpace(t *testing.T) {
 	}
 }
 
+// TestCollectorCppOperatorOutOfLine 类外定义的运算符：QN 由 scope + name
+// 结构化拼接，字面运算符名（operator new/delete）保留分隔空格。
+func TestCollectorCppOperatorOutOfLine(t *testing.T) {
+	gc := collectCpp(t, "operator_outofline")
+
+	for _, qn := range []string{
+		"outof::Holder::operator new(unsigned long)",
+		"outof::Holder::operator delete(void*)",
+		"outof::Holder::operator=(const Holder&)",
+	} {
+		AssertDef(t, gc, qn, model.Method)
+		AssertMores(t, gc, qn, constants.FunctionIsOperator, true)
+	}
+}
+
 // =============================================================================
 // 7. 模板
 // =============================================================================

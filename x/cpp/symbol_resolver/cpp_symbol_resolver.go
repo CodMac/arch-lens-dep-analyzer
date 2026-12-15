@@ -78,6 +78,11 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 	if r.IsPrimitive(base) {
 		return &model.CodeElement{Name: base, QualifiedName: base, Kind: model.Primitive, IsFormExternal: true}
 	}
+	// 宏归一化后按原始字节取文本可能混入被置空的宏包裹符号（`X)` / `X)*`），
+	// 不是真实类型名；拒绝而非臆造外部类型。
+	if !helper.IsValidQualifiedTypeName(base) {
+		return nil
+	}
 
 	// 单大写字母（T/B/E…）既可能是真实类型名，也可能是模板类型变量。
 	// 先查**本文件内**的真实类型：命中则是真实类型；未命中按模板变量处理。
@@ -2081,6 +2086,11 @@ func (r *SymbolResolver) externalTypeOf(raw string) *model.CodeElement {
 	raw = strings.TrimPrefix(helper.NormalizeTypeText(raw), "::")
 	base := helper.BaseTypeName(raw)
 	if base == "" || base == "?" {
+		return nil
+	}
+	// 宏归一化按原始字节取文本可能残留宏包裹符号（`X)` / `X)*`），
+	// 不是真实类型名；拒绝而非臆造。
+	if !helper.IsValidQualifiedTypeName(base) {
 		return nil
 	}
 	if r.IsPrimitive(base) {

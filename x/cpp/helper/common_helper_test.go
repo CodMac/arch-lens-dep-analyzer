@@ -159,3 +159,16 @@ func TestIsNonTypeTemplateArg(t *testing.T) {
 		}
 	}
 }
+
+func TestIsValidQualifiedTypeName(t *testing.T) {
+	for _, s := range []string{"Foo", "ns::Foo", "$anon::X", "std::string", "_upb_Arena"} {
+		if !IsValidQualifiedTypeName(s) {
+			t.Errorf("IsValidQualifiedTypeName(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "_Block)", "_Block)*", "A::", "::A", "a b", "Foo<T>"} {
+		if IsValidQualifiedTypeName(s) {
+			t.Errorf("IsValidQualifiedTypeName(%q) = true, want false", s)
+		}
+	}
+}

@@ -435,6 +435,30 @@ func NormalizeTypeText(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// IsValidQualifiedTypeName 判断类型名是否为 `::` 分隔的合法标识符（允许 `$anon`）。
+// 宏归一化后按原始字节取文本时，节点区间可能混入被置空的宏包裹符号
+// （如 `UPB_PRIVATE(X)` 的 cast 类型读到 `X)`），这不是真实类型名，应拒绝。
+func IsValidQualifiedTypeName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, seg := range strings.Split(s, "::") {
+		if seg == "" {
+			return false
+		}
+		for i, r := range seg {
+			if r == '_' || r == '$' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				continue
+			}
+			if i > 0 && r >= '0' && r <= '9' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // BaseTypeName 从类型文本提取可解析的类型名：
 // 剥指针/引用/const/数组后缀/模板实参，保留 :: 限定。
 // 例：const std::vector<int>& -> std::vector；Foo*[10] -> Foo
