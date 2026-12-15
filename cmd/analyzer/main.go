@@ -189,7 +189,7 @@ func parseFlags() Config {
 	flag.StringVar(&c.OutDir, "out-dir", "", "输出根目录（默认 <源码根>/.archlen）")
 	flag.IntVar(&c.FilterLevel, "level", 1, "过滤等级: 0(Raw), 1(Balanced), 2(Pure)")
 	flag.BoolVar(&c.Strict, "strict", false, "任一文件失败即返回非零退出码（默认 best-effort）")
-	flag.BoolVar(&c.Profile, "profile", false, "采集阶段/子步骤/文件级耗时与 CPU、IO 指标")
+	flag.BoolVar(&c.Profile, "profile", true, "采集阶段/子步骤/文件级耗时与 CPU、IO 指标（默认开启，-profile=false 可关闭）")
 	flag.StringVar(&c.Exclude, "exclude", "", "排除文件/目录的正则（匹配相对源码根的 '/' 路径）")
 	flag.Parse()
 	return c
