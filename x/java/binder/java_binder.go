@@ -45,21 +45,19 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 				qnParams := make([]string, len(params))
 				copy(qnParams, params)
 				for i := 0; i < len(params); i++ {
-					fields := strings.Fields(params[i])
-					if len(fields) != 2 {
-						qnParams[i] = params[i]
-						continue
+					// 参数名恒为最后一个 token，类型为其前全部内容（可能含带空格的泛型实参，
+					// 如 `Map<String, Object> inputSchema`；按 strings.Fields 恰好两段判断会把
+					// 这类参数原样留在 parameters_with_qn，造成「部分 QN、部分原始声明」的混合）。
+					typeText := helper.ExtractParamType(params[i])
+					isVarargs := strings.HasSuffix(typeText, "...")
+					if isVarargs {
+						typeText = strings.TrimSuffix(typeText, "...")
 					}
-
-					// 可变参数类型处理
-					if strings.HasSuffix(fields[0], "...") {
-						fieldType := strings.ReplaceAll(fields[0], "...", "...")
-						qnParams[i] = b.resolveToQNScoped(gc, fCtx, elem.QualifiedName, fieldType) + "..."
-						continue
+					qn := b.resolveToQNScoped(gc, fCtx, elem.QualifiedName, typeText)
+					if isVarargs {
+						qn += "..."
 					}
-
-					// 默认类型处理（带 owner 作用域：参数类型为方法所属类的嵌套类型时优先命中）
-					qnParams[i] = b.resolveToQNScoped(gc, fCtx, elem.QualifiedName, fields[0])
+					qnParams[i] = qn
 				}
 				elem.Extra.Mores[constants.MethodParametersWithQN] = qnParams
 			}

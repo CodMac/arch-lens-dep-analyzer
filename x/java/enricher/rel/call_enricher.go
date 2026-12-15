@@ -137,12 +137,18 @@ func (e *CallEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 	// EnclosingMethod 溯源 (Lambda/匿名类溯源到所属方法)
 	if rel.Source != nil {
 		qn := rel.Source.QualifiedName
-		stopMarkers := []string{".lambda", ".anonymousClass", "$", ".block"}
+		// 取最早出现的子作用域标记作为截断点（Source 可能逐层嵌套：
+		// `Method.block$1.lambda$1` 应回到 `Method()`，而非中间的 `block$1`）。
+		// 不用裸 `$`：它会把 `block$1` 截成 `block`、把重名方法 `$N` 误判为子作用域。
+		stopMarkers := []string{".lambda", ".anonymousClass", ".block", ".$static", ".$instance"}
+		cut := -1
 		for _, marker := range stopMarkers {
-			if idx := strings.Index(qn, marker); idx != -1 {
-				rel.Mores[constants.RelCallEnclosingMethod] = qn[:idx]
-				break
+			if idx := strings.Index(qn, marker); idx != -1 && (cut == -1 || idx < cut) {
+				cut = idx
 			}
+		}
+		if cut != -1 {
+			rel.Mores[constants.RelCallEnclosingMethod] = qn[:cut]
 		}
 	}
 }

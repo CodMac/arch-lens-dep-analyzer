@@ -1062,6 +1062,130 @@ func TestExtractorRecordCompactConstructorSource(t *testing.T) {
 	}
 }
 
+// TestExtractorEnclosingMethodThroughBlock 验证 EnclosingMethod 溯源在「方法内 block 再嵌 lambda」
+// 场景下回到最外层方法 QN，而非中间的 block$N。
+//
+// 缺陷：旧 Enricher 按标记类型优先级（先 .lambda 后 .block）找截断点，把
+// `Method.process(...).block$1.lambda$1` 截成 `...process(...).block$1`（应为 `...process(...)`）。
+// 修复后按「最早出现的子作用域标记」（.block 早于 .lambda）截断。本用例覆盖 ASSIGN/USE/CALL。
+func TestExtractorEnclosingMethodThroughBlock(t *testing.T) {
+	paths := resolveSuitePaths(t, "enclosing_method")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		methodQN  = "com.example.rel.enclosing_method.EnclosingMethodSuite.process(boolean)"
+		blockQN   = methodQN + ".block$1"
+		lambdaQN  = blockQN + ".lambda$1"
+		counterQN = "com.example.rel.enclosing_method.EnclosingMethodSuite.counter"
+		computeQN = "com.example.rel.enclosing_method.EnclosingMethodSuite.compute(int)"
+	)
+
+	// 1. ASSIGN：lambda 内对字段 counter 赋值，enclosing_method 回到最外层方法。
+	assign := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Assign && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == lambdaQN &&
+			r.Target.QualifiedName == counterQN && r.Target.Kind == model.Field
+	})
+	if assign == nil {
+		t.Fatalf("lambda 内 ASSIGN %s -> %s 未找到", lambdaQN, counterQN)
+	}
+	if got, _ := assign.Mores[constants.RelAssignEnclosingMethod].(string); got != methodQN {
+		t.Errorf("ASSIGN enclosing_method = %q, want %q（不得是中间 block$1）", got, methodQN)
+	}
+
+	// 2. USE：lambda 内对字段 counter 的引用。
+	use := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == lambdaQN &&
+			r.Target.QualifiedName == counterQN && r.Target.Kind == model.Field
+	})
+	if use == nil {
+		t.Fatalf("lambda 内 USE %s -> %s 未找到", lambdaQN, counterQN)
+	}
+	if got, _ := use.Mores[constants.RelUseEnclosingMethod].(string); got != methodQN {
+		t.Errorf("USE enclosing_method = %q, want %q（不得是中间 block$1）", got, methodQN)
+	}
+
+	// 3. CALL：lambda 内对内部方法 compute(int) 的调用。
+	call := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == lambdaQN &&
+			r.Target.QualifiedName == computeQN
+	})
+	if call == nil {
+		t.Fatalf("lambda 内 CALL %s -> %s 未找到", lambdaQN, computeQN)
+	}
+	if got, _ := call.Mores[constants.RelCallEnclosingMethod].(string); got != methodQN {
+		t.Errorf("CALL enclosing_method = %q, want %q（不得是中间 block$1）", got, methodQN)
+	}
+
+	// 4. 负面：lambda 内任何动作的 enclosing_method 都不得等于中间 block$1（旧缺陷产物）。
+	for _, r := range rels {
+		if r.Source == nil || r.Source.QualifiedName != lambdaQN {
+			continue
+		}
+		for _, k := range []string{
+			constants.RelAssignEnclosingMethod,
+			constants.RelUseEnclosingMethod,
+			constants.RelCallEnclosingMethod,
+		} {
+			if got, ok := r.Mores[k].(string); ok && got == blockQN {
+				t.Errorf("[%s] enclosing_method = %q 不应等于中间 block$1（截断缺陷回归）", r.Type, got)
+			}
+		}
+	}
+}
+
+// TestExtractorEnclosingMethodCompactCtor 验证 record 紧凑构造器 block 内的 ASSIGN/USE，
+// 其 enclosing_method 不含 `.block`、等于 record QN。
+//
+// 缺陷：旧实现按裸 `$` / 标记类型优先级截断，会把 `Class.block$1` 截成 `Class.block`（不存在的
+// 中间 QN）；修复后取最早子作用域标记截断，得到 `Class`。
+func TestExtractorEnclosingMethodCompactCtor(t *testing.T) {
+	paths := resolveSuitePaths(t, "compact_ctor")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		recordQN = "com.example.rel.compact_ctor.CompactCtorSuite"
+		blockQN  = recordQN + ".block$1"
+		nameQN   = recordQN + ".name"
+	)
+
+	checked := 0
+	for _, r := range rels {
+		if r.Source == nil || r.Source.QualifiedName != blockQN {
+			continue
+		}
+		if r.Target == nil || r.Target.QualifiedName != nameQN || r.Target.Kind != model.Field {
+			continue
+		}
+		var key string
+		switch r.Type {
+		case model.Assign:
+			key = constants.RelAssignEnclosingMethod
+		case model.Use:
+			key = constants.RelUseEnclosingMethod
+		default:
+			continue
+		}
+		checked++
+		em, ok := r.Mores[key].(string)
+		if !ok {
+			t.Errorf("[%s] 紧凑构造器 block 内关系 %s -> %s 缺失 enclosing_method", r.Type, blockQN, nameQN)
+			continue
+		}
+		if em != recordQN {
+			t.Errorf("[%s] enclosing_method = %q, want %q（不得含 .block）", r.Type, em, recordQN)
+		}
+		if strings.Contains(em, ".block") {
+			t.Errorf("[%s] enclosing_method = %q 不应含 .block（截断缺陷回归）", r.Type, em)
+		}
+	}
+	if checked == 0 {
+		t.Errorf("紧凑构造器 block 内 ASSIGN/USE -> %s 均未找到", nameQN)
+	}
+}
+
 // TestExtractorStreamLambdaChainSource 验证 stream 链式 filter+forEach 两级 lambda 的 Source 归属。
 // 场景（use/case10 StreamLambdaChainSuite）：list.stream().filter(e -> ...).forEach(config -> { body })，
 // filter 谓词 lambda 与 forEach 消费者 lambda 起始行在同一行（链式写法）。

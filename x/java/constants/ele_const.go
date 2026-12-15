@@ -44,7 +44,7 @@ const (
 	MethodReturnType               = "java.method.return_type"         // 方法返回值的原始类型文本 -> string
 	MethodReturnTypeWithQN         = "java.method.return_type_with_qn" // 方法返回值类型QN -> string
 	MethodParameters               = "java.method.parameters"          // 方法定义的参数列表 (含原始类型文本和名称) -> []string
-	MethodParametersWithQN         = "java.method.parameters_with_qn"  // 方法定义的参数列表 (含类型QN和名称) -> []string
+	MethodParametersWithQN         = "java.method.parameters_with_qn"  // 参数类型 QN 列表（与 MethodParameters 等长，不含参数名；变长保留 ...） -> []string
 	MethodThrowsTypes              = "java.method.throws"              // 方法声明抛出的异常类型列表 (原始类型文本) -> []string
 	MethodThrowsTypesWithQN        = "java.method.throws_with_qn"      // 方法声明抛出的异常类型列表 (类型QN) -> []string
 	VariableRawType                = "java.variable.raw_type"          // 局部变量的类型文本 -> string

@@ -66,12 +66,20 @@ func (e *AssignEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 	// --- 处理 EnclosingMethod 和 IsCapture ---
 	if rel.Source != nil {
 		qn := rel.Source.QualifiedName
-		stopMarkers := []string{".lambda", ".anonymousClass", "$", ".block"}
+		// 取最早出现的子作用域标记作为截断点：Source 可能逐层嵌套
+		// （如 `Method.block$1.lambda$1`），按标记类型优先级匹配会得到
+		// 不存在的中间 QN；按最早位置截断才能回到最外层方法/类型。
+		// 不再用裸 `$` 作为标记：它会把 `block$1` 截成 `block`，把重名方法的
+		// `$N` 误当成子作用域；`$static`/`$instance` 用完整后缀匹配。
+		stopMarkers := []string{".lambda", ".anonymousClass", ".block", ".$static", ".$instance"}
+		cut := -1
 		for _, marker := range stopMarkers {
-			if idx := strings.Index(qn, marker); idx != -1 {
-				rel.Mores[constants.RelAssignEnclosingMethod] = qn[:idx]
-				break
+			if idx := strings.Index(qn, marker); idx != -1 && (cut == -1 || idx < cut) {
+				cut = idx
 			}
+		}
+		if cut != -1 {
+			rel.Mores[constants.RelAssignEnclosingMethod] = qn[:cut]
 		}
 
 		isSubScope := strings.Contains(qn, "lambda$") || strings.Contains(qn, ".anonymousClass")

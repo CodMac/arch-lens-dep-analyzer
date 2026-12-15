@@ -11,6 +11,7 @@ package test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
@@ -1507,4 +1508,43 @@ func TestCollectorS12DisplayFieldsEdge(t *testing.T) {
 		AssertDisplayFields(t, gc, c+".$instance$1.InInstanceBlock.instanceBlockField",
 			pkg, c+".$instance$1.InInstanceBlock", c)
 	})
+}
+
+// =============================================================================
+// Binder：parameters_with_qn 对含空格泛型参数的解析
+// =============================================================================
+
+// TestBinderParametersWithQN 验证 parameters_with_qn 对含空格的泛型参数解析为 QN。
+// 缺陷：Binder 用 strings.Fields 要求参数恰好两段，`Map<String, Object> inputSchema`
+// 有 3 段，被原样留在 parameters_with_qn，造成「部分 QN、部分原始声明」的混合。
+// 修复后统一用 helper.ExtractParamType 取类型并解析为 QN（java.util.Map）；
+// parameters 仍保留原始声明。
+func TestBinderParametersWithQN(t *testing.T) {
+	// 该断言依赖 Bind 阶段产出的 *_with_qn，故用 RunExtraction（含 Bind）而非 RunCollection。
+	paths := ResolvePaths(t, "collector/binder")
+	gc, _ := RunExtraction(t, "x/java/testdata", paths)
+
+	// 单参：Map<String, Object> inputSchema
+	const applyQN = "com.example.binder.ParameterWithQNSuite.apply(Map)"
+	AssertMores(t, gc, applyQN, constants.MethodParameters, []string{"Map<String, Object> inputSchema"})
+	AssertMores(t, gc, applyQN, constants.MethodParametersWithQN, []string{"java.util.Map"})
+
+	// 多参：两个含空格泛型的 Map 形参逐一解析为 java.util.Map。
+	const mergeQN = "com.example.binder.ParameterWithQNSuite.merge(Map,Map)"
+	AssertMores(t, gc, mergeQN, constants.MethodParameters,
+		[]string{"Map<String, Object> first", "Map<String, Object> second"})
+	AssertMores(t, gc, mergeQN, constants.MethodParametersWithQN,
+		[]string{"java.util.Map", "java.util.Map"})
+
+	// 守护：parameters_with_qn 的每一项都不应残留空格 / 泛型尖括号（未解析信号）。
+	elem := AssertDef(t, gc, applyQN, model.Method)
+	if elem != nil {
+		if qns, ok := elem.GetMores()[constants.MethodParametersWithQN].([]string); ok {
+			for _, qn := range qns {
+				if strings.ContainsAny(qn, " <>") {
+					t.Errorf("parameters_with_qn 项 %q 残留空格/尖括号（未解析）", qn)
+				}
+			}
+		}
+	}
 }
