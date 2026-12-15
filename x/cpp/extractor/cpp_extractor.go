@@ -155,7 +155,9 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 		}
 	}
 
-	// Contain 按 (SourceQN, TargetQN) 去重：声明/定义同 QN 共存时只产一条。
+	// Contain 按 (SourceQN, TargetQN, TargetKind) 去重：同一元素的多棵语法树条目
+	// 只产一条；但声明/定义是不同 Kind 的两个元素，各自都应有父级入边，
+	// 否则定义元素在拓扑中成为孤儿。
 	seen := make(map[string]bool)
 	for _, entry := range fCtx.Definitions() {
 		if entry.ParentQN == "" {
@@ -171,7 +173,7 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 		if !ok {
 			continue
 		}
-		key := entry.ParentQN + "->" + entry.Element.QualifiedName
+		key := entry.ParentQN + "->" + string(entry.Element.Kind) + "|" + entry.Element.QualifiedName
 		if seen[key] {
 			continue
 		}

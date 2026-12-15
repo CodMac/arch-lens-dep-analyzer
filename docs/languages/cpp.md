@@ -195,7 +195,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | 关系 | 说明 |
 |---|---|
 | Import | 文件级 `#include`。`"foo.h"`（项目内）按路径后缀匹配 File 元素；`<stdio.h>`（系统）产外部 File 符号。`cpp.rel.include.is_system` 标记。C++20 `import foo;` / `import <x>;` / `import "x.h";` 同样合成 Import，`cpp.rel.import.is_module=true`；`export import` 另记 `cpp.rel.import.is_export=true` |
-| Contain | 层级拓扑：File → 顶层元素、Namespace → 子 Namespace、Namespace → File、类/结构体/枚举 → 成员、函数 → 局部变量/块/Lambda |
+| Contain | 层级拓扑：File → 顶层元素、Namespace → 子 Namespace、Namespace → File、类/结构体/枚举 → 成员、函数 → 局部变量/块/Lambda。去重键为 `(SourceQN, TargetQN, TargetKind)`：同一元素的多树条目只产一条；声明与定义 Kind 不同，各自都有父级入边 |
 | Extend | C++ 继承（`base_class_clause`），基类名按当前命名空间补全后解析。基类名用 `BaseClassName` 归一化：剥离模板实参但保留其后的 `::Inner` 段（`Outer<T>::Inner` → `Outer::Inner`），嵌套基类不被截断成外层模板 |
 | Override | 派生方法 → 基类方法（`virtual`/`override` 标记，沿基类链同名同参匹配）。类表按「同 QN 定义优先于前向声明」构建，前向声明不遮蔽定义、不丢失基类链 |
 | Parameter | 函数/方法形参类型（`cpp.rel.raw_text`） |
