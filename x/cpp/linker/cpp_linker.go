@@ -548,7 +548,10 @@ func isStaticFunc(elem *model.CodeElement) bool {
 // addRel 生成唯一 Key 并加入 Map（已存在则跳过）。
 // path 为关系归属文件，写入两端元素，供快照区分跨文件同 QN 的关系。
 func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.ElementKind, srcQN string, tgtKind model.ElementKind, tgtQN string, path string) {
-	key := string(srcKind) + ":" + srcQN + "->" + tgtQN
+	// 去重键必须含目标 Kind：同名不同类的元素（`typedef ... uInt;` 的 TYPE 与
+	// `#define uInt ...` 的 MACRO、同 QN 的 FUNCTION_DECL 与 FUNCTION）是不同节点，
+	// 只按 QN 去重会让其一静默丢失 CONTAIN 入边。
+	key := string(srcKind) + ":" + srcQN + "->" + string(tgtKind) + ":" + tgtQN
 	if _, exists := m[key]; exists {
 		return
 	}
