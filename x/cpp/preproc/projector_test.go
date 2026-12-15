@@ -655,3 +655,58 @@ func TestDirectiveInNormalStringStillLineStartOnly(t *testing.T) {
 		t.Errorf("inline string directive should be ignored")
 	}
 }
+
+// TestNormalizeDeprecatedFunctionAttrMacro 跨行函数式属性宏（实参含多个字符串字面量）
+// 应被整体置空，避免 tree-sitter 把派生类体吞进 ERROR。CASABLANCA_DEPRECATED 定义在
+// 头文件中，由跨文件宏表识别为函数式宏。
+func TestNormalizeDeprecatedFunctionAttrMacro(t *testing.T) {
+	dir := t.TempDir()
+	h := writeFixture(t, dir, "attrs.h", "#pragma once\n#define CASABLANCA_DEPRECATED(x) __declspec(deprecated(x))\n")
+	cpp := writeFixture(t, dir, "attr.cpp", "#include \"attrs.h\"\n"+
+		"template<typename T> class Base {};\n"+
+		"template<typename T> class Derived : public Base<T> { CASABLANCA_DEPRECATED(\"a \" \"b\") virtual void f(); };\n")
+
+	idx := BuildMacroIndex(dir, []string{h, cpp})
+	src, err := os.ReadFile(cpp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("CASABLANCA_DEPRECATED")) {
+		t.Errorf("deprecated attribute macro should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("class Derived")) || !bytes.Contains(out, []byte("virtual void f();")) {
+		t.Errorf("class body must remain recognizable: %q", out)
+	}
+}
+
+// TestNormalizeChainedObjectAttributeMacro 对象式属性宏的递归链
+// （SAFEINT_CPP_THROW → SAFEINT_NOTHROW → throw()）应被解析为纯属性并置空，
+// 保持函数体括号平衡。
+func TestNormalizeChainedObjectAttributeMacro(t *testing.T) {
+	dir := t.TempDir()
+	cpp := writeFixture(t, dir, "si.cpp", "#define SAFEINT_NOTHROW throw()\n"+
+		"#define SAFEINT_CPP_THROW SAFEINT_NOTHROW\n"+
+		"inline void f() SAFEINT_CPP_THROW { }\n")
+
+	idx := BuildMacroIndex(dir, []string{cpp})
+	src, err := os.ReadFile(cpp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := NormalizeMacrosWith(src, idx.ForFile(cpp), idx.Global())
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("SAFEINT_CPP_THROW {")) {
+		t.Errorf("trailing attribute macro should be blanked: %q", out)
+	}
+	if bytes.Count(out, []byte("{")) != bytes.Count(out, []byte("}")) {
+		t.Errorf("brace imbalance after normalization: %q", out)
+	}
+}

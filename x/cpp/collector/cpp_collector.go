@@ -1199,6 +1199,13 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		if isTypeReference(node) {
 			return nil, ""
 		}
+		// `enum : T { ... }`（匿名枚举 + typedef 作底层类型）：tree-sitter 不支持
+		// 非内置类型作底层类型，会把 `:` 解析成 ERROR，并把底层类型 T 填进 name
+		// 字段。若 enum 关键字与 name 之间存在 `:`，说明该 name 是底层类型而非
+		// 枚举名，按匿名枚举处理，枚举常量挂当前容器。
+		if enumNameIsUnderlyingType(node, node.ChildByFieldName("name"), src) {
+			return nil, ""
+		}
 		name := normalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
 		// 匿名 enum（`enum : int { A, B };`）：tree-sitter-cpp 会给出一个文本为空的
 		// type_identifier（非 nil），归一化后为空串。空名不能作为 QN 段，否则产出
@@ -1883,6 +1890,22 @@ func isMethodContext(node, decl coreast.Node, src []byte) bool {
 			}
 		case "function_definition", "translation_unit":
 			return false
+		}
+	}
+	return false
+}
+
+// enumNameIsUnderlyingType 判定 enum_specifier 的 name 字段是否其实是
+// 「匿名枚举 `enum : T`」的底层类型 T（tree-sitter 对非内置底层类型解析出错时
+// 会把 T 填进 name）。依据：enum 关键字到 name 之间出现 `:`。
+func enumNameIsUnderlyingType(node, nameNode coreast.Node, src []byte) bool {
+	start, end := node.StartByte(), nameNode.StartByte()
+	if end <= start || end > len(src) {
+		return false
+	}
+	for i := start; i < end; i++ {
+		if src[i] == ':' {
+			return true
 		}
 	}
 	return false

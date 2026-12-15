@@ -402,6 +402,9 @@ var attributeWords = map[string]bool{
 	"inline": true, "static": true, "extern": true, "constexpr": true,
 	"consteval": true, "constinit": true, "virtual": true, "explicit": true,
 	"friend": true, "const": true, "volatile": true, "noexcept": true,
+	// 动态异常规范 `throw()` / `throw(E)` 与 noexcept 同为声明后置说明符，
+	// 由属性宏承载时（如 SAFEINT_NOTHROW）按纯属性置空。
+	"throw":         true,
 	"__attribute__": true, "__declspec": true,
 	"__stdcall": true, "__cdecl": true, "__fastcall": true, "__thiscall": true,
 	"__vectorcall": true, "__forceinline": true, "__inline": true,

@@ -198,7 +198,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | Contain | 层级拓扑：File → 顶层元素、Namespace → 子 Namespace、Namespace → File、类/结构体/枚举 → 成员、函数 → 局部变量/块/Lambda。去重键为 `(SourceQN, TargetQN, TargetKind)`：同一元素的多树条目只产一条；声明与定义 Kind 不同，各自都有父级入边 |
 | Extend | C++ 继承（`base_class_clause`），基类名按当前命名空间补全后解析。基类名用 `BaseClassName` 归一化：剥离模板实参但保留其后的 `::Inner` 段（`Outer<T>::Inner` → `Outer::Inner`），嵌套基类不被截断成外层模板 |
 | Override | 派生方法 → 基类方法（`virtual`/`override` 标记，沿基类链同名同参匹配）。类表按「同 QN 定义优先于前向声明」构建，前向声明不遮蔽定义、不丢失基类链 |
-| Parameter | 函数/方法形参类型（`cpp.rel.raw_text`） |
+| Parameter | 函数/方法形参类型（`cpp.rel.raw_text`） | 形参原文可能带参数名（`const Foo& value`），解析前剥离末尾参数名；多词内置/限定类型（`const int`、`unsigned long`、`long long`）的末词是类型本身，不剥离，否则目标退化成 `const`/`unsigned` 关键字。同名目标多槽（`f(size_t, size_t)`）各产一条，靠 `raw_text` 区分，属口径特性 |
 | Return | 函数/方法返回类型（`void` 不产） |
 | TypeArg | 变量/字段类型 + 模板实参（`Foo<Bar>` 的 `Bar` 各产一条；嵌套模板实参递归展开，如 `vector<shared_ptr<X>>` 的 `X`） |
 | Friend | 友元声明（Source = 宿主类，Target = 友元类型/函数），见 §2.2.2 |
@@ -381,8 +381,13 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 整行单个函数式宏调用且不带分号（`GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)`）置空；
   - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`）置空；语句式宏（断言等）保留以维持调用关系；
   - 紧邻 `operator` 之前的对象式宏（`PUGIXML_FUNCTION operator&&`）置空；
-  - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空。
+  - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空；
+  - 函数式属性宏调用（展开体为空/纯属性，如 `CASABLANCA_DEPRECATED("..." "...")`）整段置空，**右括号跨行时**在整段源码上配平括号，避免属性宏残留在返回类型前劈裂整个 class（否则 `template<...> class X` 的 `class` 被吞进 ERROR，成员被上提为命名空间级函数）；
+  - 行尾形如 `NAME(...)` 的函数式宏调用，若下一非空白字符是 `:`（构造器成员初始化列表），说明它是**声明符**（名称恰好形如宏名，如 `EXTENDED_OVERLAPPED(...)`），不置空，否则声明符被抹掉、`:` 成为悬空 ERROR；
+  - 行首对象式宏只有当其展开体为空/纯属性、或该宏在本文件不可见（按宏名形态兜底）时才置空；已知且展开体是真实类型/值的宏（`#define __int64 long long`）保留，避免返回类型被误当可见性宏抹掉。属性对象宏的递归判定支持多级别名（`#define A` / `#define B A`），并内置常见平台调用约定（`CALLBACK`/`WINAPI`/`APIENTRY` 等）；宏展开体为 `throw()` 的动态异常规范也按纯属性处理。
 5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；实参列表允许跨行（`TYPED_TEST(Suite,\n    Name) {`），括号在整个源码中配对，改写保留原区间换行（落在合成声明内部的换行移到声明之后），避免投影合并行影响 `//` 注释与行结构。字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。合成函数位于命名空间作用域，但 Resolver 将其函数体中的 `this` 绑定到同名测试套件类（见 §4 接收者形态表 `this->` 行）。类型参数化测试宏（`TYPED_TEST`/`TYPED_TEST_P`）的合成函数额外记录 `cpp.template.params=<typename TypeParam>`，使测试体中的 `TypeParam` 按 fixture 类型参数处理：函数式转换 `TypeParam(x)` 不产外部 CALL，局部变量/模板实参中的 `TypeParam` 不产 TYPE_ARG。
+
+另有一处针对枚举的等长归一化：匿名枚举 + 非内置底层类型（`enum : interval_type { ... }`）tree-sitter 只接受内置类型作底层类型，否则把 `:` 解析成 ERROR 并把底层类型填进枚举名。`normalizeAnonymousEnumBase` 置空 `: TYPE` 保留 `enum { ... }`（匿名枚举常量挂当前容器；该形态的底层类型未单独建模）。Collector 另有兜底：若 `enum` 与 name 字段文本之间存在 `:`，判定 name 是底层类型而非枚举名，按匿名枚举处理，避免产出与 typedef 同名的伪 ENUM。
 
 上述完整归一化（`NormalizeMacrosWith`）对**投影树、原始树与分支回补树都执行**：条件编译投影阶段只做类型注解宏归一化，语句/属性/拼接/默认实参等宏若留到解析器会破坏语法（如拼接宏包裹的 cast 类型产生畸形节点）。归一化等长，不影响投影区间与字节坐标；但 Extractor 按原始字节区间取文本时仍可能读到被置空的宏包裹符号，类型解析据此拒绝畸形类型名（见 §5.7 与 §4 类型解析）。
 

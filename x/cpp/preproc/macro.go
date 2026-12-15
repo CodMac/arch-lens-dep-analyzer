@@ -372,6 +372,12 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	out := make([]byte, len(src))
 	copy(out, src)
 
+	// 匿名枚举 + 非内置底层类型（`enum : interval_type { ... }`）：
+	// tree-sitter-cpp 只接受内置类型作底层类型，否则把 `:` 解析成 ERROR。
+	// 该形态的底层类型当前不会被单独建模（匿名枚举常量挂当前容器），
+	// 置空 `: T` 保留 `enum { ... }`，既消除 ERROR 又不丢结构。
+	normalizeAnonymousEnumBase(out, src)
+
 	// 0) 已知「空展开/纯属性」对象式宏：展开后不产生任何语法，直接置空最安全，
 	//    与出现位置无关。覆盖行首可见性宏、行中属性宏、参数尾注解宏等全部形态。
 	blankAttributeObjectMacros(out, src, table)
@@ -411,6 +417,26 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	return out
 }
 
+// anonEnumBaseRe 匹配匿名枚举的底层类型：`enum : TYPE` / `enum : ns::TYPE`。
+// 仅当 `enum` 后直接是 `:`（中间只有空白）时才是匿名枚举；`enum class E : T`
+// 的名字在冒号之前，不会命中。
+var anonEnumBaseRe = regexp.MustCompile(`\benum[ \t\r\n]*:[ \t\r\n]*([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)`)
+
+// normalizeAnonymousEnumBase 置空匿名枚举的「: TYPE」部分，消除 tree-sitter
+// 对非内置底层类型的 ERROR（见 normalizeStatementMacros）。
+func normalizeAnonymousEnumBase(out, src []byte) {
+	for _, loc := range anonEnumBaseRe.FindAllSubmatchIndex(src, -1) {
+		if builtinTypeWords[string(src[loc[2]:loc[3]])] {
+			continue
+		}
+		colon := loc[0]
+		for colon < len(src) && src[colon] != ':' {
+			colon++
+		}
+		blankRange(out, colon, loc[3])
+	}
+}
+
 // macroTable 汇总「单文件启发式 + 翻译单元宏表 + 项目级并集」，供各处归一化
 // 统一查询宏名、种类与展开体形状，避免各归一化函数各自维护 name-only 集合。
 type macroTable struct {
@@ -418,6 +444,16 @@ type macroTable struct {
 	fn       map[string]bool
 	info     map[string]MacroInfo
 	declMemo map[string]bool
+}
+
+// builtinAttributeMacros 是常见平台 SDK 中未在本项目头文件集内定义的
+// 「纯属性/调用约定」对象式宏。它们出现在返回类型与声明符之间
+// （`void CALLBACK f(...)`），不置空会让 tree-sitter 把宏名当成类型后的
+// 标识符而报 ERROR。按已知属性对象宏处理（任意位置置空均安全）。
+var builtinAttributeMacros = map[string]bool{
+	"CALLBACK": true, "WINAPI": true, "WINAPIV": true, "APIENTRY": true,
+	"STDAPICALLTYPE": true, "STDMETHODCALLTYPE": true, "CDECL": true,
+	"NTAPI": true, "PASCAL": true, "FAR": true, "NEAR": true,
 }
 
 func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable {
@@ -448,6 +484,14 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 	}
 	merge(macros)
 	merge(global)
+	// 平台调用约定宏兜底：项目未定义（系统 SDK 提供）时也按属性对象处理。
+	for name := range builtinAttributeMacros {
+		if _, ok := t.info[name]; ok {
+			continue
+		}
+		t.obj[name] = true
+		t.info[name] = MacroInfo{Name: name, Kind: MacroObject, Shape: ShapeAttribute}
+	}
 	return t
 }
 
@@ -470,11 +514,30 @@ func (t *macroTable) lookup(name string) (MacroInfo, bool) {
 // isAttributeObject 判定 name 是否为「空展开/纯属性」的对象式宏。
 // 这类宏展开后不产生任何语法，任意位置置空都不改变语义。
 func (t *macroTable) isAttributeObject(name string) bool {
+	return t.attributeObject(name, make(map[string]bool))
+}
+
+// attributeObject 递归判定对象式宏的展开体是否为空/纯属性，或仅由另一个
+// 空/属性对象宏名构成（`#define A` / `#define B A` / `#define C B` 这类
+// 多级别名在条件编译下会产生非空 Body，直接看 Shape 会漏判）。
+func (t *macroTable) attributeObject(name string, visiting map[string]bool) bool {
+	if visiting[name] {
+		return false
+	}
 	info, ok := t.info[name]
 	if !ok || info.Kind != MacroObject {
 		return false
 	}
-	return info.Shape == ShapeEmpty || info.Shape == ShapeAttribute
+	if info.Shape == ShapeEmpty || info.Shape == ShapeAttribute {
+		return true
+	}
+	b := strings.TrimSpace(info.Body)
+	if !isSimpleIdentifier(b) {
+		return false
+	}
+	visiting[name] = true
+	defer delete(visiting, name)
+	return t.attributeObject(b, visiting)
 }
 
 // isAttributeCall 判定函数式宏的展开体（传递解析）是否为空/纯属性。
@@ -879,6 +942,15 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 						if end > 0 && (attrCall || nextNonSpaceIs(src, pos+end, '{')) {
 							blankRange(out, pos+s, pos+end)
 							i = end
+						} else if end < 0 && attrCall {
+							// 跨行属性宏调用：`CASABLANCA_DEPRECATED("..." \n "...")`
+							// 的右括号在后续物理行，逐行配对找不到结尾。按整段源码
+							// 配平括号后整段置空，避免属性宏残留在类型/声明前劈裂
+							// 语法（如整个 class 退化成 ERROR）。
+							if _, aend, ok := callSpanAcross(src, pos+i); ok {
+								blankRange(out, pos+s, aend)
+								i = len(line)
+							}
 						}
 					}
 				}
@@ -934,6 +1006,12 @@ func blankLeadingObjectMacros(out, src []byte, pos, eol int, table *macroTable) 
 		// 宏可能定义在其它头文件（如 gtest-port.h），本文件看不到 #define，
 		// 故对「全大写且含下划线」的宏名同样接受。
 		if !table.isObject(name) {
+			break
+		}
+		// 已知且展开体非空/非属性的对象宏是真实类型/值宏（如
+		// `#define __int64 long long`），不能当作行首可见性宏置空，
+		// 否则返回类型被抹掉（`__int64 Timer::GetTime()` → 缺 return_type）。
+		if _, known := table.lookup(name); known && !table.isAttributeObject(name) {
 			break
 		}
 		spans = append(spans, [2]int{s, j})
@@ -1231,6 +1309,20 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		// 跨行且非声明式：多为返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE），
 		// 置空会丢失返回类型，保留。
 		return
+	}
+	// 形如 `NAME(...)` 且行尾结束，但下一非空白字符是 `:`（构造器成员初始化
+	// 列表）时，它是声明符而非独立宏调用——名称恰好全大写含下划线
+	// （如 EXTENDED_OVERLAPPED）也不能置空，否则声明符被抹掉，后续 `:` 成为
+	// 悬空 ERROR。只认 `:`：紧跟 `{` 的独立宏调用（如 TEST(...) 后接块）仍需
+	// 置空以保留块结构。
+	if j >= restEOL {
+		k := end
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+			k++
+		}
+		if k < len(src) && src[k] == ':' {
+			return
+		}
 	}
 	blankRange(out, s, end)
 }
