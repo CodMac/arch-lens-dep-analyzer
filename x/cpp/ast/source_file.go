@@ -28,6 +28,8 @@ type SourceFile struct {
 	// altSpans 与 altRoots 对齐：每棵补充树只需遍历这些字节区间内的节点
 	// （即该分支相对主树新增可见的分支体），避免全树重复遍历。
 	altSpans [][][2]int
+	// warnings 是解析质量诊断（语法错误/投影退化/回补截断），不视为文件失败。
+	warnings []string
 }
 
 // NewSourceFile 创建 SourceFile 适配器（无预处理投影）。
@@ -42,6 +44,12 @@ func NewProjectedSourceFile(path string, content []byte, tree *sitter.Tree, proj
 
 // Preproc 返回条件编译投影结果（未投影时为 nil）。
 func (sf *SourceFile) Preproc() *preproc.Result { return sf.proj }
+
+// SetParseWarnings 记录解析质量诊断（由 Parser 在解析结束后写入）。
+func (sf *SourceFile) SetParseWarnings(w []string) { sf.warnings = w }
+
+// ParseWarnings 实现 coreast.ParseDiagnostics。
+func (sf *SourceFile) ParseWarnings() []string { return sf.warnings }
 
 // SetRawRoot 设置原始解析树（全分支树）。退化回退时不调用（tree 已是原始树）。
 func (sf *SourceFile) SetRawRoot(tree *sitter.Tree) {

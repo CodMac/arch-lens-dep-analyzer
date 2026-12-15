@@ -103,6 +103,10 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 		pending = append(pending, collectedFile{relPath: relPath, fc: fc})
 		mu.Unlock()
 		ec.markFileSuccess(relPath, len(fc.Definitions()), parseDur+collectDur)
+		// 解析质量诊断（语法错误/投影退化/回补截断）：仍计为成功，但写入 warnings。
+		if diag, ok := src.(coreast.ParseDiagnostics); ok {
+			ec.markFileWarnings(relPath, diag.ParseWarnings())
+		}
 		ec.Profiler.Flush(tr, parseDur, collectDur, 0, queueWait)
 		return nil
 	})

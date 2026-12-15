@@ -175,6 +175,7 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// 原始树可用时它本身就是全分支树，无需逐分支再投影；
 	// 退化时主树已是原始树（同样含全部分支），也无需补；
 	// 仅当主树是投影树且原始树含 ERROR 时才逐分支补投影。
+	altTruncated := false
 	if !rawUsable && !degraded {
 		// 收集全部候选分支投影选项。投影 + 宏归一化 + 去重哈希 + 解析都是
 		// 整文件级 CPU 工作，统一交给全局池并行；顺序去重与预算判定仍串行，
@@ -235,6 +236,7 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 			for i := range preps {
 				if altBudget <= 0 {
 					tr.Count("parse.alt_truncated")
+					altTruncated = true
 					continue
 				}
 				// 该分支未引入新区间时无需解析整文件。
@@ -269,6 +271,20 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 			}
 		}
 	}
+
+	// 解析质量诊断：不阻断分析（best-effort），但需在 summary 的 file warnings
+	// 中暴露，避免消费方把结构不完整的结果当作完整结果。
+	var warns []string
+	if tree.RootNode() != nil && tree.RootNode().HasError() {
+		warns = append(warns, "主解析树包含语法错误（tree-sitter ERROR），元素/关系可能不完整")
+	}
+	if degraded {
+		warns = append(warns, "条件编译投影退化，已回退原始树解析")
+	}
+	if altTruncated {
+		warns = append(warns, "分支回补达到单文件上限，部分条件分支未补全")
+	}
+	sf.SetParseWarnings(warns)
 	return sf, nil
 }
 

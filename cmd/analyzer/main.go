@@ -246,6 +246,11 @@ func writeReport(exporter *output.Exporter, cfg Config, filter string, ec *engin
 	if ec != nil {
 		s.Stages = append(s.Stages, ec.StageTimings...)
 		s.Profile = ec.Profiler.Report(cfg.Jobs)
+		for _, o := range ec.FileOutcomes() {
+			if len(o.Warnings) > 0 {
+				s.Files.Warnings++
+			}
+		}
 		defs := ec.GC.Definitions()
 		s.Elements = len(defs)
 		for _, def := range defs {

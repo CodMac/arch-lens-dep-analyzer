@@ -10,11 +10,14 @@ import (
 // FileOutcome 记录单个文件在本次分析中的最终状态。
 // Err 为空表示成功；Stage 标识失败发生的阶段（scan / collector / extractor）。
 type FileOutcome struct {
-	Path      string `json:"path"`
-	Stage     string `json:"stage,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Elements  int    `json:"elements"`
-	Relations int    `json:"relations"`
+	Path  string `json:"path"`
+	Stage string `json:"stage,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Warnings 是解析质量诊断（如 tree-sitter ERROR、投影退化）。非空不影响
+	// 成功/失败判定，只提示该文件的元素/关系可能不完整。
+	Warnings  []string `json:"warnings,omitempty"`
+	Elements  int      `json:"elements"`
+	Relations int      `json:"relations"`
 	// CollectMS 为 collector 阶段耗时（解析 + 收集）。
 	CollectMS int64 `json:"collect_ms"`
 	// ExtractMS 为 extractor 阶段耗时。
@@ -34,6 +37,8 @@ type FileCounts struct {
 	Candidate int `json:"candidate"`
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
+	// Warnings 为产出成功但存在解析质量警告的文件数（不重复计入 Failed）。
+	Warnings int `json:"warnings"`
 }
 
 // RunSummary 是分析任务的结果概览，序列化为 analysis_summary.json。
@@ -78,6 +83,20 @@ func (ec *EngineContext) markFileSuccess(path string, elements int, d time.Durat
 		CollectMS:  ms,
 		DurationMS: ms,
 	})
+}
+
+// markFileWarnings 记录文件解析质量警告（不改变成功/失败状态）。
+func (ec *EngineContext) markFileWarnings(path string, warnings []string) {
+	if len(warnings) == 0 {
+		return
+	}
+	ec.outcomeMu.Lock()
+	defer ec.outcomeMu.Unlock()
+	o, ok := ec.fileOutcomes[path]
+	if !ok {
+		return
+	}
+	o.Warnings = append([]string(nil), warnings...)
 }
 
 // markFileFailure 记录文件在指定阶段失败。
