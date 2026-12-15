@@ -84,7 +84,10 @@ func blankMacroComments(out, src []byte, start int) int {
 				i += 2
 				continue
 			}
-			if c != '\n' {
+			// 注释内的反斜杠可能是续行符（C 预处理在注释处理前先做续行拼接）。
+			// 置空它会破坏后续 `endsWithBackslash` 对逻辑行的判定，宏体尾部会
+			// 泄漏成源码。反斜杠本身可安全保留。
+			if c != '\n' && c != '\\' {
 				out[i] = ' '
 			}
 			i++
@@ -103,7 +106,10 @@ func blankMacroComments(out, src []byte, start int) int {
 			}
 			if i+1 < len(src) && src[i+1] == '/' {
 				for i < len(src) && src[i] != '\n' {
-					out[i] = ' '
+					// 同块注释：`// ... \` 的续行反斜杠必须保留。
+					if src[i] != '\\' {
+						out[i] = ' '
+					}
 					i++
 				}
 				continue
