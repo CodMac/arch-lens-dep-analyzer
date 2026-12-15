@@ -373,7 +373,7 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 
 1. `typeMacroBeforeRe` / `typeMacroAfterRe`：置空 `class GTEST_API_ Foo`、`struct Foo GTEST_API_` 中的类型注解宏（允许 `:`/`{` 出现在下一行）。**`class`/`struct`/`union`/`enum` 关键字不当类型名**——`enum class E {` 的 `class` 与 `E` 必须保留，否则全大写枚举名（`E`/`COLOR`）会被误判为宏而置空，导致 ENUM 元素丢失。
 2. `normalizeProtoMacros`：行首 `MACRO(type) fn(` 的返回类型宏调用改写为 `type` + 等长空格（恢复函数声明）。`normalizeCXKeywords` 另外等长置空 C++/CX 扩展关键字前缀（`ref`/`value`/`interface` 后跟 `class`/`struct`）与类名后的 `sealed`，使 `ref class App sealed` 按标准 class/struct 解析，而非误判为函数。
-3. `normalizeTypeNameFunctionMacros`：`class GTEST_1_TUPLE_(T) {` 置空类型名后的宏实参，保留宏名作类型名。
+3. `normalizeTypeNameFunctionMacros`：`class GTEST_1_TUPLE_(T) {` 置空类型名后的宏实参、保留宏名作类型名；若宏调用 `)` 之后（可跨行）紧跟真正的类名标识符（注解式宏 `class BOOST_ASIO_DEPRECATED_MSG("...") basic_io_object`），则连同宏名一并置空，避免宏名被当作类型名、真实类名被当作声明符。
 4. `normalizeStatementMacros`：逐行处理
   - 独占一行的对象式宏（Unity `EXPECT_ABORT_BEGIN`）置空；
   - 行首连续对象式宏 + 内置/限定类型（`GTEST_NO_INLINE_ std::string`）置空；

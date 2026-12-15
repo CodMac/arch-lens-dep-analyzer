@@ -317,7 +317,26 @@ func normalizeTypeNameFunctionMacros(src []byte) []byte {
 			pos = next
 			continue
 		}
-		blankRange(out, open, end)
+		// 「注解式宏」：`class ANN_MACRO("msg") ClassName`。仅置空实参后，
+		// tree-sitter 会把宏名当作类型名（ClassName 变成声明符），类体失配。
+		// 判据：宏调用 `)` 之后（跨行）的下一个非空白 token 是标识符（真正的
+		// 类名），而非 `{`/`:`/`;` 等类型声明的延续符——后者是 GTEST_1_TUPLE_
+		// 这类「宏名即类名」的情形，必须保留宏名。
+		nameStart := pos + idx[4]
+		k := end
+		for k < len(src) {
+			c := src[k]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				k++
+				continue
+			}
+			break
+		}
+		if k < len(src) && isIdentStartByte(src[k]) {
+			blankRange(out, nameStart, end)
+		} else {
+			blankRange(out, open, end)
+		}
 		pos = next
 	}
 	return out
@@ -1593,6 +1612,11 @@ func isMacroLikeName(s string) bool {
 
 func isIdentChar(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// isIdentStartByte 判断 c 能否作为标识符首字符。
+func isIdentStartByte(c byte) bool {
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // objectMacroNames 收集文件内定义的对象式宏名（NAME 后不紧跟 `(`）。
