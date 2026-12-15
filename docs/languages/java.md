@@ -155,6 +155,8 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 - **闭包捕获**：Lambda/匿名类对外部变量的捕获（`capture_depth` / `is_effectively_final`）。
 - **流式链调用**：链式调用逐段解析与 Source 定位。
 - **作用域细化**：变量重定位到最近 block（`block$N.item`）、嵌套块链式编号。
+- **switch 模式匹配**：`case Type var ->`（`type_pattern`）与 `case Record(int x, …) ->`（`record_pattern_component`）的模式变量产 VARIABLE 并带绑定类型；同一方法多条分支的同名模式变量按 `$N` 区分，引用侧按最近的 `switch_rule` 行区间解析到各自绑定。
+- **sealed**：`sealed` 写入类型修饰符；`permits` 子类型通过 IMPLEMENT 指向 sealed 父类型（不单独建模 `permits` 关系）。
 - **圈复杂度/LOC 度量**：`java.method.metrics.complexity`、`java.file.metrics.loc`。
 
 ## 6. 已知边界与限制
@@ -168,7 +170,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | 3 | 泛型在 QN 中 | 参数类型列表剥离泛型实参只保留原始类型，**保留其后 `[]`/`...`**（`Class<?>[]` → `Class[]`、`Class<?>...` → `Class...`，见 `helper.StripGenericArgs`）；泛型实参经 TYPE_ARG 关系递归提取 |
 | 4 | 文件路径分隔符 | 文件元素 QN/Path 统一为**正斜杠** `/` 相对项目根（`engine/stage.go` 的 `normalizeFilePath` 负责相对化 + `filepath.ToSlash`），跨平台一致；仅 CLI 扫描输入路径可用平台分隔符 |
 | 5 | 外部符号兜底 | 未命中源码符号库时由 `SymbolResolver` 兜底：基本类型产 PRIMITIVE 元素；泛型类型变量（单大写字母）/通配符 `?` 不产外部；其余按 import 表升级完整 QN 并分配包归属（无 import 归 `<external>`）。不补 `java.lang.*` 前缀，隐式 java.lang 符号 QN 保留裸名。详见 6.2 |
-| 6 | 未实现语法糖 | Java 14+ 模式匹配完整语义、泛型通配符推断未覆盖；record 的 `equals/hashCode/toString` 合成**已实现**（`desugar.go:195-230`）；`sealed`/`permits` 等新语法未覆盖 |
+| 6 | 模式匹配/sealed 边界 | `instanceof` 与 switch 类型/record 模式变量已建模；`sealed` mods 已记录、`permits` 仅通过 IMPLEMENT 表达（无独立关系）；嵌套 switch 内极端同名模式变量按最近 `switch_rule` 行区间解析。泛型通配符推断仍未覆盖；record 的 `equals/hashCode/toString` 合成**已实现**（`desugar.go:195-230`） |
 | 7 | 注解处理器 | 不执行编译期注解处理器；仅按源码注解文本识别 Lombok 等 |
 | 8 | 构造引用 `Type::new` | 与 `new Type(...)` 同路径消解为真实构造器元素（`OnlyArg::new` → `OnlyArg.OnlyArg(String)`）；tree-sitter 对 `::new` 无 `object`/`name` 字段，由 segmenter 手工取 `::` 前类型节点 |
 | 9 | 接口/注解匿名类实例化 | `new Iface(){}` 只产 CREATE，不产 CALL（接口无构造器，`resolveConstructor` 返回 nil），避免悬空 `Iface.Iface()` |

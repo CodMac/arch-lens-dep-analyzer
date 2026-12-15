@@ -121,6 +121,14 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 		}
 	}
 
+	// 无 receiver：先按当前 switch 分支查找模式变量。
+	// 同一方法内多个分支可声明同名模式变量（`case A e ->` / `case B e ->`），
+	// 元素按方法父级注册会得到 e/e$2…；按名字走普通作用域链只能命中第一个，
+	// 因此优先取"所在 switch_rule 行区间内"的同名变量，保证每条分支解析到自身绑定。
+	if ele := r.resolveSwitchPatternVar(fc, node, symbol); ele != nil {
+		return ele
+	}
+
 	// 无 receiver：按作用域链查找。
 	// 注意包含 Lambda：lambda 体内变量（如 () -> { int c = 5; } 的 c）的
 	// ParentQN 是 lambda$N，其作用域链必须从 lambda 起始，否则 GetBestElement
@@ -142,6 +150,47 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 	// 成员，不代表其字段初始化器/方法体处于静态上下文）。
 	isStatic = isStaticContext(fc, container, node)
 	return r.resolveInScopeHierarchy(gc, fc, container.QualifiedName, symbol, isStatic, container)
+}
+
+// resolveSwitchPatternVar 在引用点最近的 switch_rule 行区间内查找同名变量。
+// 仅用于区分同一方法内多个分支声明的同名模式变量（e/e$2…）。
+func (r *SymbolResolver) resolveSwitchPatternVar(fc core.FileContext, node coreast.Node, symbol string) *model.CodeElement {
+	if node == nil || symbol == "" {
+		return nil
+	}
+	var rule coreast.Node
+	for p := node.Parent(); p != nil; p = p.Parent() {
+		k := p.Kind()
+		if k == "switch_rule" {
+			rule = p
+			break
+		}
+		if k == "method_declaration" || k == "constructor_declaration" ||
+			k == "lambda_expression" || k == "class_declaration" {
+			break
+		}
+	}
+	if rule == nil {
+		return nil
+	}
+	start, end := rule.StartPoint().Row+1, rule.EndPoint().Row+1
+	defs, ok := fc.FindByShortName(symbol)
+	if !ok {
+		return nil
+	}
+	var best *model.CodeElement
+	for _, d := range defs {
+		if d.Element.Kind != model.Variable || d.Element.Location == nil {
+			continue
+		}
+		l := d.Element.Location
+		if l.StartLine >= start && l.EndLine <= end {
+			if best == nil || l.StartLine > best.Location.StartLine {
+				best = d.Element
+			}
+		}
+	}
+	return best
 }
 
 // ResolveFunc 处理方法查找：容器定位 -> 继承链搜索 -> 重载消解。

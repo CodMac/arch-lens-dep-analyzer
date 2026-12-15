@@ -215,6 +215,23 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 		return
 	}
 
+	// 重新挂载后按「新父级 + 名字」重新编号：同名变量只有在最终同处一个作用域时
+	// 才加 $N（如两个 switch 分支的 case X d 同属外层 block），而不同作用域的同名变量
+	// （两个 catch 的 e 分属各自 block）保持裸名。直接沿用挂载前的 $N 会把临时消歧
+	// 后缀带进最终 QN（catch block$3.e$2），直接丢弃后缀又会让同作用域的 switch
+	// 模式变量坍缩成同一 QN（重复 CONTAIN + 元素丢失）。
+	newOccurrences := make(map[string]int)
+	rebuild := func(entry *core.DefinitionEntry, newParent string) {
+		key := newParent + "|" + entry.Element.Name
+		newOccurrences[key]++
+		local := entry.Element.Name
+		if newOccurrences[key] > 1 {
+			local = fmt.Sprintf("%s$%d", entry.Element.Name, newOccurrences[key])
+		}
+		entry.ParentQN = newParent
+		entry.Element.QualifiedName = c.resolver.BuildQualifiedName(newParent, local)
+	}
+
 	for _, entry := range fCtx.Definitions() {
 		// 仅针对变量进行作用域修正
 		if entry.Element.Kind != model.Variable {
@@ -264,15 +281,13 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 		}
 		if best != nil {
 			// 4. 变量声明行落在该 block 内：重定位到最内层包含它的 block。
-			entry.ParentQN = best.Element.QualifiedName
-			entry.Element.QualifiedName = c.resolver.BuildQualifiedName(best.Element.QualifiedName, entry.Element.Name)
+			rebuild(entry, best.Element.QualifiedName)
 			continue
 		}
 
 		// 5. 无 block 包含变量声明行：回退到第一个 block（try-with-resources/catch/for 头/instanceof 模式变量）
 		if fallback != nil {
-			entry.ParentQN = fallback.Element.QualifiedName
-			entry.Element.QualifiedName = c.resolver.BuildQualifiedName(fallback.Element.QualifiedName, entry.Element.Name)
+			rebuild(entry, fallback.Element.QualifiedName)
 		}
 	}
 }
@@ -406,6 +421,16 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, p
 		if nameNode := node.ChildByFieldName("name"); nameNode != nil {
 			kind = model.Variable
 			names = []string{helper.GetNodeContent(nameNode, *fCtx.SourceBytes())}
+		}
+	case "type_pattern", "record_pattern_component":
+		// switch 模式变量（`case RuntimeException e ->`、`case Point(int x, int y) ->`）：
+		// 绑定名是节点的最后一个 identifier（类型在前、名字在后，字段未命名）。
+		for i := node.NamedChildCount() - 1; i >= 0; i-- {
+			if ch := node.NamedChild(i); ch != nil && ch.Kind() == "identifier" {
+				kind = model.Variable
+				names = []string{helper.GetNodeContent(ch, *fCtx.SourceBytes())}
+				break
+			}
 		}
 	case "lambda_expression":
 		kind = model.Lambda

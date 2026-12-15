@@ -50,6 +50,14 @@ func (c *VariableEnricher) extractTypeString(node coreast.Node, src *[]byte) str
 		}
 	}
 
+	// switch 模式变量（type_pattern / record_pattern_component）字段未命名：
+	// 绑定名是最后一个 identifier，类型是第一个 named child。
+	if node.Kind() == "type_pattern" || node.Kind() == "record_pattern_component" {
+		if t := node.NamedChild(0); t != nil {
+			return helper.GetNodeContent(t, *src)
+		}
+	}
+
 	// instanceof 模式变量无 type 字段：类型在 right 字段（_type 节点），
 	// 模式名在 name 字段（tree-sitter-java grammar:
 	// instanceof_expression: left + instanceof + optional(final) + right(_type) + optional(name)）。
