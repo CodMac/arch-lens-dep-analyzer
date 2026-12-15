@@ -912,8 +912,8 @@ func TestCollectorS7Lombok(t *testing.T) {
 			{"com.example.lombok.EdgeCases.getPrimitiveInt()", "public int getPrimitiveInt()", "int"},
 			// final 字段有 getter（GetterOnly.age 是 final）
 			{"com.example.lombok.GetterOnly.getAge()", "public int getAge()", "int"},
-			// Boolean 包装类型走 is 前缀（返回类型保持包装类型 Boolean）
-			{"com.example.lombok.EdgeCases.isWrapperBoolean()", "public Boolean isWrapperBoolean()", "Boolean"},
+			// Boolean 包装类型走 get 前缀（返回类型保持包装类型 Boolean；只有原始 boolean 走 is 前缀）
+			{"com.example.lombok.EdgeCases.getWrapperBoolean()", "public Boolean getWrapperBoolean()", "Boolean"},
 			// 数组字段 getter
 			{"com.example.lombok.EdgeCases.getIntArray()", "public int[] getIntArray()", "int[]"},
 		}
@@ -1031,15 +1031,15 @@ func TestCollectorS7Lombok(t *testing.T) {
 		}{
 			{"com.example.lombok.ConstructorComprehensive.ConstructorComprehensive()", "public ConstructorComprehensive()", "NoArgsConstructor"},
 			{"com.example.lombok.BuilderComprehensive.BuilderComprehensive()", "public BuilderComprehensive()", "NoArgsConstructor"},
-			// @Data 内部委托 lombokNoArgsConstructor，注解类型标记为 NoArgsConstructor
-			{"com.example.lombok.DataComprehensive.DataComprehensive()", "public DataComprehensive()", "NoArgsConstructor"},
+			// @Data 隐式构造器为 RequiredArgsConstructor（DataComprehensive 无 final/@NonNull 字段，仍生成无参构造器）
+			{"com.example.lombok.DataComprehensive.DataComprehensive()", "public DataComprehensive()", "RequiredArgsConstructor"},
 		}
 		for _, c := range cases {
 			AssertDef(t, gc, c.qn, model.Method)
 			AssertMores(t, gc, c.qn, constants.MethodIsLombokGenerated, true)
 			AssertMores(t, gc, c.qn, constants.MethodIsConstructor, true)
 			AssertMores(t, gc, c.qn, constants.LombokAnnotationType, c.lombok)
-			// 无参构造器不写 MethodParameters 键（与 MethodEnricher 对齐）
+			// 无参构造器不写 MethodParameters 键（与 MethodEnricher / lombokRequiredArgsConstructor 空参数行为对齐）
 			if _, ok := FindDef(t, gc, c.qn).GetMores()[constants.MethodParameters]; ok {
 				t.Errorf("%s should not have Mores[%s]", c.qn, constants.MethodParameters)
 			}

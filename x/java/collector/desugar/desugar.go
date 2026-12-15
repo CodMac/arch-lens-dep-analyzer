@@ -286,6 +286,60 @@ func (c *DeSugar) hasLombokAnnotation(annotations []string, target string) bool 
 	return false
 }
 
+// hasLombokAccessNone 判断注解是否显式声明 AccessLevel.NONE（禁用该成员的生成）。
+func hasLombokAccessNone(annotations []string, target string) bool {
+	for _, anno := range annotations {
+		if (strings.Contains(anno, "@"+target) || strings.Contains(anno, "lombok."+target)) &&
+			strings.Contains(anno, "AccessLevel.NONE") {
+			return true
+		}
+	}
+	return false
+}
+
+// lombokAccessLevel 解析注解上的显式 AccessLevel，返回 Java 修饰符（PACKAGE 返回空串）。
+// 第二个返回值为 false 表示未显式指定。
+func lombokAccessLevel(annotations []string, target string) (string, bool) {
+	for _, anno := range annotations {
+		if !strings.Contains(anno, "@"+target) && !strings.Contains(anno, "lombok."+target) {
+			continue
+		}
+		switch {
+		case strings.Contains(anno, "AccessLevel.PRIVATE"):
+			return "private", true
+		case strings.Contains(anno, "AccessLevel.PROTECTED"):
+			return "protected", true
+		case strings.Contains(anno, "AccessLevel.PUBLIC"):
+			return "public", true
+		case strings.Contains(anno, "AccessLevel.PACKAGE"):
+			return "", true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// modifierPrefix 返回签名前缀（修饰符 + 空格）；无修饰符时为空串。
+func modifierPrefix(mods []string) string {
+	if len(mods) == 0 {
+		return ""
+	}
+	return strings.Join(mods, " ") + " "
+}
+
+// lombokConstructorModifiers 返回 Lombok 构造器应有的修饰符（默认 public）。
+func lombokConstructorModifiers(elem *model.CodeElement, target string) []string {
+	if elem.Extra != nil {
+		if mod, ok := lombokAccessLevel(elem.Extra.Annotations, target); ok {
+			if mod == "" {
+				return []string{}
+			}
+			return []string{mod}
+		}
+	}
+	return []string{"public"}
+}
+
 // hasLombokConstructorAnnotation 判断类是否携带接管构造器生成的 Lombok 注解。
 // 这些注解要么不生成无参构造器（Value/RequiredArgsConstructor/Builder），
 // 要么由 Lombok 生成器按注解语义精确产出（NoArgsConstructor/AllArgsConstructor/Data），
@@ -336,105 +390,149 @@ func (c *DeSugar) lombokSlf4j(elem *model.CodeElement, node coreast.Node, fCtx c
 	}, elem.QualifiedName, node)
 }
 
-// lombokGetter 处理 @Getter：为每个非 static 字段生成 getter 方法。
+// lombokGetter 处理类级 @Getter：为每个非 static 字段生成 getter 方法。
 func (c *DeSugar) lombokGetter(elem *model.CodeElement, node coreast.Node, fCtx core.FileContext) {
-	fields := c.extractClassFields(elem, fCtx)
-
-	for _, fieldEntry := range fields {
-		fieldName := fieldEntry.Element.Name
-		fieldType, _ := fieldEntry.Element.Extra.Mores[constants.FieldRawType].(string)
-
-		isStatic, _ := fieldEntry.Element.Extra.Mores[constants.FieldIsStatic].(bool)
-		if isStatic {
-			continue
-		}
-
-		var getterName string
-		if fieldType == "boolean" || strings.Contains(fieldType, "Boolean") {
-			getterName = "is" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
-		} else {
-			getterName = "get" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
-		}
-
-		if c.checkMethodExists(elem.QualifiedName, getterName, "()", fCtx) {
-			continue
-		}
-
-		getterQN := c.resolver.BuildQualifiedName(elem.QualifiedName, getterName+"()")
-
-		addDef(fCtx, &model.CodeElement{
-			Kind:          model.Method,
-			Name:          getterName,
-			QualifiedName: getterQN,
-			Path:          fCtx.FilePath(),
-			Location:      elem.Location,
-			Signature:     fmt.Sprintf("public %s %s()", fieldType, getterName),
-			Extra: &model.Extra{
-				Modifiers:   []string{"public"},
-				Annotations: make([]string, 0),
-				Mores: map[string]interface{}{
-					constants.MethodIsConstructor:     false,
-					constants.MethodIsLombokGenerated: true,
-					constants.LombokAnnotationType:    "Getter",
-					constants.MethodReturnType:        fieldType,
-				},
-			},
-			IsFormSugar: true,
-		}, elem.QualifiedName, node)
+	for _, fieldEntry := range c.extractClassFields(elem, fCtx) {
+		c.lombokGetterForField(elem, fieldEntry, false, node, fCtx)
 	}
 }
 
-// lombokSetter 处理 @Setter：为每个非 static 非 final 字段生成 setter 方法。
-func (c *DeSugar) lombokSetter(elem *model.CodeElement, node coreast.Node, fCtx core.FileContext) {
-	fields := c.extractClassFields(elem, fCtx)
+// lombokGetterForField 为单个字段生成 getter。allowStatic 用于字段级 @Getter
+// （Lombok 对静态字段也生成静态 getter），类级 @Getter 则跳过静态字段。
+func (c *DeSugar) lombokGetterForField(elem *model.CodeElement, fieldEntry *core.DefinitionEntry, allowStatic bool, node coreast.Node, fCtx core.FileContext) {
+	// 字段上的 @Getter(AccessLevel.NONE) 覆盖类级 @Getter。
+	if fieldEntry.Element.Extra != nil && hasLombokAccessNone(fieldEntry.Element.Extra.Annotations, "Getter") {
+		return
+	}
+	fieldName := fieldEntry.Element.Name
+	fieldType, _ := fieldEntry.Element.Extra.Mores[constants.FieldRawType].(string)
 
-	for _, fieldEntry := range fields {
-		fieldName := fieldEntry.Element.Name
-		fieldType, _ := fieldEntry.Element.Extra.Mores[constants.FieldRawType].(string)
+	isStatic, _ := fieldEntry.Element.Extra.Mores[constants.FieldIsStatic].(bool)
+	if isStatic && !allowStatic {
+		return
+	}
 
-		isStatic, _ := fieldEntry.Element.Extra.Mores[constants.FieldIsStatic].(bool)
-		if isStatic {
-			continue
-		}
+	// Lombok 仅对原始类型 boolean 使用 isXxx；包装类型 Boolean 仍为 getXxx
+	// （否则生成的 getter 名与真实字节码不符，调用方 getXxx() 解析失败）。
+	// 已是 isXxx（is + 大写）的 boolean 字段直接用字段名，避免 isIsXxx。
+	var getterName string
+	switch {
+	case fieldType != "boolean":
+		getterName = "get" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
+	case len(fieldName) > 2 && strings.HasPrefix(fieldName, "is") && fieldName[2] >= 'A' && fieldName[2] <= 'Z':
+		getterName = fieldName
+	default:
+		getterName = "is" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
+	}
 
-		isFinal, _ := fieldEntry.Element.Extra.Mores[constants.FieldIsFinal].(bool)
-		if isFinal {
-			continue
-		}
+	if c.checkMethodExists(elem.QualifiedName, getterName, "()", fCtx) {
+		return
+	}
 
-		setterName := "set" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
+	getterQN := c.resolver.BuildQualifiedName(elem.QualifiedName, getterName+"()")
 
-		// QN 参数列表剥泛型实参（保留 []/...），与源码方法规则一致；
-		// Signature / MethodParameters 仍用原始类型（含泛型），供展示与类型解析。
-		paramType := helper.StripGenericArgs(fieldType)
-		if c.checkMethodExists(elem.QualifiedName, setterName, "("+paramType+")", fCtx) {
-			continue
-		}
-
-		setterQN := c.resolver.BuildQualifiedName(elem.QualifiedName, setterName+"("+paramType+")")
-
-		addDef(fCtx, &model.CodeElement{
-			Kind:          model.Method,
-			Name:          setterName,
-			QualifiedName: setterQN,
-			Path:          fCtx.FilePath(),
-			Location:      elem.Location,
-			Signature:     fmt.Sprintf("public void %s(%s %s)", setterName, fieldType, fieldName),
-			Extra: &model.Extra{
-				Modifiers:   []string{"public"},
-				Annotations: make([]string, 0),
-				Mores: map[string]interface{}{
-					constants.MethodIsConstructor:     false,
-					constants.MethodIsLombokGenerated: true,
-					constants.LombokAnnotationType:    "Setter",
-					// Lombok setter 返回 void；缺失会导致方法无 return_type Mores
-					// （下游 RETURN 判空、展示层与方法契约不一致）。
-					constants.MethodReturnType: "void",
-					constants.MethodParameters: []string{fieldType + " " + fieldName},
-				},
+	addDef(fCtx, &model.CodeElement{
+		Kind:          model.Method,
+		Name:          getterName,
+		QualifiedName: getterQN,
+		Path:          fCtx.FilePath(),
+		Location:      elem.Location,
+		Signature:     fmt.Sprintf("public %s %s()", fieldType, getterName),
+		Extra: &model.Extra{
+			Modifiers:   []string{"public"},
+			Annotations: make([]string, 0),
+			Mores: map[string]interface{}{
+				constants.MethodIsConstructor:     false,
+				constants.MethodIsLombokGenerated: true,
+				constants.LombokAnnotationType:    "Getter",
+				constants.MethodReturnType:        fieldType,
 			},
-			IsFormSugar: true,
-		}, elem.QualifiedName, node)
+		},
+		IsFormSugar: true,
+	}, elem.QualifiedName, node)
+}
+
+// lombokSetter 处理类级 @Setter：为每个非 static 非 final 字段生成 setter 方法。
+func (c *DeSugar) lombokSetter(elem *model.CodeElement, node coreast.Node, fCtx core.FileContext) {
+	for _, fieldEntry := range c.extractClassFields(elem, fCtx) {
+		c.lombokSetterForField(elem, fieldEntry, false, node, fCtx)
+	}
+}
+
+// lombokSetterForField 为单个字段生成 setter。allowStatic 用于字段级 @Setter。
+func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core.DefinitionEntry, allowStatic bool, node coreast.Node, fCtx core.FileContext) {
+	// 字段上的 @Setter(AccessLevel.NONE) 覆盖类级 @Setter。
+	if fieldEntry.Element.Extra != nil && hasLombokAccessNone(fieldEntry.Element.Extra.Annotations, "Setter") {
+		return
+	}
+	fieldName := fieldEntry.Element.Name
+	fieldType, _ := fieldEntry.Element.Extra.Mores[constants.FieldRawType].(string)
+
+	isStatic, _ := fieldEntry.Element.Extra.Mores[constants.FieldIsStatic].(bool)
+	if isStatic && !allowStatic {
+		return
+	}
+
+	isFinal, _ := fieldEntry.Element.Extra.Mores[constants.FieldIsFinal].(bool)
+	if isFinal {
+		return
+	}
+
+	setterName := "set" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
+
+	// QN 参数列表剥泛型实参（保留 []/...），与源码方法规则一致；
+	// Signature / MethodParameters 仍用原始类型（含泛型），供展示与类型解析。
+	paramType := helper.StripGenericArgs(fieldType)
+	if c.checkMethodExists(elem.QualifiedName, setterName, "("+paramType+")", fCtx) {
+		return
+	}
+
+	setterQN := c.resolver.BuildQualifiedName(elem.QualifiedName, setterName+"("+paramType+")")
+
+	addDef(fCtx, &model.CodeElement{
+		Kind:          model.Method,
+		Name:          setterName,
+		QualifiedName: setterQN,
+		Path:          fCtx.FilePath(),
+		Location:      elem.Location,
+		Signature:     fmt.Sprintf("public void %s(%s %s)", setterName, fieldType, fieldName),
+		Extra: &model.Extra{
+			Modifiers:   []string{"public"},
+			Annotations: make([]string, 0),
+			Mores: map[string]interface{}{
+				constants.MethodIsConstructor:     false,
+				constants.MethodIsLombokGenerated: true,
+				constants.LombokAnnotationType:    "Setter",
+				// Lombok setter 返回 void；缺失会导致方法无 return_type Mores
+				// （下游 RETURN 判空、展示层与方法契约不一致）。
+				constants.MethodReturnType: "void",
+				constants.MethodParameters: []string{fieldType + " " + fieldName},
+			},
+		},
+		IsFormSugar: true,
+	}, elem.QualifiedName, node)
+}
+
+// DesugarLombokField 处理字段级 @Getter/@Setter（类级注解已在 DesugarLombok 中处理）。
+func (c *DeSugar) DesugarLombokField(fieldEntry *core.DefinitionEntry, node coreast.Node, fCtx core.FileContext) {
+	field := fieldEntry.Element
+	if field == nil || field.Extra == nil || len(field.Extra.Annotations) == 0 || field.IsFormSugar {
+		return
+	}
+	getter := c.hasLombokAnnotation(field.Extra.Annotations, "Getter")
+	setter := c.hasLombokAnnotation(field.Extra.Annotations, "Setter")
+	if !getter && !setter {
+		return
+	}
+	host, ok := fCtx.FindByQualifiedName(fieldEntry.ParentQN)
+	if !ok {
+		return
+	}
+	if getter {
+		c.lombokGetterForField(host.Element, fieldEntry, true, node, fCtx)
+	}
+	if setter {
+		c.lombokSetterForField(host.Element, fieldEntry, true, node, fCtx)
 	}
 }
 
@@ -548,6 +646,7 @@ func (c *DeSugar) lombokNoArgsConstructor(elem *model.CodeElement, node coreast.
 	}
 
 	consQN := c.resolver.BuildQualifiedName(elem.QualifiedName, elem.Name+"()")
+	mods := lombokConstructorModifiers(elem, "NoArgsConstructor")
 
 	addDef(fCtx, &model.CodeElement{
 		Kind:          model.Method,
@@ -555,9 +654,9 @@ func (c *DeSugar) lombokNoArgsConstructor(elem *model.CodeElement, node coreast.
 		QualifiedName: consQN,
 		Path:          fCtx.FilePath(),
 		Location:      elem.Location,
-		Signature:     fmt.Sprintf("public %s()", elem.Name),
+		Signature:     fmt.Sprintf("%s%s()", modifierPrefix(mods), elem.Name),
 		Extra: &model.Extra{
-			Modifiers:   []string{"public"},
+			Modifiers:   mods,
 			Annotations: make([]string, 0),
 			Mores: map[string]interface{}{
 				constants.MethodIsConstructor:     true,
@@ -602,6 +701,7 @@ func (c *DeSugar) lombokAllArgsConstructor(elem *model.CodeElement, node coreast
 	}
 
 	consQN := c.resolver.BuildQualifiedName(elem.QualifiedName, elem.Name+paramsStr)
+	mods := lombokConstructorModifiers(elem, "AllArgsConstructor")
 
 	addDef(fCtx, &model.CodeElement{
 		Kind:          model.Method,
@@ -609,9 +709,9 @@ func (c *DeSugar) lombokAllArgsConstructor(elem *model.CodeElement, node coreast
 		QualifiedName: consQN,
 		Path:          fCtx.FilePath(),
 		Location:      elem.Location,
-		Signature:     fmt.Sprintf("public %s(%s)", elem.Name, strings.Join(paramStrings, ", ")),
+		Signature:     fmt.Sprintf("%s%s(%s)", modifierPrefix(mods), elem.Name, strings.Join(paramStrings, ", ")),
 		Extra: &model.Extra{
-			Modifiers:   []string{"public"},
+			Modifiers:   mods,
 			Annotations: make([]string, 0),
 			Mores: map[string]interface{}{
 				constants.MethodIsConstructor:     true,
@@ -660,42 +760,69 @@ func (c *DeSugar) lombokRequiredArgsConstructor(elem *model.CodeElement, node co
 
 	consQN := c.resolver.BuildQualifiedName(elem.QualifiedName, elem.Name+paramsStr)
 
+	mods := lombokConstructorModifiers(elem, "RequiredArgsConstructor")
+	mores := map[string]interface{}{
+		constants.MethodIsConstructor:     true,
+		constants.MethodIsLombokGenerated: true,
+		constants.LombokAnnotationType:    "RequiredArgsConstructor",
+	}
+	// 与 MethodEnricher 一致：无参构造器不写 MethodParameters 键。
+	if len(paramStrings) > 0 {
+		mores[constants.MethodParameters] = paramStrings
+	}
+
 	addDef(fCtx, &model.CodeElement{
 		Kind:          model.Method,
 		Name:          elem.Name,
 		QualifiedName: consQN,
 		Path:          fCtx.FilePath(),
 		Location:      elem.Location,
-		Signature:     fmt.Sprintf("public %s(%s)", elem.Name, strings.Join(paramStrings, ", ")),
+		Signature:     fmt.Sprintf("%s%s(%s)", modifierPrefix(mods), elem.Name, strings.Join(paramStrings, ", ")),
 		Extra: &model.Extra{
-			Modifiers:   []string{"public"},
+			Modifiers:   mods,
 			Annotations: make([]string, 0),
-			Mores: map[string]interface{}{
-				constants.MethodIsConstructor:     true,
-				constants.MethodIsLombokGenerated: true,
-				constants.LombokAnnotationType:    "RequiredArgsConstructor",
-				constants.MethodParameters:        paramStrings,
-			},
+			Mores:       mores,
 		},
 		IsFormSugar: true,
 	}, elem.QualifiedName, node)
 }
 
-// lombokData 处理 @Data：Getter+Setter+ToString+EqualsAndHashCode+NoArgsConstructor。
+// lombokData 处理 @Data：Getter+Setter+ToString+EqualsAndHashCode+RequiredArgsConstructor。
+// @Data 的隐式构造器是 RequiredArgsConstructor（final/@NonNull 字段入参；无 required 字段即无参），
+// 且类上已显式声明 NoArgs/AllArgs/RequiredArgs 之一时 Lombok 不再生成隐式构造器。
 func (c *DeSugar) lombokData(elem *model.CodeElement, node coreast.Node, fCtx core.FileContext) {
 	c.lombokGetter(elem, node, fCtx)
 	c.lombokSetter(elem, node, fCtx)
 	c.lombokToString(elem, node, fCtx)
 	c.lombokEqualsAndHashCode(elem, node, fCtx)
-	c.lombokNoArgsConstructor(elem, node, fCtx)
+	if !c.hasExplicitConstructorAnnotation(elem) {
+		c.lombokRequiredArgsConstructor(elem, node, fCtx)
+	}
 }
 
 // lombokValue 处理 @Value：Getter+AllArgsConstructor+ToString+EqualsAndHashCode。
+// 与 @Data 同理，显式构造器注解存在时不再生成隐式全参构造器。
 func (c *DeSugar) lombokValue(elem *model.CodeElement, node coreast.Node, fCtx core.FileContext) {
 	c.lombokGetter(elem, node, fCtx)
-	c.lombokAllArgsConstructor(elem, node, fCtx)
+	if !c.hasExplicitConstructorAnnotation(elem) {
+		c.lombokAllArgsConstructor(elem, node, fCtx)
+	}
 	c.lombokToString(elem, node, fCtx)
 	c.lombokEqualsAndHashCode(elem, node, fCtx)
+}
+
+// hasExplicitConstructorAnnotation 判断类上是否已声明接管构造器生成的 Lombok 注解。
+// 存在时 @Data/@Value 的隐式构造器不再生成，避免产出真实字节码中不存在的构造器。
+func (c *DeSugar) hasExplicitConstructorAnnotation(elem *model.CodeElement) bool {
+	if elem.Extra == nil {
+		return false
+	}
+	for _, name := range []string{"NoArgsConstructor", "AllArgsConstructor", "RequiredArgsConstructor"} {
+		if c.hasLombokAnnotation(elem.Extra.Annotations, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // lombokBuilder 处理 @Builder：生成 Builder 内部类、builder()/链式 setter/build() 及私有构造器。

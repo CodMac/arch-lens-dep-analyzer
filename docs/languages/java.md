@@ -138,6 +138,14 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 
 **Lombok 注解支持面**（testdata 覆盖）：`@Data` / `@Builder` / `@Slf4j` / `@Getter` / `@Setter` / `@ToString` / `@EqualsAndHashCode` / `@Value` / `@NoArgsConstructor` / `@AllArgsConstructor` / `@RequiredArgsConstructor`（`collector/sugar/lombok/` 下样例）。
 
+语义细则：
+
+- `@Getter`/`@Setter` 支持类级与字段级；字段级 `@Getter(AccessLevel.NONE)`/`@Setter(AccessLevel.NONE)` 覆盖类级注解。
+- getter 命名：原始 `boolean` 用 `isXxx()`；`Boolean` 包装类型仍用 `getXxx()`；字段本身已是 `isXxx`（`is` + 大写）的 boolean 直接沿用字段名，不生成 `isIsXxx()`。
+- `@Data` 的隐式构造器等同 `@RequiredArgsConstructor`（无 required 字段时即无参构造器）；类上已存在 `@NoArgsConstructor`/`@AllArgsConstructor`/`@RequiredArgsConstructor` 时不再生成隐式构造器。
+- 构造器的 `access = AccessLevel.PRIVATE/PROTECTED/PACKAGE` 写入元素修饰符与 Signature。
+- 边界（未合成）：`@SuperBuilder` 的继承 Builder 层级、`@UtilityClass` 的静态化/私有构造器、`@Value` 对字段的隐式 `private final` 回写。
+
 ## 5. 已支持的语言特性（语义层面）
 
 - **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 装箱，多级打分选最佳。

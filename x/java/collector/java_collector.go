@@ -308,6 +308,13 @@ func (c *Collector) applySyntacticSugar(fCtx core.FileContext) {
 			c.desugar.DesugarLombok(entry.Element, entry.Node, fCtx)
 		}
 	}
+
+	// 字段级 @Getter/@Setter（类级注解只覆盖类上声明的注解）。
+	if fields, ok := fCtx.FindByKind(model.Field); ok {
+		for _, entry := range fields {
+			c.desugar.DesugarLombokField(entry, entry.Node, fCtx)
+		}
+	}
 }
 
 // =============================================================================
