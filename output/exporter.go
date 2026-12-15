@@ -54,6 +54,10 @@ func (e *Exporter) ExportJsonL(elements []*model.CodeElement, rels []*model.Depe
 			return 0, 0, err
 		}
 	}
+	if err := w.Flush(); err != nil {
+		f.Close()
+		return 0, 0, err
+	}
 	if err := f.Close(); err != nil {
 		return 0, 0, err
 	}
@@ -86,6 +90,10 @@ func (e *Exporter) ExportJsonL(elements []*model.CodeElement, rels []*model.Depe
 				return 0, 0, err
 			}
 			relCount++
+		}
+		if err := rw.Flush(); err != nil {
+			rf.Close()
+			return 0, 0, err
 		}
 		if err := rf.Close(); err != nil {
 			return 0, 0, err

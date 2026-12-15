@@ -214,6 +214,19 @@ func Groups(src []byte) []GroupInfo {
 }
 
 // scanGroups 扫描全部条件编译组（栈式配对）。
+// hasDirectiveHash 快速判断行首（允许前导空白）是否为 '#'。
+// 绝大多数代码行不含 '#', 先做 O(行长) 判断可避免对每行跑正则；
+// 大文件的分支回补会重复投影数十次，正则是主要热点。
+func hasDirectiveHash(line []byte) bool {
+	for _, c := range line {
+		if c == ' ' || c == '\t' {
+			continue
+		}
+		return c == '#'
+	}
+	return false
+}
+
 func scanGroups(src []byte) []*group {
 	var groups []*group
 	var stack []*group
@@ -234,7 +247,7 @@ func scanGroups(src []byte) []*group {
 
 		isDirective := false
 		// 原始字符串字面量内部的行首 `#` 不是预处理指令（B2）。
-		if !continued && !inBlockComment && !inRawString {
+		if !continued && !inBlockComment && !inRawString && hasDirectiveHash(line) {
 			if m := directiveRe.FindSubmatch(line); m != nil {
 				isDirective = true
 				kw := string(m[1])
@@ -346,7 +359,7 @@ func blankUnselected(out, src []byte, groups []*group, chosen map[int]int, opts 
 		}
 		line := src[pos:eol]
 
-		if !inBlockComment && !inRawString {
+		if !inBlockComment && !inRawString && hasDirectiveHash(line) {
 			if m := directiveRe.FindSubmatch(line); m != nil {
 				switch string(m[1]) {
 				case "ifdef", "ifndef", "if":

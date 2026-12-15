@@ -19,6 +19,7 @@ package symbol_resolver
 import (
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
@@ -29,10 +30,41 @@ import (
 )
 
 // SymbolResolver 实现 core.SymbolResolver。
-type SymbolResolver struct{}
+type SymbolResolver struct {
+	// sortMu/sortGC/sortCache 缓存「全局短名 → 按 QN 排序的候选」。
+	// 同一短名的全局候选集在分析期间不变；未命中时反复排序会成为热路径
+	// （protobuf 上 sortedByQN 占总 CPU 约 11%）。缓存按全局上下文重置。
+	sortMu    sync.RWMutex
+	sortGC    core.GlobalContext
+	sortCache map[string][]*core.DefinitionEntry
+}
 
 // New 创建 C/C++ SymbolResolver。
 func New() *SymbolResolver { return &SymbolResolver{} }
+
+// sortedGlobalShortName 返回全局短名候选的 QN 排序副本（按全局上下文缓存）。
+// 定义集在收集阶段结束后不可变，故缓存安全；换上下文（新一次分析）时重建。
+func (r *SymbolResolver) sortedGlobalShortName(gc core.GlobalContext, name string) []*core.DefinitionEntry {
+	r.sortMu.RLock()
+	if r.sortGC == gc {
+		if v, ok := r.sortCache[name]; ok {
+			r.sortMu.RUnlock()
+			return v
+		}
+	}
+	r.sortMu.RUnlock()
+
+	v := sortedByQN(gc.FindByShortName(name))
+
+	r.sortMu.Lock()
+	if r.sortGC != gc {
+		r.sortGC = gc
+		r.sortCache = make(map[string][]*core.DefinitionEntry)
+	}
+	r.sortCache[name] = v
+	r.sortMu.Unlock()
+	return v
+}
 
 // =============================================================================
 // core.SymbolResolver 接口实现
@@ -1921,7 +1953,7 @@ func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, 
 	}
 	// 全局短名（跨文件）。按 QN 排序，避免同名类型命中依赖注册顺序。
 	// 函数内局部类型不参与跨文件短名匹配。
-	for _, def := range sortedByQN(gc.FindByShortName(name)) {
+	for _, def := range r.sortedGlobalShortName(gc, name) {
 		if isTypeKind(def.Element.Kind) && !isLocalScopeQN(def.Element.EnclosingQN) {
 			return def.Element
 		}
@@ -1936,14 +1968,25 @@ func localEntriesInScope(fc core.FileContext, scope, name string) []*core.Defini
 	if !ok {
 		return nil
 	}
-	qn := helper.BuildQN(scope, name)
+	// FindByShortName 已按短名过滤（e.Element.Name == name），故
+	// BuildQN(e.ParentQN, name) == BuildQN(scope, name) 等价于父 QN 相同
+	// （"::" 与空父级等价）。避免逐候选拼 QN 造成热路径开销。
+	scope = normalizeParentQN(scope)
 	var out []*core.DefinitionEntry
 	for _, e := range entries {
-		if helper.BuildQN(e.ParentQN, e.Element.Name) == qn {
+		if normalizeParentQN(e.ParentQN) == scope {
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// normalizeParentQN 把「无父级」的两种表示（空串与 "::"）归一。
+func normalizeParentQN(qn string) string {
+	if qn == "::" {
+		return ""
+	}
+	return qn
 }
 
 // sortedByQN 返回按限定名排序的副本，消除跨文件同名符号对注册顺序的依赖。
@@ -2001,7 +2044,7 @@ func (r *SymbolResolver) lookupInjectedEnumConstant(gc core.GlobalContext, fc co
 			return e
 		}
 	}
-	return r.matchInjectedEnumConstant(gc, sortedByQN(gc.FindByShortName(name)), ownerQN, name)
+	return r.matchInjectedEnumConstant(gc, r.sortedGlobalShortName(gc, name), ownerQN, name)
 }
 
 // matchInjectedEnumConstant 在候选条目中找「直接外层作用域为 ownerQN 的无作用域枚举」的枚举项。
@@ -2319,7 +2362,7 @@ func (r *SymbolResolver) lookupScopedSymbol(gc core.GlobalContext, fc core.FileC
 	// 全局短名（跨文件全局变量/枚举常量）。按 QN 排序，避免命中依赖注册顺序。
 	// 必须排除局部变量与类字段：它们不具全局可见性，按短名跨文件命中会
 	// 把 `std::runtime_error(...)` 的 `std` 误解析为别的文件里的局部变量。
-	for _, def := range sortedByQN(gc.FindByShortName(name)) {
+	for _, def := range r.sortedGlobalShortName(gc, name) {
 		switch def.Element.Kind {
 		case model.EnumConstant:
 			return def.Element
@@ -2354,7 +2397,7 @@ func (r *SymbolResolver) lookupNamespaceSymbol(gc core.GlobalContext, ns *model.
 			return entry.Element
 		}
 	}
-	for _, def := range sortedByQN(gc.FindByShortName(name)) {
+	for _, def := range r.sortedGlobalShortName(gc, name) {
 		if !strings.HasPrefix(def.Element.QualifiedName, prefix) {
 			continue
 		}

@@ -82,7 +82,11 @@ func (e *Exporter) ExportSummary(s engine.RunSummary) error {
 // writeJSONL 以 JSONL 形式原子写入 OutDir/name。
 func (e *Exporter) writeJSONL(name string, fn func(w *JSONLWriter) error) error {
 	return e.writeAtomic(name, func(w io.Writer) error {
-		return fn(NewJSONLWriter(w))
+		jw := NewJSONLWriter(w)
+		if err := fn(jw); err != nil {
+			return err
+		}
+		return jw.Flush()
 	})
 }
 

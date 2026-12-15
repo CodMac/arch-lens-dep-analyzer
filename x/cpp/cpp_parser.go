@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"hash/fnv"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -174,78 +176,165 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// 退化时主树已是原始树（同样含全部分支），也无需补；
 	// 仅当主树是投影树且原始树含 ERROR 时才逐分支补投影。
 	if !rawUsable && !degraded {
-		// 分支回补预算：病态文件（大量嵌套条件组）可能触发上百次整文件解析，
-		// 设上限避免单文件无限放大。超限后停止补分支，并通过 trace 计数暴露。
-		altBudget := maxAltParsesPerFile
-		seenAlt := make(map[uint64]struct{})
-		parseAlt := func(alt preproc.Result) {
-			if altBudget <= 0 {
-				tr.Count("parse.alt_truncated")
+		// 收集全部候选分支投影选项。投影 + 宏归一化 + 去重哈希 + 解析都是
+		// 整文件级 CPU 工作，统一交给全局池并行；顺序去重与预算判定仍串行，
+		// 保证产物与串行实现一致。候选上限避免病态文件无限生成。
+		var altOpts []preproc.Options
+		addAlt := func(o preproc.Options) {
+			if len(altOpts) >= maxAltParsesPerFile*2 {
 				return
 			}
-			// 先算新增可见区间：该分支未引入新区间时无需解析整文件。
-			spans := diffRegionSpans(alt.Regions, proj.Regions)
-			if len(spans) == 0 {
-				tr.Count("parse.alt_skip_empty")
-				return
-			}
-			// 补充投影与主树同口径做完整宏归一化，否则宏名会被当作标识符
-			// 劈裂语法（等长，不影响分支区间）。
-			altSrc := preproc.NormalizeMacrosWith(alt.Source, macros, global)
-			// 相同投影只解析一次（不同组/分支可能投影出完全相同的源码）。
-			h := hashBytes(altSrc)
-			if _, ok := seenAlt[h]; ok {
-				tr.Count("parse.alt_skip_dup")
-				return
-			}
-			seenAlt[h] = struct{}{}
-			altBudget--
-
-			end := tr.Sub("parse.alt")
-			altTree := p.parser.Parse(altSrc, nil)
-			parses++
-			end()
-			tr.Count("parse.alt")
-			if altTree == nil {
-				return
-			}
-			sf.AddAltRootSpans(altTree, spans)
+			altOpts = append(altOpts, o)
 		}
 
 		// 统一 Branch 序号：覆盖「所有组同时切到第 N 分支」的组合（主要是顶层组）。
-		for branch := 2; branch <= preproc.MaxBranchCount(parseContent) && altBudget > 0; branch++ {
-			parseAlt(preproc.ProjectWithOptions(parseContent, preproc.Options{
+		for branch := 2; branch <= preproc.MaxBranchCount(parseContent); branch++ {
+			addAlt(preproc.Options{
 				Pass:         preproc.PassFirst,
 				Branch:       branch,
 				KeepIncludes: true,
 				Macros:       macros,
 				GlobalMacros: global,
-			}))
+			})
 		}
 		// 逐组覆盖：仅对嵌套组补「外层保持首分支、内层切到非首分支」的组合。
 		// 统一 Branch 会把外层组也切走，从而遮蔽内层组的候选分支
 		// （如 #ifdef USE_OPENCV 内的 #ifdef CPU_ONLY ... #else）。
 		// 顶层组的非首分支已由上面的统一 Branch 覆盖，无需逐组重复解析。
 		for _, gi := range preproc.Groups(parseContent) {
-			if altBudget <= 0 {
-				break
-			}
 			if gi.Dead || gi.Depth == 0 {
 				continue
 			}
-			for branch := 2; branch <= gi.Branches && altBudget > 0; branch++ {
-				parseAlt(preproc.ProjectWithOptions(parseContent, preproc.Options{
+			for branch := 2; branch <= gi.Branches; branch++ {
+				addAlt(preproc.Options{
 					Pass:         preproc.PassFirst,
 					GroupStart:   gi.Start,
 					GroupBranch:  branch,
 					KeepIncludes: true,
 					Macros:       macros,
 					GlobalMacros: global,
-				}))
+				})
+			}
+		}
+
+		if len(altOpts) > 0 {
+			// 阶段 1：并行投影 + 宏归一化 + 去重哈希。
+			preps := make([]altPrepared, len(altOpts))
+			end := tr.Sub("parse.alt_prep")
+			runAltPool(len(altOpts), func(_ *sitter.Parser, i int) {
+				res := preproc.ProjectWithOptions(parseContent, altOpts[i])
+				src := preproc.NormalizeMacrosWith(res.Source, macros, global)
+				preps[i] = altPrepared{src: src, regions: res.Regions, hash: hashBytes(src)}
+			})
+			end()
+
+			// 阶段 2：顺序做空区间/去重/预算判定（保证产物确定且与串行一致）。
+			altBudget := maxAltParsesPerFile
+			seenAlt := make(map[uint64]struct{})
+			var altJobs []altParseJob
+			for i := range preps {
+				if altBudget <= 0 {
+					tr.Count("parse.alt_truncated")
+					continue
+				}
+				// 该分支未引入新区间时无需解析整文件。
+				spans := diffRegionSpans(preps[i].regions, proj.Regions)
+				if len(spans) == 0 {
+					tr.Count("parse.alt_skip_empty")
+					continue
+				}
+				// 相同投影只解析一次（不同组/分支可能投影出完全相同的源码）。
+				if _, ok := seenAlt[preps[i].hash]; ok {
+					tr.Count("parse.alt_skip_dup")
+					continue
+				}
+				seenAlt[preps[i].hash] = struct{}{}
+				altBudget--
+				altJobs = append(altJobs, altParseJob{src: preps[i].src, spans: spans})
+			}
+
+			// 阶段 3：并行解析补充树，按提交下标回填，顺序与内容不变。
+			if len(altJobs) > 0 {
+				end = tr.Sub("parse.alt")
+				altTrees := parseAltTrees(lang, altJobs)
+				end()
+				parses += len(altJobs)
+				for i := range altJobs {
+					tr.Count("parse.alt")
+					if altTrees[i] == nil {
+						continue
+					}
+					sf.AddAltRootSpans(altTrees[i], altJobs[i].spans)
+				}
 			}
 		}
 	}
 	return sf, nil
+}
+
+// altParseJob 是一次待解析的分支补充投影。
+type altParseJob struct {
+	src   []byte
+	spans [][2]int
+}
+
+// altPrepared 是阶段 1 的产物：宏归一化后的投影源码与去重哈希。
+type altPrepared struct {
+	src     []byte
+	regions []preproc.Region
+	hash    uint64
+}
+
+// 分支回补用全局工作池：投影、宏归一化与解析都是彼此独立的整文件级 CPU 工作。
+// 按文件各起线程时，12 个文件同时回补会叠加出数十线程且几乎无加速；
+// 全局池把全部任务均匀摊到 GOMAXPROCS 个核上。
+var (
+	altPoolOnce sync.Once
+	altPoolCh   chan altPoolTask
+)
+
+type altPoolTask struct {
+	idx int
+	run func(p *sitter.Parser, idx int)
+	wg  *sync.WaitGroup
+}
+
+// runAltPool 并发执行 n 个任务；每个 worker 独占一个 Parser，Language 只读共享。
+func runAltPool(n int, fn func(p *sitter.Parser, idx int)) {
+	if n <= 0 {
+		return
+	}
+	altPoolOnce.Do(func() {
+		altPoolCh = make(chan altPoolTask)
+		for i := 0; i < runtime.GOMAXPROCS(0); i++ {
+			go func() {
+				p := sitter.NewParser()
+				defer p.Close()
+				for t := range altPoolCh {
+					t.run(p, t.idx)
+					t.wg.Done()
+				}
+			}()
+		}
+	})
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		altPoolCh <- altPoolTask{idx: i, run: fn, wg: &wg}
+	}
+	wg.Wait()
+}
+
+// parseAltTrees 并行解析全部补充投影，按下标返回对应语法树（失败为 nil）。
+func parseAltTrees(lang *sitter.Language, jobs []altParseJob) []*sitter.Tree {
+	trees := make([]*sitter.Tree, len(jobs))
+	runAltPool(len(jobs), func(p *sitter.Parser, i int) {
+		if p.SetLanguage(lang) != nil {
+			return
+		}
+		trees[i] = p.Parse(jobs[i].src, nil)
+	})
+	return trees
 }
 
 // maxAltParsesPerFile 限制单文件的分支回补解析次数，避免病态条件编译
