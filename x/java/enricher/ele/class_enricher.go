@@ -51,6 +51,10 @@ func (c *ClassEnricher) EnrichMetadata(elem *model.CodeElement, node coreast.Nod
 	}
 
 	displayKind := strings.Replace(node.Kind(), "_declaration", "", 1)
+	if displayKind == "annotation_type" {
+		// tree-sitter 节点种类是 grammar 字面量，Java 源码关键字为 @interface。
+		displayKind = "@interface"
+	}
 	elem.Signature = strings.TrimSpace(fmt.Sprintf("%s %s %s%s%s", strings.Join(mods, " "), displayKind, elem.Name, typeParams, heritage))
 }
 

@@ -104,7 +104,13 @@ func outermostNamedType(fCtx core.FileContext, entry *core.DefinitionEntry) stri
 		outermost = entry.Element.QualifiedName
 	}
 	parentQN := entry.ParentQN
+	seen := map[string]bool{}
 	for parentQN != "" {
+		if seen[parentQN] {
+			// 防御 ParentQN 自环/环路：异常数据不应让展示层填充无限循环。
+			break
+		}
+		seen[parentQN] = true
 		parent, ok := fCtx.FindByQualifiedName(parentQN)
 		if !ok {
 			break
@@ -195,8 +201,16 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 }
 
 func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
-	// 获取所有已注册的 block，用于后续比对
-	blocks, _ := fCtx.FindByShortName("block")
+	// 获取所有已注册的 block，用于后续比对。
+	// 短名表按名字索引，名为 "block" 的普通变量也会命中，必须按 Kind 过滤，
+	// 否则变量可能被重定位到自身形成 ParentQN 自环。
+	allBlocks, _ := fCtx.FindByShortName("block")
+	var blocks []*core.DefinitionEntry
+	for _, b := range allBlocks {
+		if b.Element.Kind == model.ScopeBlock {
+			blocks = append(blocks, b)
+		}
+	}
 	if len(blocks) == 0 {
 		return
 	}
