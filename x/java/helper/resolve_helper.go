@@ -364,6 +364,37 @@ func ResolveTypeStrict(gc core.GlobalContext, fc core.FileContext, symbol string
 	return &model.CodeElement{Name: symbol, QualifiedName: qn, NamespaceQN: pkg, Kind: model.Class, IsFormExternal: true}
 }
 
+// ResolveAnnotationTarget 解析注解类型名。
+// 注解类型通常经单类型导入引入（如 `import lombok.Builder`），而文件内可能
+// 恰好存在同名的内部嵌套类型（典型如 Lombok desugar 生成的 `X.Builder`）。
+// PreciseResolveType 的第一步是「文件内短名查找」，会把 `@Builder` 错绑到某个
+// 无关的内部 `Builder` 类。注解位置应先遵循单类型导入：命中导入则用其
+// 全限定名（内部类型→内部元素；外部库→外部元素），否则回退 ResolveTypeStrict。
+func ResolveAnnotationTarget(gc core.GlobalContext, fc core.FileContext, symbol string) *model.CodeElement {
+	symbol = Clean(symbol)
+	if symbol == "" {
+		return nil
+	}
+	if imps, ok := fc.Imports()[symbol]; ok {
+		for _, imp := range imps {
+			if imp.BoolAttr(constants.ImportAttrIsWildcard) || imp.Kind == model.Constant {
+				continue
+			}
+			if def, defOK := gc.FindByQualifiedName(imp.RawImportPath); defOK && IsTypeKind(def.Element.Kind) {
+				return def.Element
+			}
+			return &model.CodeElement{
+				Name:           symbol,
+				QualifiedName:  imp.RawImportPath,
+				NamespaceQN:    PkgOf(imp.RawImportPath),
+				Kind:           model.Class,
+				IsFormExternal: true,
+			}
+		}
+	}
+	return ResolveTypeStrict(gc, fc, symbol)
+}
+
 // IsDeclaredTypeParameter 判断 name 是否为 ownerQN 词法链上已声明的类型参数
 // （类 `<ACCESS extends ...>` / 方法 `<E extends Number>`）。
 // 类型参数不是真实类型依赖，类型位置不应产关系；多字母类型参数（如 ACCESS）

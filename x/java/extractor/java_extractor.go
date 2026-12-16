@@ -155,7 +155,7 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 
 		// --- 3. 处理注解 (Annotation) ---
 		for _, anno := range elem.Extra.Annotations {
-			target := helper.ResolveTypeStrict(gc, fCtx, anno)
+			target := helper.ResolveAnnotationTarget(gc, fCtx, anno)
 			if target != nil {
 				rels = append(rels, &model.DependencyRelation{
 					Type: model.Annotation, Source: elem, Target: target,

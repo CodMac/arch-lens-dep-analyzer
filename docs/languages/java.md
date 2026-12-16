@@ -144,7 +144,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 - getter 命名：原始 `boolean` 用 `isXxx()`；`Boolean` 包装类型仍用 `getXxx()`；字段本身已是 `isXxx`（`is` + 大写）的 boolean 直接沿用字段名，不生成 `isIsXxx()`。
 - `@Data` 的隐式构造器等同 `@RequiredArgsConstructor`（无 required 字段时即无参构造器）；类上已存在 `@NoArgsConstructor`/`@AllArgsConstructor`/`@RequiredArgsConstructor` 时不再生成隐式构造器。
 - 构造器的 `access = AccessLevel.PRIVATE/PROTECTED/PACKAGE` 写入元素修饰符与 Signature。
-- 边界（未合成）：`@SuperBuilder` 的继承 Builder 层级、`@UtilityClass` 的静态化/私有构造器、`@Value` 对字段的隐式 `private final` 回写。
+- 边界（未合成）：`@SuperBuilder` 的继承 Builder 层级、`@UtilityClass` 的静态化/私有构造器、`@Value` 对字段的隐式 `private final` 回写、`@With` 生成的 `withXxx(...)` 拷贝方法（调用这些方法的 CALL 目标退化为外部并按下层过滤）。
 
 ## 5. 已支持的语言特性（语义层面）
 
