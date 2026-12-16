@@ -14,9 +14,10 @@ import (
 // 只匹配行首的声明，且要求宏名全大写、后接 `:` 或 `{`，避免误伤普通代码。
 // Go regexp 不支持 lookahead，故把结尾的 `:`/`{` 也捕获后原样输出。
 var (
-	// class <MACRO> Name [: {]
-	// 允许 `:`/`{` 出现在下一行（如 `class GTEST_API_ Foo\n    : public Bar {`）。
-	typeMacroBeforeRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|enum|union)[ \t]+)([A-Z_][A-Z0-9_]*)([ \t]+)([A-Za-z_]\w*)([ \t]*(?:\r?\n[ \t]*)?)([:{])`)
+	// class <MACRO> Name [final] [: {]
+	// 允许 `:`/`{` 出现在下一行（如 `class GTEST_API_ Foo\n    : public Bar {`），
+	// 也允许类名后的 `final`/`sealed`（`class API_AUI_CORE Foo final {`）。
+	typeMacroBeforeRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|enum|union)[ \t]+)([A-Z_][A-Z0-9_]*)([ \t]+)([A-Za-z_]\w*)([ \t]*(?:(?:final|sealed)[ \t]+)?(?:\r?\n[ \t]*)?)([:{])`)
 	// class Name <MACRO> [: {]
 	typeMacroAfterRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|enum|union)[ \t]+)([A-Za-z_]\w*)([ \t]+)([A-Z_][A-Z0-9_]*)([ \t]*(?:\r?\n[ \t]*)?)([:{])`)
 	// 返回类型宏：`CJSON_PUBLIC(const char*) fn(...)`。
@@ -588,7 +589,21 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				i++
 			}
 			switch string(line[s:i]) {
-			case "__restrict", "__restrict__":
+			case "operator":
+				// 语句首的无限定运算符调用 `operator=(rhs);`：tree-sitter 不接受
+				// 表达式中的裸 operator 名。等长改写为 `*this   =`（成员 operator=
+				// 即作用于 *this，语义等价）；仅限行首，避免误伤声明
+				// `S& operator=(S&& rhs) {`。
+				if s == firstNonSpace(line) && i+1 < len(line) && line[i] == '=' && i+2 < len(line) && line[i+1] == '(' {
+					copy(out[pos+s:pos+s+len("operator=")], []byte("*this   ="))
+					i++
+					continue
+				}
+			case "__restrict", "__restrict__",
+				"__stdcall", "__cdecl", "__fastcall", "__thiscall", "__vectorcall",
+				"_stdcall", "_cdecl", "_fastcall":
+				// 小写调用约定关键字（MSVC/mingw），与 __restrict 一样不参与
+				// 类型模型，任意位置置空。
 				blankRange(out, pos+s, pos+i)
 			case "extern":
 				if j, k := nextWord(line, i); string(line[j:k]) == "template" {
@@ -609,7 +624,7 @@ func normalizeSyntaxKeywords(out, src []byte) {
 						j++
 						continue
 					}
-					if c == '{' {
+					if c == '{' || c == '(' {
 						blankRange(out, pos+s, pos+i)
 					}
 					break
@@ -748,6 +763,30 @@ func normalizeTemplateSegments(out, src []byte, lo, hi int) {
 				}
 			}
 		}
+		// C++20 概念约束形参 `convertible Return` / `convertible... Args`：
+		// tree-sitter-cpp 不接受，等长改写概念名为 `typename`。仅处理小写开头、
+		// 非关键字的形态，避免误改真实类型名。
+		w := a
+		for w < b && isIdentChar(src[w]) {
+			w++
+		}
+		if w > a && src[a] >= 'a' && src[a] <= 'z' {
+			word := string(src[a:w])
+			conceptOK := !builtinTypeWords[word]
+			switch word {
+			case "class", "typename", "template", "const", "volatile", "auto":
+				conceptOK = false
+			}
+			k := w
+			for k < b && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+				k++
+			}
+			if conceptOK && k < b && (isIdentChar(src[k]) ||
+				(src[k] == '.' && k+2 < b && src[k+1] == '.' && src[k+2] == '.')) {
+				blankRange(out, a, w)
+				copy(out[a:], "typename")
+			}
+		}
 		if eq < 0 {
 			return
 		}
@@ -813,6 +852,15 @@ func hasWordAt(src []byte, i int, word string) bool {
 		return false
 	}
 	return i+len(word) == len(src) || !isIdentChar(src[i+len(word)])
+}
+
+// firstNonSpace 返回行内第一个非空白字符下标。
+func firstNonSpace(line []byte) int {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') {
+		i++
+	}
+	return i
 }
 
 // nextWord 返回 i 处起跳过空白后的下一个标识符区间；无标识符时返回 i,i。
@@ -947,12 +995,28 @@ func (t *macroTable) attributeObject(name string, visiting map[string]bool) bool
 		return true
 	}
 	b := strings.TrimSpace(info.Body)
-	if !isSimpleIdentifier(b) {
-		return false
+	if isSimpleIdentifier(b) {
+		visiting[name] = true
+		defer delete(visiting, name)
+		return t.attributeObject(b, visiting)
 	}
-	visiting[name] = true
-	defer delete(visiting, name)
-	return t.attributeObject(b, visiting)
+	// 多个属性限定符/属性宏的组合（`GLM_CUDA_FUNC_DEF GLM_INLINE`）：
+	// 每个 token 都是属性词或属性对象宏时整体视为纯属性。
+	if len(strings.Fields(b)) > 1 {
+		visiting[name] = true
+		defer delete(visiting, name)
+		for _, tok := range strings.Fields(b) {
+			if attributeWords[tok] {
+				continue
+			}
+			if isSimpleIdentifier(tok) && t.attributeObject(tok, visiting) {
+				continue
+			}
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // isAttributeCall 判定函数式宏的展开体（传递解析）是否为空/纯属性。
@@ -1297,9 +1361,100 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 					i++
 				}
 				name := string(line[s:i])
+				// 可见性/导出宏（API_AUI_CORE、AUI_EXPORT、ZEXPORT 等）不参与
+				// 类型模型，任意位置置空均安全（`extern API_X Type v;`）。
+				if isVisibilityMacro(name) {
+					blankRange(out, pos+s, pos+i)
+					continue
+				}
+				// Qt 兼容的 emit 标记（AUI 定义为 `(*this) ^`）：去掉后
+				// `emit this->changed()` 恢复为普通调用表达式。
+				if name == "emit" || name == "Q_EMIT" {
+					// 仅作为调用前缀（`emit sig(...)`）时置空；成员名
+					// （`obj.emit()`/`Cls::emit()`）必须保留。
+					p := s - 1
+					for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+						p--
+					}
+					member := p >= 0 && (line[p] == '.' ||
+						(line[p] == '>' && p-1 >= 0 && line[p-1] == '-') ||
+						(line[p] == ':' && p-1 >= 0 && line[p-1] == ':'))
+					if !member {
+						blankRange(out, pos+s, pos+i)
+						continue
+					}
+				}
+				// 访问说明符宏（`#define signals public`，`signals:`）：等长改写为
+				// 其展开体，保持 `public:` 语法（纯置空会留下悬空 `:`）。
+				if info, ok := table.lookup(name); ok && info.Kind == MacroObject {
+					switch body := strings.TrimSpace(info.Body); body {
+					case "public", "private", "protected":
+						j := i
+						for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+							j++
+						}
+						if j < len(line) && line[j] == ':' {
+							for off := 0; off < len(name); off++ {
+								out[pos+s+off] = ' '
+							}
+							copy(out[pos+s:pos+i], body)
+							i = j
+							continue
+						}
+					}
+				}
 				if table.isAttributeObject(name) {
 					blankRange(out, pos+s, pos+i)
 					continue
+				}
+				// defer 宏（`#define AUI_DEFER ARaiiHelper name = [&]`）后接块：
+				// 置空宏名后块成为普通复合语句，语法保持完整。
+				if info, ok := table.lookup(name); ok && info.Kind == MacroObject {
+					b := strings.TrimSpace(info.Body)
+					if (strings.HasSuffix(b, "[&]") || strings.HasSuffix(b, "[=]")) && nextNonSpaceIs(src, pos+i, '{') {
+						blankRange(out, pos+s, pos+i)
+						continue
+					}
+				}
+				// 表达式前缀宏（`#define AUI_THREADPOOL_X AThreadPool::global()*`、
+				// `#define ASSERT_OK AssertOkHelper{} +`）：展开体以二元运算符
+				// 结尾、且运算符前是调用/花括号，置空宏名后剩余部分仍是完整表达式。
+				// 限定运算符前为 `)`/`}`，避免误伤 `#define PTR T*` 这类类型宏。
+				if info, ok := table.lookup(name); ok && info.Kind == MacroObject {
+					b := strings.TrimSpace(info.Body)
+					if n := len(b); n >= 2 && strings.ContainsRune("+-*/%&|^", rune(b[n-1])) {
+						p := n - 2
+						for p >= 0 && (b[p] == ' ' || b[p] == '\t') {
+							p--
+						}
+						if p >= 0 && (b[p] == ')' || b[p] == '}') {
+							blankRange(out, pos+s, pos+i)
+							continue
+						}
+					}
+				}
+				// 未知语句宏前缀（如 `ASSERT_OK obj->method()`）：本文件看不到
+				// 定义时，全大写宏名后跟「标识符 + . / ->」视为语句标记，置空后
+				// 成员链仍为合法表达式语句。
+				if _, known := table.lookup(name); !known && isMacroLikeName(name) {
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					s2 := j
+					for j < len(line) && isIdentChar(line[j]) {
+						j++
+					}
+					if j > s2 {
+						k := j
+						for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+							k++
+						}
+						if k < len(line) && (line[k] == '.' || (line[k] == '-' && k+1 < len(line) && line[k+1] == '>')) {
+							blankRange(out, pos+s, pos+i)
+							continue
+						}
+					}
 				}
 				// 控制流对象宏（协程宏等）仅当其后紧跟块 `{` 时置空：
 				// 置空后块成为普通复合语句；若后接 `;` 则是语句宏，保留调用关系。
@@ -1469,6 +1624,26 @@ func blankLeadingObjectMacros(out, src []byte, pos, eol int, table *macroTable) 
 	}
 	next := string(src[s:j])
 	qualified := j+1 < eol && src[j] == ':' && src[j+1] == ':'
+	// 宏后立即是 `A::B(`（限定声明符，且没有额外类型 token）：更可能是
+	// 「未知返回类型 + 类外定义」——`ULONG_PTR WinIoCompletionPort::nextKey()`，
+	// 而不是属性宏。置空会把它误判成构造器定义并丢失返回类型。
+	if qualified {
+		k := j + 2
+		for k < eol && (src[k] == ' ' || src[k] == '\t') {
+			k++
+		}
+		s2 := k
+		for k < eol && isIdentChar(src[k]) {
+			k++
+		}
+		k2 := k
+		for k2 < eol && (src[k2] == ' ' || src[k2] == '\t') {
+			k2++
+		}
+		if k > s2 && k2 < eol && src[k2] == '(' {
+			return
+		}
+	}
 	// 自定义类型返回类型：`GTEST_API_ AssertionResult AssertionSuccess(...)`、
 	// `PUGI__FN xml_memory_page* compact_get_page(...)`、
 	// `PUGI__FN xml_attribute xml_node::append_attribute(...)`。
@@ -1586,6 +1761,12 @@ func blankObjectMacroBeforeOperator(out, src []byte, pos, eol int, table *macroT
 	}
 	name := string(line[j:end])
 	if !table.isObject(name) {
+		return
+	}
+	// 项目级宏并集里可能存在真实类型/值宏（如 sqlite3.c 的
+	// `#define float sqlite_int64`），它们不是属性宏，不能置空——
+	// 否则 `float operator()(...)` 的返回类型被抹掉。
+	if _, known := table.lookup(name); known && !table.isAttributeObject(name) {
 		return
 	}
 	blankRange(out, pos+j, pos+end)
@@ -2158,6 +2339,37 @@ func isMacroLikeName(s string) bool {
 		}
 	}
 	return true
+}
+
+// isVisibilityMacro 判定宏名是否形如可见性/导出/调用约定宏：
+// `API_AUI_CORE`、`AUI_EXPORT`、`ZEXPORT`、`MY_IMPORT` 等。它们只影响链接
+// 属性，从语法中剔除是安全的。
+func isVisibilityMacro(s string) bool {
+	// 允许无下划线的短名（`ZEXPORT`），但必须是全大写标识符。
+	if len(s) < 3 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	// 枚举常量等恰好名为 IMPORT/EXPORT 的标识符不是可见性宏，置空会破坏
+	// enum 定义与成员引用。
+	if s == "IMPORT" || s == "EXPORT" {
+		return false
+	}
+	if strings.HasPrefix(s, "API_") || strings.HasSuffix(s, "_API") {
+		return true
+	}
+	// 常见调用约定/桥接宏（`JNIEXPORT void JNICALL Java_...`）。
+	switch s {
+	case "JNICALL", "STDCALL", "CDECL", "FASTCALL", "WINAPI":
+		return true
+	}
+	return strings.HasSuffix(s, "EXPORT") || strings.HasSuffix(s, "IMPORT") ||
+		strings.Contains(s, "_EXPORT_") || strings.Contains(s, "_IMPORT_")
 }
 
 func isIdentChar(c byte) bool {
