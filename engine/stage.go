@@ -96,13 +96,16 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 			}
 			return err
 		}
-		normalizeFilePath(fc, relPath)
-		tr.SetElements(len(fc.Definitions()))
+		// 每文件只取一次定义快照：Definitions() 会复制整个切片，此前在相对化、
+		// 计数与成功标记中各复制一次。
+		defs := fc.Definitions()
+		normalizeFilePath(fc, relPath, defs)
+		tr.SetElements(len(defs))
 
 		mu.Lock()
 		pending = append(pending, collectedFile{relPath: relPath, fc: fc})
 		mu.Unlock()
-		ec.markFileSuccess(relPath, len(fc.Definitions()), parseDur+collectDur)
+		ec.markFileSuccess(relPath, len(defs), parseDur+collectDur)
 		// LOC 依赖 markFileSuccess 建立的 outcome，必须在其后回填。
 		if b := fc.SourceBytes(); b != nil {
 			lines, codeLines := CountLOC(*b)
@@ -186,10 +189,10 @@ func relPathOf(absRoot, path string) string {
 //   - 各 Import 记录的 Location.FilePath（collector 阶段记录的是扫描时的绝对路径）
 //
 // 语言 SPI（Collector）不感知项目根，相对化是引擎的编排职责。
-func normalizeFilePath(fc core.FileContext, relPath string) {
+func normalizeFilePath(fc core.FileContext, relPath string, defs []*core.DefinitionEntry) {
 	slashRel := filepath.ToSlash(relPath)
 	fc.SetFilePath(slashRel)
-	for _, def := range fc.Definitions() {
+	for _, def := range defs {
 		el := def.Element
 		if el == nil {
 			continue

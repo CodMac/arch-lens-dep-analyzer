@@ -1,6 +1,7 @@
 package cpp
 
 import (
+	"bytes"
 	"fmt"
 	"hash/fnv"
 	"path/filepath"
@@ -120,31 +121,43 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	})
 	end()
 
-	// 原始树：始终解析一次。
-	//   - 用于退化检测（替代 projDegraded 内部的二次解析）
-	//   - 语法未被条件编译劈裂时，tree-sitter 会把 #if 解析为 preproc_* 节点并
-	//     保留全部分支体，rawTree 即「全分支树」，供 Collector/Extractor 补齐
-	//   - 需做与投影树相同的类型注解宏归一化，否则 `struct GTEST_API_ Foo`
-	//     会被解析成函数，产生错误元素（两棵树必须同口径）
+	// 两棵树使用同一份宏归一化口径：`struct GTEST_API_ Foo` 等类型注解宏不归一化
+	// 会被解析成函数，产生错误元素。
+	// 原始树用于：
+	//   - 退化检测（替代 projDegraded 内部的二次解析）；
+	//   - 语法未被条件编译劈裂时，tree-sitter 把 #if 解析为 preproc_* 节点并保留
+	//     全部分支体，rawTree 即「全分支树」，供 Collector/Extractor 补齐。
 	end = tr.Sub("parse.raw")
 	rawSrc := preproc.NormalizeMacrosWith(parseContent, macros, global)
-	rawTree := p.parser.Parse(rawSrc, nil)
-	parses++
 	end()
-	if rawTree == nil {
-		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
-	}
-
-	// 投影树同样做完整宏归一化（与原始树同口径）：投影阶段只处理了类型注解
-	// 宏，语句/属性/拼接/默认实参等宏若留到解析器，会破坏语法或产生畸形的
-	// cast/声明节点。归一化等长，不影响投影区间与字节坐标。
 	end = tr.Sub("parse.projected")
 	projSrc := preproc.NormalizeMacrosWith(proj.Source, macros, global)
+	end()
+
+	// 若投影最终源码与原始最终源码逐字节相同（无有效条件分支/宏归一化差异），
+	// 两棵树必然等价，只需解析一次：主树本身就是全分支树，无需 rawTree 与回补。
+	identity := bytes.Equal(rawSrc, projSrc)
+	var rawTree *sitter.Tree
+	if !identity {
+		end = tr.Sub("parse.raw")
+		rawTree = p.parser.Parse(rawSrc, nil)
+		parses++
+		end()
+		if rawTree == nil {
+			return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
+		}
+	} else {
+		tr.Count("parse.raw_skip_identity")
+	}
+
+	end = tr.Sub("parse.projected")
 	tree := p.parser.Parse(projSrc, nil)
 	parses++
 	end()
 	if tree == nil {
-		rawTree.Close()
+		if rawTree != nil {
+			rawTree.Close()
+		}
 		return nil, fmt.Errorf("tree-sitter failed to parse %s", path)
 	}
 
@@ -152,7 +165,10 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// 后续成千上万行吞进单个节点（如含 "//" 的字符串触发误判）。
 	// 此时退回原始源码解析：保留 preproc_* 节点，语法结构正确。
 	// 投影区间仍随结果携带（等长特性使区间对原始源码同样有效）。
-	degraded := projDegraded(tree.RootNode(), rawTree.RootNode())
+	degraded := false
+	if !identity {
+		degraded = projDegraded(tree.RootNode(), rawTree.RootNode())
+	}
 	if degraded {
 		tree.Close()
 		tree = rawTree
@@ -163,12 +179,15 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// 原始树只有语法完好（无 ERROR）时才是可信的「全分支树」。
 	// 含 ERROR 时 tree-sitter 的错误恢复会产出跨条件边界的垃圾节点
 	// （如把 `#endif } void f()` 整段吞成函数名），必须弃用。
-	rawUsable := rawTree != nil && !rawTree.RootNode().HasError()
-	if rawUsable {
-		sf.SetRawRoot(rawTree)
-	} else if rawTree != nil {
-		rawTree.Close()
-		rawTree = nil
+	rawUsable := false
+	if !identity {
+		rawUsable = rawTree != nil && !rawTree.RootNode().HasError()
+		if rawUsable {
+			sf.SetRawRoot(rawTree)
+		} else if rawTree != nil {
+			rawTree.Close()
+			rawTree = nil
+		}
 	}
 
 	// 分支回补：首遍只保留每组一个分支，#elif/#else 独有符号会丢失。
@@ -176,7 +195,7 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// 退化时主树已是原始树（同样含全部分支），也无需补；
 	// 仅当主树是投影树且原始树含 ERROR 时才逐分支补投影。
 	altTruncated := false
-	if !rawUsable && !degraded {
+	if !identity && !rawUsable && !degraded {
 		// 收集全部候选分支投影选项。投影 + 宏归一化 + 去重哈希 + 解析都是
 		// 整文件级 CPU 工作，统一交给全局池并行；顺序去重与预算判定仍串行，
 		// 保证产物与串行实现一致。候选上限避免病态文件无限生成。
@@ -188,22 +207,8 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 			altOpts = append(altOpts, o)
 		}
 
-		groups := preproc.Groups(parseContent)
-		branchHashes := groupBranchHashes(parseContent, groups)
-		maxBranch := 0
-		for _, gi := range groups {
-			if !gi.Dead && gi.Branches > maxBranch {
-				maxBranch = gi.Branches
-			}
-		}
-
 		// 统一 Branch 序号：覆盖「所有组同时切到第 N 分支」的组合（主要是顶层组）。
-		for branch := 2; branch <= maxBranch; branch++ {
-			// 所有受影响的顶层组在第 N 分支与首分支文本完全相同时，投影结果与主树一致，
-			// 直接跳过，避免对相同源码重复投影。
-			if unifiedBranchNoop(groups, branchHashes, branch) {
-				continue
-			}
+		for branch := 2; branch <= preproc.MaxBranchCount(parseContent); branch++ {
 			addAlt(preproc.Options{
 				Pass:         preproc.PassFirst,
 				Branch:       branch,
@@ -216,17 +221,14 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 		// 统一 Branch 会把外层组也切走，从而遮蔽内层组的候选分支
 		// （如 #ifdef USE_OPENCV 内的 #ifdef CPU_ONLY ... #else）。
 		// 顶层组的非首分支已由上面的统一 Branch 覆盖，无需逐组重复解析。
-		for gi, g := range groups {
-			if g.Dead || g.Depth == 0 {
+		for _, gi := range preproc.Groups(parseContent) {
+			if gi.Dead || gi.Depth == 0 {
 				continue
 			}
-			for branch := 2; branch <= g.Branches; branch++ {
-				if branchHashes[gi][branch-1] == branchHashes[gi][0] {
-					continue
-				}
+			for branch := 2; branch <= gi.Branches; branch++ {
 				addAlt(preproc.Options{
 					Pass:         preproc.PassFirst,
-					GroupStart:   g.Start,
+					GroupStart:   gi.Start,
 					GroupBranch:  branch,
 					KeepIncludes: true,
 					Macros:       macros,
@@ -236,71 +238,83 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 		}
 
 		if len(altOpts) > 0 {
-			// 阶段 1：并行投影 + 原始投影哈希。
-			// 宏归一化比投影更贵，且大量分支投影后完全相同；先用原始投影哈希做粗去重，
-			// 只对唯一候选做归一化，避免 40% 左右的重复分支白做归一化。
-			preps := make([]altPrepared, len(altOpts))
-			end := tr.Sub("parse.alt_prep")
-			runAltPool(len(altOpts), func(_ *sitter.Parser, i int) {
-				res := preproc.ProjectWithOptions(parseContent, altOpts[i])
-				preps[i] = altPrepared{src: res.Source, regions: res.Regions, hash: hashBytes(res.Source)}
-			})
-			end()
-
-			// 阶段 2：顺序做空区间/粗去重，收集待归一化的唯一候选。
-			// 预算在归一化后按最终唯一解析数判定，保证「重复项不占预算」与串行语义一致。
+			// 分批流式处理：每批并行投影 → 顺序粗去重 → 并行归一化 → 顺序去重/计预算。
+			// 若一次性持有全部选项的投影源码，大文件（7.8MB × 64）单文件就可达 500MB，
+			// 叠加并发是内存峰值与 GC 抖动的主因；分批把峰值限制在 批大小 × 单文件大小。
+			// 顺序遍历选项保证了产物与串行实现一致。
 			altBudget := altBudgetFor(len(parseContent))
 			seenRaw := make(map[uint64]struct{})
+			seenNorm := make(map[uint64]struct{})
 			type altCandidate struct {
-				idx   int
+				src   []byte
 				spans [][2]int
+				hash  uint64
 			}
-			var candidates []altCandidate
-			for i := range preps {
-				// 该分支未引入新区间时无需解析整文件。
-				spans := diffRegionSpans(preps[i].regions, proj.Regions)
-				if len(spans) == 0 {
-					tr.Count("parse.alt_skip_empty")
-					continue
-				}
-				// 原始投影相同者必然归一化后也相同，先跳过。
-				if _, ok := seenRaw[preps[i].hash]; ok {
-					tr.Count("parse.alt_skip_dup")
-					continue
-				}
-				seenRaw[preps[i].hash] = struct{}{}
-				candidates = append(candidates, altCandidate{idx: i, spans: spans})
-			}
-
-			// 阶段 3：并行归一化唯一候选。
-			end = tr.Sub("parse.alt_norm")
-			runAltPool(len(candidates), func(_ *sitter.Parser, i int) {
-				c := candidates[i]
-				src := preproc.NormalizeMacrosWith(preps[c.idx].src, macros, global)
-				preps[c.idx].src = src
-				preps[c.idx].hash = hashBytes(src)
-			})
-			end()
-
-			// 阶段 4：顺序做归一化去重与预算判定（保证产物确定且与串行一致）。
-			seenAlt := make(map[uint64]struct{})
 			var altJobs []altParseJob
-			for _, c := range candidates {
+			for start := 0; start < len(altOpts); start += altPrepBatch {
 				if altBudget <= 0 {
-					tr.Count("parse.alt_truncated")
+					// 预算已用尽，剩余选项不再投影；仍逐项计入截断诊断。
+					for range altOpts[start:] {
+						tr.Count("parse.alt_truncated")
+					}
 					altTruncated = true
-					continue
+					break
 				}
-				if _, ok := seenAlt[preps[c.idx].hash]; ok {
-					tr.Count("parse.alt_skip_dup")
-					continue
+				stop := start + altPrepBatch
+				if stop > len(altOpts) {
+					stop = len(altOpts)
 				}
-				seenAlt[preps[c.idx].hash] = struct{}{}
-				altBudget--
-				altJobs = append(altJobs, altParseJob{src: preps[c.idx].src, spans: c.spans})
+				preps := make([]altPrepared, stop-start)
+				end := tr.Sub("parse.alt_prep")
+				runAltPool(len(preps), func(_ *sitter.Parser, i int) {
+					res := preproc.ProjectWithOptions(parseContent, altOpts[start+i])
+					preps[i] = altPrepared{src: res.Source, regions: res.Regions, hash: hashBytes(res.Source)}
+				})
+				end()
+
+				var candidates []altCandidate
+				for i := range preps {
+					// 该分支未引入新区间时无需解析整文件。
+					spans := diffRegionSpans(preps[i].regions, proj.Regions)
+					if len(spans) == 0 {
+						tr.Count("parse.alt_skip_empty")
+						continue
+					}
+					// 原始投影相同者必然归一化后也相同，先跳过。
+					if _, ok := seenRaw[preps[i].hash]; ok {
+						tr.Count("parse.alt_skip_dup")
+						continue
+					}
+					seenRaw[preps[i].hash] = struct{}{}
+					candidates = append(candidates, altCandidate{src: preps[i].src, spans: spans})
+				}
+				// 本批投影源码只保留候选引用；preps 在批结束后整体释放。
+				preps = nil
+
+				end = tr.Sub("parse.alt_norm")
+				runAltPool(len(candidates), func(_ *sitter.Parser, i int) {
+					candidates[i].src = preproc.NormalizeMacrosWith(candidates[i].src, macros, global)
+					candidates[i].hash = hashBytes(candidates[i].src)
+				})
+				end()
+
+				for _, c := range candidates {
+					if altBudget <= 0 {
+						tr.Count("parse.alt_truncated")
+						altTruncated = true
+						continue
+					}
+					if _, ok := seenNorm[c.hash]; ok {
+						tr.Count("parse.alt_skip_dup")
+						continue
+					}
+					seenNorm[c.hash] = struct{}{}
+					altBudget--
+					altJobs = append(altJobs, altParseJob{src: c.src, spans: c.spans})
+				}
 			}
 
-			// 阶段 3：并行解析补充树，按提交下标回填，顺序与内容不变。
+			// 并行解析补充树，按提交下标回填，顺序与内容不变。
 			if len(altJobs) > 0 {
 				end = tr.Sub("parse.alt")
 				altTrees := parseAltTrees(lang, altJobs)
@@ -398,39 +412,13 @@ func parseAltTrees(lang *sitter.Language, jobs []altParseJob) []*sitter.Tree {
 	return trees
 }
 
-// groupBranchHashes 计算每个条件组各分支体的内容哈希（按 Groups 顺序与分支顺序）。
-// 分支体文本相同意味着切到该分支后投影源码不变，可在投影前直接剔除该选项。
-func groupBranchHashes(src []byte, groups []preproc.GroupInfo) [][]uint64 {
-	out := make([][]uint64, len(groups))
-	for gi, g := range groups {
-		hs := make([]uint64, len(g.BranchSpans))
-		for i, sp := range g.BranchSpans {
-			if sp[0] >= 0 && sp[0] <= sp[1] && sp[1] <= len(src) {
-				hs[i] = hashBytes(src[sp[0]:sp[1]])
-			}
-		}
-		out[gi] = hs
-	}
-	return out
-}
-
-// unifiedBranchNoop 判断统一 Branch=N 选项是否为无效切换：
-// 所有 depth=0 且分支数 >= N 的组，第 N 分支与首分支文本都完全一致。
-func unifiedBranchNoop(groups []preproc.GroupInfo, hashes [][]uint64, branch int) bool {
-	for gi, g := range groups {
-		if g.Dead || g.Depth != 0 || g.Branches < branch {
-			continue
-		}
-		if hashes[gi][branch-1] != hashes[gi][0] {
-			return false
-		}
-	}
-	return true
-}
-
 // maxAltParsesPerFile 限制单文件的分支回补解析次数，避免病态条件编译
 // （大量嵌套 #if 组）触发上百次整文件解析。超限后停止补分支。
 const maxAltParsesPerFile = 64
+
+// altPrepBatch 是分支回补投影/归一化的批大小：限制单个文件同时驻留的投影
+// 源码份数，避免大文件在 12 并发下把内存推到 GB 级。
+const altPrepBatch = 16
 
 // altBudgetFor 按文件体积收紧单文件分支回补预算。
 // 巨型头文件（>1MB，如 bslstl_*_cpp03.h）单个投影就有 MB 级，按次数限额会让

@@ -201,9 +201,6 @@ type GroupInfo struct {
 	Branches int
 	Depth    int
 	Dead     bool
-	// BranchSpans 为各分支体在源文件中的 [start,end) 区间，按分支顺序。
-	// 调用方可据此比较分支体文本，跳过「切换后源码不变」的无效投影。
-	BranchSpans [][2]int
 }
 
 // Groups 返回文件中全部条件编译组的信息（按起始字节升序）。
@@ -211,11 +208,7 @@ func Groups(src []byte) []GroupInfo {
 	groups := scanGroups(src)
 	out := make([]GroupInfo, 0, len(groups))
 	for _, g := range groups {
-		spans := make([][2]int, len(g.branches))
-		for i, b := range g.branches {
-			spans[i] = [2]int{b.start, b.end}
-		}
-		out = append(out, GroupInfo{Start: g.start, Branches: len(g.branches), Depth: g.depth, Dead: g.dead, BranchSpans: spans})
+		out = append(out, GroupInfo{Start: g.start, Branches: len(g.branches), Depth: g.depth, Dead: g.dead})
 	}
 	return out
 }
