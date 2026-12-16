@@ -2361,3 +2361,64 @@ func TestExtractorStaticImportedMethodCall(t *testing.T) {
 		t.Errorf("CALL %s -> %s 不应退化为外部调用", ctorQN, bad.Target.QualifiedName)
 	}
 }
+
+// TestExtractorMultiDeclaratorSource 回归「多声明符字段初始化器动作归属」缺陷：
+//   - 采集层：`String B = "y", C = A + B;` 中 B、C 属于同一 field_declaration，
+//     每个字段元素的 Location 应取各自的 variable_declarator 区间（同 StartLine、不同 StartColumn），
+//     而非共享整个 field_declaration 区间。
+//   - 提取层：C 初始化器 `A + B` 中对 A 的 USE，其 Source 必须是字段 C（而非并列的 B）。
+//
+// 缺陷表现为：修复前多声明符字段共享同一 Location，matchElementByNode 无法区分，
+// C 初始化器里的动作被错误归属到首个字段 B，即 USE Source 退化为 B。
+func TestExtractorMultiDeclaratorSource(t *testing.T) {
+	paths := resolveSuitePaths(t, "multi_declarator")
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		aQN = "com.example.extractor.multi_declarator.MultiDeclarator.A"
+		bQN = "com.example.extractor.multi_declarator.MultiDeclarator.B"
+		cQN = "com.example.extractor.multi_declarator.MultiDeclarator.C"
+	)
+
+	// 1. B、C 两个 FIELD 元素的 Location 不完全相等：同一行、不同起始列。
+	bElem := FindDef(t, gc, bQN)
+	cElem := FindDef(t, gc, cQN)
+	if bElem.Kind != model.Field {
+		t.Fatalf("%s kind = %s, want %s", bQN, bElem.Kind, model.Field)
+	}
+	if cElem.Kind != model.Field {
+		t.Fatalf("%s kind = %s, want %s", cQN, cElem.Kind, model.Field)
+	}
+	if bElem.Location == nil || cElem.Location == nil {
+		t.Fatalf("B/C Location 缺失: B=%v C=%v", bElem.Location, cElem.Location)
+	}
+	if bElem.Location.StartLine != cElem.Location.StartLine {
+		t.Errorf("B/C StartLine = %d/%d, want 同一行（多声明符同一 field_declaration）",
+			bElem.Location.StartLine, cElem.Location.StartLine)
+	}
+	if bElem.Location.StartColumn == cElem.Location.StartColumn {
+		t.Errorf("B/C StartColumn 均为 %d，应为各自 variable_declarator 的起始列（Location 归属缺陷回归?）",
+			bElem.Location.StartColumn)
+	}
+
+	// 2. 存在 USE：C 初始化器引用 A，Source 必须是 C。
+	useCA := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Use || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == cQN && r.Target.QualifiedName == aQN
+	})
+	if useCA == nil {
+		t.Errorf("USE %s -> %s 未找到：C 初始化器对 A 的引用应归属字段 C", cQN, aQN)
+	}
+
+	// 3. 负面：C 初始化器对 A 的引用不得被错误归属到并列字段 B。
+	if bad := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Use || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == bQN && r.Target.QualifiedName == aQN
+	}); bad != nil {
+		t.Errorf("USE %s -> %s 不应存在：B 的初始化器未引用 A（动作归属缺陷回归）", bQN, aQN)
+	}
+}
