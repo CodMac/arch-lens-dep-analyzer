@@ -2422,3 +2422,61 @@ func TestExtractorMultiDeclaratorSource(t *testing.T) {
 		t.Errorf("USE %s -> %s 不应存在：B 的初始化器未引用 A（动作归属缺陷回归）", bQN, aQN)
 	}
 }
+
+// TestExtractorAnnotationImportShadowsInnerType 回归「单类型导入的外部注解被文件内同名嵌套类抢占」缺陷：
+// 源同时存在 `import lombok.Builder;`（外部注解导入）与同文件内部嵌套类 `Collision.Builder`，
+// 注解位置 `@Builder` 此前被 PreciseResolveType 的「文件内短名优先」错绑到内部 Collision.Builder。
+// 修复（ResolveAnnotationTarget）后注解位置先遵循单类型导入：
+//  1. 外部 @Builder 解析为 lombok.Builder（IsFormExternal=true），绝不指向内部 Collision.Builder；
+//  2. 内部注解导入 @MyMarker 仍正确解析回本包的内部注解元素（IsFormExternal=false）。
+//
+// RunExtraction 使用 LevelRaw，外部符号不被 NoiseFilter 过滤，可精确断言。
+func TestExtractorAnnotationImportShadowsInnerType(t *testing.T) {
+	paths := resolveSuitePaths(t, "annotation_import_collision")
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		classQN       = "com.example.rel.annotation_import_collision.Collision"
+		innerBuilder  = "com.example.rel.annotation_import_collision.Collision.Builder"
+		externalBuild = "lombok.Builder"
+		internalMark  = "com.example.rel.annotation_import_collision.MyMarker"
+	)
+
+	// 0. 前置：内部嵌套类 Collision.Builder 确实存在，保证负面断言非空转。
+	AssertDef(t, gc, innerBuilder, model.Class)
+
+	// 1. 外部注解 @Builder -> lombok.Builder（外部元素），证明遵循单类型导入。
+	ext := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Annotation || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == classQN &&
+			r.Target.QualifiedName == externalBuild && r.Target.IsFormExternal
+	})
+	if ext == nil {
+		t.Errorf("ANNOTATION %s -> %s (external) 未找到：@Builder 应遵循 import lombok.Builder", classQN, externalBuild)
+	}
+
+	// 2. 负面：@Builder 不得指向同文件内部嵌套类 Collision.Builder（修复前错绑目标）。
+	if bad := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Annotation || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == classQN &&
+			r.Target.QualifiedName == innerBuilder && !r.Target.IsFormExternal
+	}); bad != nil {
+		t.Errorf("ANNOTATION %s -> %s (内部) 不应存在：外部注解 @Builder 被内部同名类抢占", classQN, innerBuilder)
+	}
+
+	// 3. 内部注解 @MyMarker -> 本包内部注解元素（IsFormExternal=false），证明内部导入未回归。
+	internal := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Annotation || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == classQN &&
+			r.Target.QualifiedName == internalMark && !r.Target.IsFormExternal
+	})
+	if internal == nil {
+		t.Errorf("ANNOTATION %s -> %s (内部) 未找到：内部注解导入应正确解析回内部元素", classQN, internalMark)
+	}
+}
