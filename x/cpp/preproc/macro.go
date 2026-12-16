@@ -599,6 +599,21 @@ func normalizeSyntaxKeywords(out, src []byte) {
 					i++
 					continue
 				}
+			case "__FILE__", "__DATE__", "__TIME__", "__TIMESTAMP__",
+				"__func__", "__FUNCTION__":
+				// 这些预定义宏在语法树里是标识符，但标准语义是字符串字面量。
+				// BDE 测试驱动惯用 `cout << "Error " __FILE__ "(" ...`：相邻的
+				// 字符串字面量与标识符并列，tree-sitter-cpp 判为 ERROR 并可能
+				// 级联吞掉后续定义。等长改写为空字符串字面量（`""` + 空格），
+				// 既可用于拼接也可作为普通表达式；预定义宏不产生 MACRO 元素，
+				// 不会丢失宏 USE 关系，Mores 仍取原始源码。
+				blankRange(out, pos+s, pos+i)
+				out[pos+s] = '"'
+				out[pos+s+1] = '"'
+			case "__LINE__", "__COLUMN__":
+				// 数值型预定义宏，等长改写为 `0` 以参与字符串拼接/表达式。
+				blankRange(out, pos+s, pos+i)
+				out[pos+s] = '0'
 			case "__restrict", "__restrict__",
 				"__stdcall", "__cdecl", "__fastcall", "__thiscall", "__vectorcall",
 				"_stdcall", "_cdecl", "_fastcall":
@@ -1088,16 +1103,21 @@ func (t *macroTable) attrBody(name string, visiting map[string]bool) bool {
 // 其后的块成为普通复合语句，语法保持完好。
 func (t *macroTable) isControlFlowObject(name string) bool {
 	info, ok := t.info[name]
-	if !ok || info.Kind != MacroObject {
+	if !ok {
 		return false
 	}
 	return t.controlFlowBody(info.Body, make(map[string]bool))
 }
 
 // isControlFlowCall 判定函数式宏展开后是否为控制流语句。
+//
+// 不校验宏种类：项目级宏并集里同名宏可能在不同文件被定义为对象式/函数式
+// （BDE 的 `BSLMA_TESTALLOCATOR_EXCEPTION_TEST_BEGIN` 在多数头文件带参、
+// 在某测试文件里定义为无参对象宏）。调用点是否带实参由源码形态决定，
+// 因此这里只按展开体判定，避免并集取到另一形态时漏判。
 func (t *macroTable) isControlFlowCall(name string) bool {
 	info, ok := t.info[name]
-	if !ok || info.Kind != MacroFunction {
+	if !ok {
 		return false
 	}
 	return t.controlFlowBody(info.Body, make(map[string]bool))
@@ -1114,6 +1134,13 @@ func (t *macroTable) controlFlowBody(body string, visiting map[string]bool) bool
 	b := strings.TrimSpace(body)
 	if b == "" {
 		return false
+	}
+	// 展开体直接以块开头（`#define TRY_BLOCK(...) { ... }`）：宏调用后紧跟
+	// `{` 时它只是「块包装」，置空后用户块成为普通复合语句。BDE 的
+	// `BSLMA_TESTALLOCATOR_EXCEPTION_TEST_BEGIN(alloc) { ... }` 即此形态，
+	// 不置空会被树解析成无返回类型的伪函数（并污染其内部块 QN 前缀）。
+	if b[0] == '{' {
+		return true
 	}
 	i := 0
 	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {

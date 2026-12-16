@@ -293,3 +293,106 @@ func TestBlankStandaloneFunctionMacroSkipsMemberChain(t *testing.T) {
 		}
 	})
 }
+
+// TestNormalizeSyntaxKeywordsPredefinedFileMacro 回归：BDE 测试驱动惯用
+// `cout << "Error " __FILE__ "(" << line << "): " << message`，`__FILE__`
+// 等长改写为空字符串字面量，相邻字符串可拼接且不残留原标识符。
+func TestNormalizeSyntaxKeywordsPredefinedFileMacro(t *testing.T) {
+	src := []byte("cout << \"Error \" __FILE__ \"(\" << line << \"): \" << message;\n")
+	out := NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("__FILE__")) {
+		t.Errorf("`__FILE__` should be rewritten: %q", out)
+	}
+	if !bytes.Contains(out, []byte("\"Error \" \"\"")) {
+		t.Errorf("adjacent literal `\"Error \" \"\"` expected for concatenation: %q", out)
+	}
+}
+
+// TestNormalizeSyntaxKeywordsPredefinedLineMacro 回归：数值型预定义宏
+// `__LINE__` / `__COLUMN__` 等长改写为 `0`，可作为表达式与拼接片段。
+func TestNormalizeSyntaxKeywordsPredefinedLineMacro(t *testing.T) {
+	src := []byte("int n = __LINE__;\nint c = __COLUMN__;\n")
+	out := NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	for _, bad := range []string{"__LINE__", "__COLUMN__"} {
+		if bytes.Contains(out, []byte(bad)) {
+			t.Errorf("%q should be rewritten: %q", bad, out)
+		}
+	}
+	for _, want := range []string{"int n = 0", "int c = 0"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("numeric macro should become 0 (%q): %q", want, out)
+		}
+	}
+}
+
+// TestNormalizeSyntaxKeywordsPredefinedSkipLiteralAndComment 回归：字符串字面量内
+// 的 `"__FILE__"` 与注释 `// __FILE__` 均不被改写，原样保留。
+func TestNormalizeSyntaxKeywordsPredefinedSkipLiteralAndComment(t *testing.T) {
+	src := []byte("const char* f = \"__FILE__\"; // __FILE__\n")
+	out := NormalizeMacros(src)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("\"__FILE__\"")) {
+		t.Errorf("string literal `\"__FILE__\"` must be preserved: %q", out)
+	}
+	if !bytes.Contains(out, []byte("// __FILE__")) {
+		t.Errorf("comment `// __FILE__` must be preserved: %q", out)
+	}
+}
+
+// TestNormalizeSyntaxKeywordsPredefinedFuncMacro 回归：`__func__` / `__FUNCTION__`
+// 作为表达式（如 `return __func__;`）被改写为空字符串字面量，不残留原标识符。
+func TestNormalizeSyntaxKeywordsPredefinedFuncMacro(t *testing.T) {
+	src := []byte("return __func__;\nreturn __FUNCTION__;\n")
+	out := NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	for _, bad := range []string{"__func__", "__FUNCTION__"} {
+		if bytes.Contains(out, []byte(bad)) {
+			t.Errorf("%q should be rewritten: %q", bad, out)
+		}
+	}
+	if got := bytes.Count(out, []byte("return \"\"")); got != 2 {
+		t.Errorf("both `return` expressions should become `return \"\"`, got %d: %q", got, out)
+	}
+}
+
+// TestNormalizeSyntaxKeywordsPredefinedPreservesLengthAndNewlines 回归：预定义宏
+// 归一化为等长改写——整体长度不变，且换行位置逐一保持。
+func TestNormalizeSyntaxKeywordsPredefinedPreservesLengthAndNewlines(t *testing.T) {
+	src := []byte("const char* f = __FILE__ __LINE__ __func__;\n" +
+		"const char* g = __DATE__ __TIME__ __TIMESTAMP__ __FUNCTION__ __COLUMN__;\n")
+	out := NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	for _, bad := range []string{
+		"__FILE__", "__LINE__", "__func__", "__DATE__", "__TIME__",
+		"__TIMESTAMP__", "__FUNCTION__", "__COLUMN__",
+	} {
+		if bytes.Contains(out, []byte(bad)) {
+			t.Errorf("%q should be rewritten: %q", bad, out)
+		}
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+	for i := 0; i < len(src); i++ {
+		if (src[i] == '\n') != (out[i] == '\n') {
+			t.Fatalf("newline position diverged at byte %d", i)
+		}
+	}
+}
