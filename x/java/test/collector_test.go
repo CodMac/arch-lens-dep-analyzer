@@ -1549,6 +1549,27 @@ func TestBinderParametersWithQN(t *testing.T) {
 	}
 }
 
+// TestCollectorArrayTypeSpacing 回归「数组维度空白归一化」（StripTypeUseAnnotations +
+// normalizeArrayBrackets）：
+// 缺陷：源码 `byte []` / `String []`（类型与数组维度间有空格）会原样泄漏进方法 QN
+// 与 parameters，破坏重载解析与规范 QN 形态。
+// 修复后 QN/parameters 归一化为 `byte[]` / `String[]`，同时 `]` 后形参名分隔空格保留。
+//
+// 样例：x/java/testdata/collector/array_spacing/ArraySpacing.java
+//
+//	public byte [] copy(byte [] src, String [] names)
+func TestCollectorArrayTypeSpacing(t *testing.T) {
+	gc := RunCollection(t, "x/java/testdata", ResolvePaths(t, "collector/array_spacing"))
+
+	const methodQN = "com.example.collector.array_spacing.ArraySpacing.copy(byte[],String[])"
+
+	// 1. 方法 QN 中的数组类型已归一化（无 `[]` 前空白）。
+	AssertDef(t, gc, methodQN, model.Method)
+
+	// 2. parameters 中数组类型同样归一化，但 `]` 后形参名分隔空格必须保留。
+	AssertMores(t, gc, methodQN, constants.MethodParameters, []string{"byte[] src", "String[] names"})
+}
+
 // TestCollectorCommentInParameterList 回归「形参列表内的注释不得被当作参数」：
 // 缺陷：extractParameterList / extractParameterTypesOnly 把形参列表中的
 // line_comment 节点当作形参，产生多余参数条目，并污染构造器 QN（多出 unknown/空参数）。
