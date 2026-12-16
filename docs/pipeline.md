@@ -215,7 +215,7 @@ CLI 在 `<out-dir>` 额外产出：
 | `scan_files.jsonl` | 参与扫描的候选文件 |
 | `scan_succeeded.jsonl` | 成功文件 + 元素数/关系数/耗时 |
 | `scan_failed.jsonl` | 失败文件 + 失败阶段 + 错误 |
-| `analysis_summary.json` | 配置、文件/元素/关系计数、阶段耗时、`success/partial/failed` 状态 |
+| `analysis_summary.json` | 配置、文件/元素/关系计数、代码行数（`lines` 物理行 / `code_lines` 非空行）、阶段耗时、`success/partial/failed` 状态 |
 
 ## 8. 扩展点
 

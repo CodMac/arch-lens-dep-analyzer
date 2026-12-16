@@ -18,6 +18,9 @@ type FileOutcome struct {
 	Warnings  []string `json:"warnings,omitempty"`
 	Elements  int      `json:"elements"`
 	Relations int      `json:"relations"`
+	// Lines 为源码物理行数，CodeLines 为非空行数（不含纯空白行）。
+	Lines     int `json:"lines"`
+	CodeLines int `json:"code_lines"`
 	// CollectMS 为 collector 阶段耗时（解析 + 收集）。
 	CollectMS int64 `json:"collect_ms"`
 	// ExtractMS 为 extractor 阶段耗时。
@@ -39,6 +42,9 @@ type FileCounts struct {
 	Failed    int `json:"failed"`
 	// Warnings 为产出成功但存在解析质量警告的文件数（不重复计入 Failed）。
 	Warnings int `json:"warnings"`
+	// Lines / CodeLines 为全部成功文件累计的物理行数与非空行数。
+	Lines     int `json:"lines"`
+	CodeLines int `json:"code_lines"`
 }
 
 // RunSummary 是分析任务的结果概览，序列化为 analysis_summary.json。
@@ -83,6 +89,16 @@ func (ec *EngineContext) markFileSuccess(path string, elements int, d time.Durat
 		CollectMS:  ms,
 		DurationMS: ms,
 	})
+}
+
+// markFileLines 回填文件的物理行数与非空行数（collector 成功后调用）。
+func (ec *EngineContext) markFileLines(path string, lines, codeLines int) {
+	ec.outcomeMu.Lock()
+	defer ec.outcomeMu.Unlock()
+	if o, ok := ec.fileOutcomes[path]; ok {
+		o.Lines = lines
+		o.CodeLines = codeLines
+	}
 }
 
 // markFileWarnings 记录文件解析质量警告（不改变成功/失败状态）。

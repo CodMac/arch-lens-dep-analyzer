@@ -25,6 +25,8 @@ type SubSample struct {
 type FileSample struct {
 	Path        string      `json:"path"`
 	Bytes       int64       `json:"bytes"`
+	Lines       int         `json:"lines"`
+	CodeLines   int         `json:"code_lines"`
 	ReadMS      int64       `json:"read_ms"`
 	ParseMS     int64       `json:"parse_ms"`
 	CollectMS   int64       `json:"collect_ms"`
@@ -189,6 +191,8 @@ func (r *Recorder) Flush(t *Trace, parse, collect, extract, queueWait time.Durat
 	fs := &FileSample{
 		Path:        t.path,
 		Bytes:       t.bytes,
+		Lines:       t.lines,
+		CodeLines:   t.codeLines,
 		ReadMS:      t.read.Milliseconds(),
 		ParseMS:     parse.Milliseconds(),
 		CollectMS:   collect.Milliseconds(),
@@ -211,6 +215,12 @@ func (r *Recorder) Flush(t *Trace, parse, collect, extract, queueWait time.Durat
 	if old, ok := r.files[fs.Path]; ok {
 		if fs.Bytes > 0 {
 			old.Bytes = fs.Bytes
+		}
+		if fs.Lines > 0 {
+			old.Lines = fs.Lines
+		}
+		if fs.CodeLines > 0 {
+			old.CodeLines = fs.CodeLines
 		}
 		if fs.ReadMS > 0 {
 			old.ReadMS = fs.ReadMS
@@ -288,6 +298,8 @@ type Trace struct {
 	subs       map[string]*subAcc
 	subOrder   []string
 	bytes      int64
+	lines      int
+	codeLines  int
 	read       time.Duration
 	parseCount int
 	elements   int
@@ -342,6 +354,17 @@ func (t *Trace) SetBytes(n int64) {
 	}
 	t.mu.Lock()
 	t.bytes = n
+	t.mu.Unlock()
+}
+
+// SetLOC 记录文件行数：lines 为物理行，codeLines 为非空行。
+func (t *Trace) SetLOC(lines, codeLines int) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.lines = lines
+	t.codeLines = codeLines
 	t.mu.Unlock()
 }
 

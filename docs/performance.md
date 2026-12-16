@@ -27,6 +27,8 @@
 | `io.amplification` | `read_bytes / unique_bytes` | > 1 表示同一文件被重复读取 |
 | `parse_count` | 单文件被 tree-sitter 解析的次数 | 条件编译多分支导致的解析放大 |
 | `queue_wait_ms` | 任务开始 - 阶段开始 | 排队等待调度的时间 |
+| `lines` | 文件物理行数 | 规模基线，与耗时/元素做归一化对比 |
+| `code_lines` | 去空白后非空行数 | 排除空行后的有效代码规模 |
 
 ## 采集层级
 
@@ -40,7 +42,7 @@ L2 SubStep  collector.prepare / collector.parse / collector.collect
             collect.file_elem / collect.top_level / collect.definitions
             collect.raw_tree / collect.alt_tree / collect.enrich / collect.summary
             extract.hierarchy / extract.structural / extract.actions / extract.capture
-L3 File     bytes / read / parse / collect / extract / queue_wait / parse_count
+L3 File     bytes / lines / code_lines / read / parse / collect / extract / queue_wait / parse_count
 ```
 
 语言实现通过可选接口上报子步骤，未实现时引擎只记录整体 wall time：

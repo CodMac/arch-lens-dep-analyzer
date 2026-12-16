@@ -256,6 +256,8 @@ func writeReport(exporter *output.Exporter, cfg Config, filter string, ec *engin
 			if len(o.Warnings) > 0 {
 				s.Files.Warnings++
 			}
+			s.Files.Lines += o.Lines
+			s.Files.CodeLines += o.CodeLines
 		}
 		defs := ec.GC.Definitions()
 		s.Elements = len(defs)
