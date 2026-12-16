@@ -11,8 +11,6 @@
 
 # 构建与发布产物
 /dist/
-/arch-lens-dep-analyzer
-/arch-lens-dep-analyzer.exe
 /analyzer
 /analyzer.exe
 *.test

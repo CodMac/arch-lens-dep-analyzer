@@ -23,7 +23,7 @@ go env CGO_ENABLED # 应为 1
 ## 构建
 
 ```bash
-CGO_ENABLED=1 go build -o arch-lens-dep-analyzer ./cmd/analyzer
+CGO_ENABLED=1 go build -o analyzer ./cmd/analyzer
 ```
 
 也可以直接安装到 `GOBIN`（二进制名为 `analyzer`）：

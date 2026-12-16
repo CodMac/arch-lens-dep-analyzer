@@ -5,7 +5,7 @@
 ## 启用
 
 ```bash
-./arch-lens-dep-analyzer -lang cpp -path ./caffe -level 0 -jobs 12 -out-dir ./out -profile
+./analyzer -lang cpp -path ./caffe -level 0 -jobs 12 -out-dir ./out -profile
 ```
 
 `-profile` 关闭时（默认）不采集，输出与行为完全不变。

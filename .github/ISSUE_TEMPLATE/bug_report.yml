@@ -45,7 +45,7 @@ body:
     id: command
     attributes:
       label: 执行命令
-      placeholder: arch-lens-dep-analyzer -path ./sample -lang java -level 1
+      placeholder: analyzer -path ./sample -lang java -level 1
     validations:
       required: true
   - type: textarea

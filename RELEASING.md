@@ -121,7 +121,7 @@ CGO_ENABLED=1 go build -trimpath -buildvcs=true \
     -X main.version=v0.1.0 \
     -X main.commit=$(git rev-parse --short HEAD) \
     -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  -o arch-lens-dep-analyzer ./cmd/analyzer
+  -o analyzer ./cmd/analyzer
 ```
 
 新增 `-version` 参数并输出三要素。`analysis_summary.json` 的 `schema_version` 与工具版本相互独立。
@@ -165,7 +165,7 @@ CGO_ENABLED=1 go build -trimpath -buildvcs=true \
 
 | OS | Arch | Runner | 产物 |
 | --- | --- | --- | --- |
-| linux | amd64 | `ubuntu-24.04` | `arch-lens-dep-analyzer_v0.1.0_linux_amd64.tar.gz` |
+| linux | amd64 | `ubuntu-24.04` | `analyzer_v0.1.0_linux_amd64.tar.gz` |
 | linux | arm64 | `ubuntu-24.04-arm` | `..._linux_arm64.tar.gz` |
 | darwin | amd64 | `macos-13` | `..._darwin_amd64.tar.gz` |
 | darwin | arm64 | `macos-14` | `..._darwin_arm64.tar.gz` |
@@ -173,7 +173,7 @@ CGO_ENABLED=1 go build -trimpath -buildvcs=true \
 
 ### 4.2 产物内容
 
-- 二进制：`arch-lens-dep-analyzer`（Windows 为 `.exe`）
+- 二进制：`analyzer`（Windows 为 `.exe`）
 - `LICENSE`、`README.md`
 - `checksums.txt`（SHA256，覆盖全部发布物）
 - 可选：SBOM（syft / SPDX）、`cosign` 签名、GitHub build provenance attestation

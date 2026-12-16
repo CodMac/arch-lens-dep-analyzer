@@ -98,7 +98,7 @@ Collector → Binder → Extractor → Linker → NoiseFilter
 
 #### 方式一：预编译二进制（推荐）
 
-从 [Releases](https://github.com/CodMac/arch-lens-dep-analyzer/releases) 下载对应平台的压缩包，解压后直接运行；使用随包的 `checksums.txt` 校验完整性。
+从 [Releases](https://github.com/CodMac/arch-lens-dep-analyzer/releases) 下载对应平台的压缩包，解压后得到 `analyzer`（Windows 为 `analyzer.exe`），直接运行即可；使用随包的 `checksums.txt` 校验完整性。
 
 #### 方式二：`go install`
 
@@ -118,14 +118,14 @@ cd arch-lens-dep-analyzer
 go mod download
 
 # 编译 CLI 工具
-CGO_ENABLED=1 go build -o arch-lens-dep-analyzer ./cmd/analyzer
+CGO_ENABLED=1 go build -o analyzer ./cmd/analyzer
 ```
 
 查看构建版本：
 
 ```bash
-./arch-lens-dep-analyzer -version
-# arch-lens-dep-analyzer v0.1.0 (commit abc1234, built 2026-12-16T00:00:00Z)
+./analyzer -version
+# analyzer v0.1.0 (commit abc1234, built 2026-12-16T00:00:00Z)
 ```
 
 发布构建通过 `-ldflags -X` 注入 `version` / `commit` / `date`，详见 [RELEASING.md](RELEASING.md)。
@@ -140,10 +140,10 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 
 ```bash
 # Java
-./arch-lens-dep-analyzer -path ./my-project -lang java -level 1 -out-dir ./result
+./analyzer -path ./my-project -lang java -level 1 -out-dir ./result
 
 # C/C++（C 用 -lang c；C++ 用 -lang cpp）
-./arch-lens-dep-analyzer -path ./my-cpp-project -lang cpp -level 1 -out-dir ./result
+./analyzer -path ./my-cpp-project -lang cpp -level 1 -out-dir ./result
 ```
 
 输出目录布局（`-out-dir` 未指定时默认为 `<源码根>/.archlen`）：

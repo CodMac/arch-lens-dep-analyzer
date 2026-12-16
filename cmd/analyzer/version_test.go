@@ -13,7 +13,7 @@ func TestVersionStringDefault(t *testing.T) {
 	version, commit, date = "dev", "none", "unknown"
 
 	got := versionString()
-	want := "arch-lens-dep-analyzer dev (commit none, built unknown)"
+	want := "analyzer dev (commit none, built unknown)"
 	if got != want {
 		t.Fatalf("versionString() = %q, want %q", got, want)
 	}
@@ -29,7 +29,7 @@ func TestVersionStringInjected(t *testing.T) {
 	version, commit, date = "v0.1.0", "abc1234", "2026-12-16T00:00:00Z"
 
 	got := versionString()
-	want := "arch-lens-dep-analyzer v0.1.0 (commit abc1234, built 2026-12-16T00:00:00Z)"
+	want := "analyzer v0.1.0 (commit abc1234, built 2026-12-16T00:00:00Z)"
 	if got != want {
 		t.Fatalf("versionString() = %q, want %q", got, want)
 	}
