@@ -1,4 +1,4 @@
-package collector_test
+package test
 
 import (
 	"os"
@@ -13,6 +13,53 @@ import (
 	_ "github.com/CodMac/arch-lens-dep-analyzer/x/cpp" // 注册 C/C++ 实现
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 )
+
+// TestCollectorCppAttributeSpecifierParses 回归 D1：`__attribute__((unused))`
+// 出现在函数声明之后或变量声明之后时，应被当作内置属性宏整段置空，语法可解析、
+// 不产生 ERROR。
+func TestCollectorCppAttributeSpecifierParses(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_attr.cpp": "void f(void) __attribute__((unused));\n" +
+			"int x __attribute__((unused));\n",
+	}, "case_attr.cpp")
+
+	assertNoParseError(t, sf)
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.FunctionDecl && def.Element.Name == "f"
+	}) == nil {
+		t.Errorf("FUNCTION_DECL f not collected after __attribute__ blanking")
+	}
+}
+
+// TestCollectorCppPriFormatMacroParses 回归 D2：`printf("%" PRId64, x)` 中的
+// PRI* 格式化串拼接宏置空后仍为合法字符串字面量，语法可解析、不产生 ERROR。
+func TestCollectorCppPriFormatMacroParses(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_pri.cpp": "void h(long v) { printf(\"%\" PRId64, v); }\n",
+	}, "case_pri.cpp")
+
+	assertNoParseError(t, sf)
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Function && def.Element.Name == "h"
+	}) == nil {
+		t.Errorf("function h not collected after PRId64 blanking")
+	}
+}
+
+// TestCollectorCppBeginEndDeclsParses 回归 D3：`__BEGIN_DECLS ... __END_DECLS`
+// 包裹的声明成对置空后按普通声明解析，语法可解析、不产生 ERROR。
+func TestCollectorCppBeginEndDeclsParses(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_decls.cpp": "__BEGIN_DECLS\nvoid g(void);\n__END_DECLS\n",
+	}, "case_decls.cpp")
+
+	assertNoParseError(t, sf)
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.FunctionDecl && def.Element.Name == "g"
+	}) == nil {
+		t.Errorf("FUNCTION_DECL g not collected after __BEGIN_DECLS/__END_DECLS blanking")
+	}
+}
 
 // collectFromSource 把给定的（多）文件写入临时目录，构建跨文件宏表后解析
 // mainFile 并收集其定义，复刻引擎 Prepare → ParseFile → CollectDefinitions 路径。
@@ -234,5 +281,79 @@ func TestCollectorCppAnonEnumTypedefUnderlying(t *testing.T) {
 	}
 	if findQN(fc, "S::utc_timestamp_invalid", model.EnumConstant) == nil {
 		t.Errorf("ENUM_CONSTANT S::utc_timestamp_invalid missing")
+	}
+}
+
+// TestCollectorCppMutableSizeAssignmentNotPseudoFunction 回归：函数体内
+// `mutable_size() = 0;` 被 tree-sitter 误解析为「无体、无类型 + pure_virtual_clause」
+// 的 function_definition 时，collector 必须整节点跳过，不得产出
+// `clear()::mutable_size()` 这类伪 FUNCTION/METHOD；外层 clear 仍正常收集。
+func TestCollectorCppMutableSizeAssignmentNotPseudoFunction(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_mutable.cpp": "struct Container {\n" +
+			"  void clear() {\n" +
+			"    mutable_size() = 0;\n" +
+			"  }\n" +
+			"};\n",
+	}, "case_mutable.cpp")
+
+	assertNoParseError(t, sf)
+
+	// 外层方法 clear 必须仍被收集。
+	if !hasMemberNamed(fc, "Container", "clear") {
+		t.Errorf("method Container::clear missing")
+	}
+	// 不得出现任何以 mutable_size 命名的伪函数元素。
+	for _, def := range fc.Definitions() {
+		el := def.Element
+		if el == nil {
+			continue
+		}
+		if strings.Contains(el.Name, "mutable_size") {
+			t.Errorf("spurious function element for `mutable_size() = 0;`: QN=%q kind=%v",
+				el.QualifiedName, el.Kind)
+		}
+	}
+}
+
+// TestCollectorCppParenthesizedNameMethod 回归：成员函数名被括号包裹
+// （`result_type (min)() const`，规避 Windows min/max 宏）时，collector 收集到
+// 的方法名为 min/max，返回类型为 result_type，而非 `result_type$2()` 之类伪方法。
+func TestCollectorCppParenthesizedNameMethod(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_paren_name.cpp": "struct Range {\n" +
+			"  result_type (min)() const;\n" +
+			"  result_type (max)() const;\n" +
+			"};\n",
+	}, "case_paren_name.cpp")
+
+	assertNoParseError(t, sf)
+
+	for _, want := range []string{"min", "max"} {
+		el := firstElement(fc, func(def *core.DefinitionEntry) bool {
+			k := def.Element.Kind
+			return (k == model.Method || k == model.MethodDecl) && def.Element.Name == want
+		})
+		if el == nil {
+			t.Errorf("method %q not collected (parentheses not stripped?)", want)
+			continue
+		}
+		if got := el.GetMores()[constants.FunctionReturnType]; got != "result_type" {
+			t.Errorf("method %q return_type = %v, want result_type", want, got)
+		}
+	}
+
+	// 不得出现以 result_type 开头并带括号的伪方法，方法名也不应包含括号。
+	for _, def := range fc.Definitions() {
+		el := def.Element
+		if el == nil {
+			continue
+		}
+		if strings.Contains(el.Name, "(") {
+			t.Errorf("element name contains parenthesis (pseudo method): QN=%q", el.QualifiedName)
+		}
+		if strings.HasPrefix(el.Name, "result_type$") {
+			t.Errorf("spurious pseudo method: QN=%q", el.QualifiedName)
+		}
 	}
 }

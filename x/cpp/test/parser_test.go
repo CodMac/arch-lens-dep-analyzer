@@ -1,4 +1,4 @@
-package cpp
+package test
 
 import (
 	"os"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	cpp "github.com/CodMac/arch-lens-dep-analyzer/x/cpp"
 )
 
 // TestParseFileNormalizesCRLF 源码换行归一化：CRLF 与 LF 输入解析后内容一致，
@@ -22,7 +23,7 @@ func TestParseFileNormalizesCRLF(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parser := (&CppParserFactory{}).NewParser()
+	parser := (&cpp.CppParserFactory{}).NewParser()
 	defer parser.Close()
 
 	crlfFile, err := parser.ParseFile(crlf)
@@ -56,7 +57,7 @@ func TestParseFileRecoversShiftMacroCall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parser := (&CppParserFactory{}).NewParser()
+	parser := (&cpp.CppParserFactory{}).NewParser()
 	defer parser.Close()
 	sf, err := parser.ParseFile(path)
 	if err != nil {
@@ -113,7 +114,7 @@ func TestParseFilePragmaInInitializerList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parser := (&CppParserFactory{}).NewParser()
+	parser := (&cpp.CppParserFactory{}).NewParser()
 	defer parser.Close()
 	sf, err := parser.ParseFile(path)
 	if err != nil {
@@ -171,7 +172,7 @@ func TestParseFileRecoversDtorTemplateArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	parser := (&CppParserFactory{}).NewParser()
+	parser := (&cpp.CppParserFactory{}).NewParser()
 	defer parser.Close()
 	sf, err := parser.ParseFile(path)
 	if err != nil {
