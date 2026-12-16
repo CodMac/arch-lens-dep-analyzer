@@ -212,6 +212,11 @@ func ResolveTypeStrictScoped(gc core.GlobalContext, fc core.FileContext, scopeSt
 			}
 		} else if elem := resolveSimpleScoped(gc, fc, scopeStart, simple); elem != nil {
 			return elem
+		} else if elem, ok := resolveBySingleTypeImport(gc, fc, simple); ok {
+			// 单类型导入优先于「文件内短名回退」：否则 `implements ChatModel`
+			// （import 了外部/其它模块的 ChatModel）会被同文件里恰好同名的嵌套
+			// 类型（如 `enum ChatModel`）抢占，IMPLEMENT/EXTEND 目标错误。
+			return elem
 		}
 	}
 	return ResolveTypeStrict(gc, fc, raw)
@@ -375,24 +380,36 @@ func ResolveAnnotationTarget(gc core.GlobalContext, fc core.FileContext, symbol 
 	if symbol == "" {
 		return nil
 	}
-	if imps, ok := fc.Imports()[symbol]; ok {
-		for _, imp := range imps {
-			if imp.BoolAttr(constants.ImportAttrIsWildcard) || imp.Kind == model.Constant {
-				continue
-			}
-			if def, defOK := gc.FindByQualifiedName(imp.RawImportPath); defOK && IsTypeKind(def.Element.Kind) {
-				return def.Element
-			}
-			return &model.CodeElement{
-				Name:           symbol,
-				QualifiedName:  imp.RawImportPath,
-				NamespaceQN:    PkgOf(imp.RawImportPath),
-				Kind:           model.Class,
-				IsFormExternal: true,
-			}
-		}
+	if elem, ok := resolveBySingleTypeImport(gc, fc, symbol); ok {
+		return elem
 	}
 	return ResolveTypeStrict(gc, fc, symbol)
+}
+
+// resolveBySingleTypeImport 按单类型导入解析 symbol。ok=false 表示该短名没有
+// 可用的非通配符、非静态成员导入（类型导入）。命中导入时：内部 QN 返回内部
+// 元素；外部库返回外部元素（QN 取导入全限定名，由 LevelBalanced 过滤）。
+func resolveBySingleTypeImport(gc core.GlobalContext, fc core.FileContext, symbol string) (*model.CodeElement, bool) {
+	imps, ok := fc.Imports()[symbol]
+	if !ok {
+		return nil, false
+	}
+	for _, imp := range imps {
+		if imp.BoolAttr(constants.ImportAttrIsWildcard) || imp.Kind == model.Constant {
+			continue
+		}
+		if def, defOK := gc.FindByQualifiedName(imp.RawImportPath); defOK && IsTypeKind(def.Element.Kind) {
+			return def.Element, true
+		}
+		return &model.CodeElement{
+			Name:           symbol,
+			QualifiedName:  imp.RawImportPath,
+			NamespaceQN:    PkgOf(imp.RawImportPath),
+			Kind:           model.Class,
+			IsFormExternal: true,
+		}, true
+	}
+	return nil, false
 }
 
 // IsDeclaredTypeParameter 判断 name 是否为 ownerQN 词法链上已声明的类型参数

@@ -38,14 +38,16 @@ func (c *VariableEnricher) extractTypeString(node coreast.Node, src *[]byte) str
 	}
 
 	if tNode := node.ChildByFieldName("type"); tNode != nil {
-		return helper.GetNodeContent(tNode, *src)
+		// 剥离 type-use 注解，避免 `Map<String, @Nullable Object>` /
+		// `OllamaApi.@Nullable Message` 泄漏进 raw_type 与 type_with_qn。
+		return helper.StripTypeUseAnnotations(helper.GetNodeContent(tNode, *src))
 	}
 
 	if node.Kind() == "spread_parameter" {
 		for i := 0; i < node.NamedChildCount(); i++ {
 			child := node.NamedChild(i)
 			if strings.Contains(child.Kind(), "type") {
-				return helper.GetNodeContent(child, *src) + "..."
+				return helper.StripTypeUseAnnotations(helper.GetNodeContent(child, *src)) + "..."
 			}
 		}
 	}
@@ -54,7 +56,7 @@ func (c *VariableEnricher) extractTypeString(node coreast.Node, src *[]byte) str
 	// 绑定名是最后一个 identifier，类型是第一个 named child。
 	if node.Kind() == "type_pattern" || node.Kind() == "record_pattern_component" {
 		if t := node.NamedChild(0); t != nil {
-			return helper.GetNodeContent(t, *src)
+			return helper.StripTypeUseAnnotations(helper.GetNodeContent(t, *src))
 		}
 	}
 

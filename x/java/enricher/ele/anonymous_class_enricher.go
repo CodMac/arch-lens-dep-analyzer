@@ -25,7 +25,9 @@ func (c *AnonymousClassEnricher) EnrichMetadata(elem *model.CodeElement, node co
 	// 提取 new 关键字后的类型，例如 new Runnable() { ... } 中的 Runnable
 	typeNode := node.ChildByFieldName("type")
 	if typeNode != nil {
-		typeName := helper.GetNodeContent(typeNode, *c.fCtx.SourceBytes())
+		// 剥离 type-use 注解（`JsonValue.Visitor<@Nullable Object>`），避免注解
+		// 泄漏进 java.anonymous_class.type。
+		typeName := helper.StripTypeUseAnnotations(helper.GetNodeContent(typeNode, *c.fCtx.SourceBytes()))
 		extra.Mores[constants.AnonymousClassType] = typeName
 		elem.Signature = "anonymous extends/implements " + typeName
 	}

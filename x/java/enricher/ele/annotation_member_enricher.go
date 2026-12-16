@@ -26,7 +26,8 @@ func (e *AnnotationMemberEnricher) EnrichMetadata(elem *model.CodeElement, node 
 	}
 
 	if typeNode := node.ChildByFieldName("type"); typeNode != nil {
-		vType := helper.GetNodeContent(typeNode, *srcs)
+		// 剥离 type-use 注解，避免注解泄漏进 return_type 与 return_type_with_qn。
+		vType := helper.StripTypeUseAnnotations(helper.GetNodeContent(typeNode, *srcs))
 		// 注解元素方法与普通方法一样有返回类型：记录到 Mores，
 		// 供 Binder 解析 return_type_with_qn、Extractor 产出 RETURN 关系。
 		elem.Extra.Mores[constants.MethodReturnType] = vType

@@ -1606,3 +1606,120 @@ func TestCollectorCommentInParameterList(t *testing.T) {
 		t.Errorf("%s parameters_with_qn = %v (len=%d), want len=2", ctorQN, qns, len(qns))
 	}
 }
+
+// TestCollectorRecordTypeUseAnnotation 回归 record 组件类型上的 type-use 注解剥离：
+// `@Nullable String`、`Model.@Nullable Kind`、`float @Nullable[]` 三种位置的注解
+// 此前会泄漏进组件字段 raw_type、访问器签名与规范构造器参数 QN。修复后应剥净注解
+// 并归一化数组维度空白（float @Nullable[] -> float[]）。
+func TestCollectorRecordTypeUseAnnotation(t *testing.T) {
+	gc := RunCollection(t, "x/java/testdata", ResolvePaths(t, "collector/record_typeuse_annotation"))
+
+	const (
+		holderQN = "com.example.collector.record_typeuse_annotation.RecordTypeUse.Holder"
+		kindType = "com.example.collector.record_typeuse_annotation.Model.Kind"
+		// 规范构造器：三个组件类型依次为 String / Model.Kind / float[]，不含 @ 与多余空格。
+		ctorQN = holderQN + ".Holder(String," + kindType + ",float[])"
+	)
+
+	AssertDef(t, gc, holderQN, model.Class)
+
+	// --- 组件字段：raw_type 不含 @ 与空格，数组维度归一化为 float[] ---
+	AssertMores(t, gc, holderQN+".name", constants.FieldIsRecordComponent, true)
+	AssertMores(t, gc, holderQN+".name", constants.FieldRawType, "String")
+	AssertMores(t, gc, holderQN+".kind", constants.FieldIsRecordComponent, true)
+	AssertMores(t, gc, holderQN+".kind", constants.FieldRawType, kindType)
+	AssertMores(t, gc, holderQN+".values", constants.FieldIsRecordComponent, true)
+	AssertMores(t, gc, holderQN+".values", constants.FieldRawType, "float[]")
+
+	// --- 规范构造器 QN（无 @、无空格）与签名 ---
+	ctor := AssertDef(t, gc, ctorQN, model.Method)
+	AssertMores(t, gc, ctorQN, constants.MethodIsConstructor, true)
+	if ctor != nil {
+		if strings.ContainsAny(ctor.QualifiedName, "@ ") {
+			t.Errorf("构造器 QN 含 @ 或空格: %q", ctor.QualifiedName)
+		}
+		if strings.Contains(ctor.Signature, "@") {
+			t.Errorf("构造器签名残留 type-use 注解: %q", ctor.Signature)
+		}
+	}
+}
+
+// TestCollectorTypeUseAnnotation 回归四类 enricher 的 type-use 注解剥离：
+//   - FieldEnricher：字段类型前注解与泛型实参内注解；
+//   - VariableEnricher：局部变量 / 参数的类型前注解、泛型实参内注解、数组维度注解、变长参数；
+//   - MethodEnricher：方法返回类型的类型前注解与限定名中间注解；
+//   - AnnotationMemberEnricher：注解元素返回类型的类型前注解。
+//
+// 修复前 @Nullable 会泄漏进 raw_type / return_type 与 *_with_qn，使后者不是合法 QN，
+// 破坏下游返回类型与接收者类型解析。修复后类型文本应剥净注解，数组维度归一化为 float[]。
+func TestCollectorTypeUseAnnotation(t *testing.T) {
+	gc, _ := RunExtraction(t, "x/java/testdata", ResolvePaths(t, "collector/typeuse_annotation"))
+
+	const (
+		pkg      = "com.example.collector.typeuse_annotation"
+		cls      = pkg + ".TypeUseAnnotation"
+		localsQN = cls + ".locals(Foo,Map)"
+	)
+
+	// assertNoAt 断言某元素 Mores[key] 为 string 且不含 type-use 注解残留 '@'。
+	assertNoAt := func(qn, key string) {
+		t.Helper()
+		elem := AssertDef(t, gc, qn, "")
+		if elem == nil {
+			return
+		}
+		v, ok := elem.GetMores()[key]
+		if !ok {
+			t.Errorf("%s Mores[%s] missing", qn, key)
+			return
+		}
+		s, ok := v.(string)
+		if !ok {
+			t.Errorf("%s Mores[%s] not string: %T", qn, key, v)
+			return
+		}
+		if strings.Contains(s, "@") {
+			t.Errorf("%s Mores[%s] = %q 残留 type-use 注解", qn, key, s)
+		}
+	}
+
+	// --- 字段：raw_type 剥净注解，泛型实参内注解同样剥离 ---
+	AssertMores(t, gc, cls+".name", constants.FieldRawType, "String")
+	assertNoAt(cls+".name", constants.FieldRawType)
+	AssertMores(t, gc, cls+".map", constants.FieldRawType, "Map<String, Object>")
+	assertNoAt(cls+".map", constants.FieldRawType)
+
+	// --- 方法返回类型：return_type 与 return_type_with_qn 均不含 @ ---
+	AssertMores(t, gc, cls+".method()", constants.MethodReturnType, "Foo")
+	assertNoAt(cls+".method()", constants.MethodReturnType)
+	assertNoAt(cls+".method()", constants.MethodReturnTypeWithQN)
+
+	AssertMores(t, gc, cls+".kindMethod()", constants.MethodReturnType, "Foo.Model.Kind")
+	assertNoAt(cls+".kindMethod()", constants.MethodReturnType)
+	assertNoAt(cls+".kindMethod()", constants.MethodReturnTypeWithQN)
+
+	AssertMores(t, gc, cls+".arrMethod()", constants.MethodReturnType, "float[]")
+	assertNoAt(cls+".arrMethod()", constants.MethodReturnType)
+	assertNoAt(cls+".arrMethod()", constants.MethodReturnTypeWithQN)
+
+	// --- 参数与局部变量：raw_type 与 type_with_qn 均不含 @，数组维度归一化 ---
+	paramCases := map[string]string{
+		localsQN + ".param": "Foo",
+		localsQN + ".foo":   "Foo",
+		localsQN + ".x":     "Map<String, Object>",
+		localsQN + ".bytes": "byte[]",
+		localsQN + ".arr":   "float[]",
+	}
+	for qn, wantRaw := range paramCases {
+		AssertMores(t, gc, qn, constants.VariableRawType, wantRaw)
+		assertNoAt(qn, constants.VariableRawType)
+		assertNoAt(qn, constants.VariableTypeWithQN)
+	}
+
+	// --- 注解元素返回类型：return_type 与 return_type_with_qn 均不含 @ ---
+	const annMemberQN = pkg + ".Nullable.value()"
+	AssertMores(t, gc, annMemberQN, constants.MethodIsAnnotation, true)
+	AssertMores(t, gc, annMemberQN, constants.MethodReturnType, "String")
+	assertNoAt(annMemberQN, constants.MethodReturnType)
+	assertNoAt(annMemberQN, constants.MethodReturnTypeWithQN)
+}

@@ -2480,3 +2480,41 @@ func TestExtractorAnnotationImportShadowsInnerType(t *testing.T) {
 		t.Errorf("ANNOTATION %s -> %s (内部) 未找到：内部注解导入应正确解析回内部元素", classQN, internalMark)
 	}
 }
+
+// TestExtractorHeritageImportPrecedence 回归「implements 子句的单类型导入优先于文件内短名」：
+// Impl implements ChatModel 存在 import ...iface.ChatModel，同时类内声明同名嵌套枚举 ChatModel。
+// 修复前 ResolveTypeStrictScoped 会回退到文件内短名优先，把 IMPLEMENT 目标错绑到嵌套枚举。
+//
+// 断言：IMPLEMENT Impl -> iface.ChatModel（内部接口），且不存在 Impl -> Impl.ChatModel（嵌套枚举）。
+func TestExtractorHeritageImportPrecedence(t *testing.T) {
+	paths := resolveSuitePaths(t,
+		"heritage_import_precedence/iface",
+		"heritage_import_precedence/impl")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		implQN   = "com.example.rel.heritage_import_precedence.impl.Impl"
+		ifaceQN  = "com.example.rel.heritage_import_precedence.iface.ChatModel"
+		nestedQN = "com.example.rel.heritage_import_precedence.impl.Impl.ChatModel"
+	)
+
+	impl := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Implement &&
+			r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == implQN &&
+			r.Target.QualifiedName == ifaceQN
+	})
+	if impl == nil {
+		t.Errorf("IMPLEMENT %s -> %s（内部接口）未找到：单类型导入优先级回归", implQN, ifaceQN)
+	}
+
+	wrong := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Implement &&
+			r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == implQN &&
+			r.Target.QualifiedName == nestedQN
+	})
+	if wrong != nil {
+		t.Errorf("IMPLEMENT 被错绑到嵌套枚举 %s，应指向单类型导入的 %s", nestedQN, ifaceQN)
+	}
+}
