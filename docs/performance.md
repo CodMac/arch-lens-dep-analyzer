@@ -38,7 +38,7 @@ L1 Stage    collector / binder / extractor / linker / noise_filter
 L2 SubStep  collector.prepare / collector.parse / collector.collect
             collector.normalize / collector.register
             parse.eol / parse.macro_norm / parse.project
-            parse.raw / parse.projected / parse.alt
+            parse.raw / parse.projected / parse.alt / parse.alt_norm
             collect.file_elem / collect.top_level / collect.definitions
             collect.raw_tree / collect.alt_tree / collect.enrich / collect.summary
             extract.hierarchy / extract.structural / extract.actions / extract.capture

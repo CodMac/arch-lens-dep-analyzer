@@ -25,6 +25,10 @@ func New() *Linker { return &Linker{} }
 func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelation {
 	relMap := make(map[string]*model.DependencyRelation)
 
+	// 全局定义只取一次：Definitions() 每次都会复制全量切片（大项目可达数十万指针），
+	// 后续各子步骤复用同一快照，避免重复复制与遍历。
+	defs := gc.Definitions()
+
 	// --- 1. File → 顶层元素 ---
 	for _, fCtx := range gc.FileContexts() {
 		filePath := fCtx.FilePath()
@@ -42,11 +46,11 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 	l.linkNamespaces(gc, relMap)
 
 	// --- 3. ImplLink（定义 → 声明） ---
-	l.linkImpl(gc, relMap)
-	l.linkImplVariables(gc, relMap)
+	l.linkImpl(gc, defs, relMap)
+	l.linkImplVariables(gc, defs, relMap)
 
 	// --- 4. OVERRIDE（派生方法 → 基类方法） ---
-	l.linkOverrides(gc, relMap)
+	l.linkOverrides(gc, defs, relMap)
 
 	result := make([]*model.DependencyRelation, 0, len(relMap))
 	for _, rel := range relMap {
@@ -113,15 +117,17 @@ func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.
 // linkImpl 按函数签名配对声明与定义，产出 ImplLink（定义 → 声明）。
 // 签名 = 完整 QN（含 ns::Class）+ 参数类型列表；static 函数无声明不参与；
 // 只声明无定义不建链接。
-func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
 	type sigInfo struct {
 		signature string
 		defs      []*model.CodeElement
 		decls     []*model.CodeElement
 	}
+	// 实测：签名推导虽为纯 CPU 工作，但只占 linker 总耗时的小部分；按核分片会产生
+	// 多份索引 map 并在合并时放大内存与遍历成本，整阶段反而变慢（bde 516s→679s）。
+	// 因此保持单遍串行建索引，仅复用上层一次性取得的定义快照。
 	index := make(map[string]*sigInfo)
-
-	for _, def := range gc.Definitions() {
+	for _, def := range defs {
 		elem := def.Element
 		if !isFunctionKind(elem.Kind) {
 			continue
@@ -135,22 +141,15 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 		if sig == "" {
 			continue
 		}
-		if isDeclKind(elem.Kind) {
-			for _, key := range implLinkKeys(elem, sig) {
-				info := index[key]
-				if info == nil {
-					info = &sigInfo{signature: sig}
-					index[key] = info
-				}
-				info.decls = append(info.decls, elem)
+		for _, key := range implLinkKeys(elem, sig) {
+			info := index[key]
+			if info == nil {
+				info = &sigInfo{signature: sig}
+				index[key] = info
 			}
-		} else {
-			for _, key := range implLinkKeys(elem, sig) {
-				info := index[key]
-				if info == nil {
-					info = &sigInfo{signature: sig}
-					index[key] = info
-				}
+			if isDeclKind(elem.Kind) {
+				info.decls = append(info.decls, elem)
+			} else {
 				info.defs = append(info.defs, elem)
 			}
 		}
@@ -192,14 +191,13 @@ func (l *Linker) linkImpl(gc core.GlobalContext, relMap map[string]*model.Depend
 // linkImplVariables 配对全局变量的 extern 声明与定义，产出 ImplLink（定义 → 声明）。
 // 签名 = QN + 原始类型，避免同名不同类型的变量误配；只声明无定义不建链。
 // 局部变量没有声明项（extern 局部声明极少且无对应定义），自然不参与配对。
-func (l *Linker) linkImplVariables(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
 	type varInfo struct {
 		defs  []*model.CodeElement
 		decls []*model.CodeElement
 	}
 	index := make(map[string]*varInfo)
-
-	for _, def := range gc.Definitions() {
+	for _, def := range defs {
 		elem := def.Element
 		if elem.Kind != model.Variable || elem.Extra == nil {
 			continue
@@ -569,10 +567,10 @@ func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.El
 // linkOverrides 产出派生方法 → 基类方法的 OVERRIDE 关系。
 // 仅对带 virtual/override 标记的派生方法建模，避免把同名同参的普通方法误判为覆盖；
 // 沿基类链递归查找（多级继承），多继承时各基类分别建链。
-func (l *Linker) linkOverrides(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkOverrides(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
 	classes := make(map[string]*model.CodeElement)
 	methodsByClass := make(map[string][]*model.CodeElement)
-	for _, def := range gc.Definitions() {
+	for _, def := range defs {
 		e := def.Element
 		switch e.Kind {
 		case model.Class, model.Struct:

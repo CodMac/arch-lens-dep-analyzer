@@ -188,8 +188,22 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 			altOpts = append(altOpts, o)
 		}
 
+		groups := preproc.Groups(parseContent)
+		branchHashes := groupBranchHashes(parseContent, groups)
+		maxBranch := 0
+		for _, gi := range groups {
+			if !gi.Dead && gi.Branches > maxBranch {
+				maxBranch = gi.Branches
+			}
+		}
+
 		// 统一 Branch 序号：覆盖「所有组同时切到第 N 分支」的组合（主要是顶层组）。
-		for branch := 2; branch <= preproc.MaxBranchCount(parseContent); branch++ {
+		for branch := 2; branch <= maxBranch; branch++ {
+			// 所有受影响的顶层组在第 N 分支与首分支文本完全相同时，投影结果与主树一致，
+			// 直接跳过，避免对相同源码重复投影。
+			if unifiedBranchNoop(groups, branchHashes, branch) {
+				continue
+			}
 			addAlt(preproc.Options{
 				Pass:         preproc.PassFirst,
 				Branch:       branch,
@@ -202,14 +216,17 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 		// 统一 Branch 会把外层组也切走，从而遮蔽内层组的候选分支
 		// （如 #ifdef USE_OPENCV 内的 #ifdef CPU_ONLY ... #else）。
 		// 顶层组的非首分支已由上面的统一 Branch 覆盖，无需逐组重复解析。
-		for _, gi := range preproc.Groups(parseContent) {
-			if gi.Dead || gi.Depth == 0 {
+		for gi, g := range groups {
+			if g.Dead || g.Depth == 0 {
 				continue
 			}
-			for branch := 2; branch <= gi.Branches; branch++ {
+			for branch := 2; branch <= g.Branches; branch++ {
+				if branchHashes[gi][branch-1] == branchHashes[gi][0] {
+					continue
+				}
 				addAlt(preproc.Options{
 					Pass:         preproc.PassFirst,
-					GroupStart:   gi.Start,
+					GroupStart:   g.Start,
 					GroupBranch:  branch,
 					KeepIncludes: true,
 					Macros:       macros,
@@ -219,40 +236,68 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 		}
 
 		if len(altOpts) > 0 {
-			// 阶段 1：并行投影 + 宏归一化 + 去重哈希。
+			// 阶段 1：并行投影 + 原始投影哈希。
+			// 宏归一化比投影更贵，且大量分支投影后完全相同；先用原始投影哈希做粗去重，
+			// 只对唯一候选做归一化，避免 40% 左右的重复分支白做归一化。
 			preps := make([]altPrepared, len(altOpts))
 			end := tr.Sub("parse.alt_prep")
 			runAltPool(len(altOpts), func(_ *sitter.Parser, i int) {
 				res := preproc.ProjectWithOptions(parseContent, altOpts[i])
-				src := preproc.NormalizeMacrosWith(res.Source, macros, global)
-				preps[i] = altPrepared{src: src, regions: res.Regions, hash: hashBytes(src)}
+				preps[i] = altPrepared{src: res.Source, regions: res.Regions, hash: hashBytes(res.Source)}
 			})
 			end()
 
-			// 阶段 2：顺序做空区间/去重/预算判定（保证产物确定且与串行一致）。
-			altBudget := maxAltParsesPerFile
-			seenAlt := make(map[uint64]struct{})
-			var altJobs []altParseJob
+			// 阶段 2：顺序做空区间/粗去重，收集待归一化的唯一候选。
+			// 预算在归一化后按最终唯一解析数判定，保证「重复项不占预算」与串行语义一致。
+			altBudget := altBudgetFor(len(parseContent))
+			seenRaw := make(map[uint64]struct{})
+			type altCandidate struct {
+				idx   int
+				spans [][2]int
+			}
+			var candidates []altCandidate
 			for i := range preps {
-				if altBudget <= 0 {
-					tr.Count("parse.alt_truncated")
-					altTruncated = true
-					continue
-				}
 				// 该分支未引入新区间时无需解析整文件。
 				spans := diffRegionSpans(preps[i].regions, proj.Regions)
 				if len(spans) == 0 {
 					tr.Count("parse.alt_skip_empty")
 					continue
 				}
-				// 相同投影只解析一次（不同组/分支可能投影出完全相同的源码）。
-				if _, ok := seenAlt[preps[i].hash]; ok {
+				// 原始投影相同者必然归一化后也相同，先跳过。
+				if _, ok := seenRaw[preps[i].hash]; ok {
 					tr.Count("parse.alt_skip_dup")
 					continue
 				}
-				seenAlt[preps[i].hash] = struct{}{}
+				seenRaw[preps[i].hash] = struct{}{}
+				candidates = append(candidates, altCandidate{idx: i, spans: spans})
+			}
+
+			// 阶段 3：并行归一化唯一候选。
+			end = tr.Sub("parse.alt_norm")
+			runAltPool(len(candidates), func(_ *sitter.Parser, i int) {
+				c := candidates[i]
+				src := preproc.NormalizeMacrosWith(preps[c.idx].src, macros, global)
+				preps[c.idx].src = src
+				preps[c.idx].hash = hashBytes(src)
+			})
+			end()
+
+			// 阶段 4：顺序做归一化去重与预算判定（保证产物确定且与串行一致）。
+			seenAlt := make(map[uint64]struct{})
+			var altJobs []altParseJob
+			for _, c := range candidates {
+				if altBudget <= 0 {
+					tr.Count("parse.alt_truncated")
+					altTruncated = true
+					continue
+				}
+				if _, ok := seenAlt[preps[c.idx].hash]; ok {
+					tr.Count("parse.alt_skip_dup")
+					continue
+				}
+				seenAlt[preps[c.idx].hash] = struct{}{}
 				altBudget--
-				altJobs = append(altJobs, altParseJob{src: preps[i].src, spans: spans})
+				altJobs = append(altJobs, altParseJob{src: preps[c.idx].src, spans: c.spans})
 			}
 
 			// 阶段 3：并行解析补充树，按提交下标回填，顺序与内容不变。
@@ -353,9 +398,53 @@ func parseAltTrees(lang *sitter.Language, jobs []altParseJob) []*sitter.Tree {
 	return trees
 }
 
+// groupBranchHashes 计算每个条件组各分支体的内容哈希（按 Groups 顺序与分支顺序）。
+// 分支体文本相同意味着切到该分支后投影源码不变，可在投影前直接剔除该选项。
+func groupBranchHashes(src []byte, groups []preproc.GroupInfo) [][]uint64 {
+	out := make([][]uint64, len(groups))
+	for gi, g := range groups {
+		hs := make([]uint64, len(g.BranchSpans))
+		for i, sp := range g.BranchSpans {
+			if sp[0] >= 0 && sp[0] <= sp[1] && sp[1] <= len(src) {
+				hs[i] = hashBytes(src[sp[0]:sp[1]])
+			}
+		}
+		out[gi] = hs
+	}
+	return out
+}
+
+// unifiedBranchNoop 判断统一 Branch=N 选项是否为无效切换：
+// 所有 depth=0 且分支数 >= N 的组，第 N 分支与首分支文本都完全一致。
+func unifiedBranchNoop(groups []preproc.GroupInfo, hashes [][]uint64, branch int) bool {
+	for gi, g := range groups {
+		if g.Dead || g.Depth != 0 || g.Branches < branch {
+			continue
+		}
+		if hashes[gi][branch-1] != hashes[gi][0] {
+			return false
+		}
+	}
+	return true
+}
+
 // maxAltParsesPerFile 限制单文件的分支回补解析次数，避免病态条件编译
 // （大量嵌套 #if 组）触发上百次整文件解析。超限后停止补分支。
 const maxAltParsesPerFile = 64
+
+// altBudgetFor 按文件体积收紧单文件分支回补预算。
+// 巨型头文件（>1MB，如 bslstl_*_cpp03.h）单个投影就有 MB 级，按次数限额会让
+// 单文件吃掉数十秒；此时分支补全的边际收益远低于解析成本，改为少量采样。
+func altBudgetFor(size int) int {
+	switch {
+	case size > 4<<20:
+		return 8
+	case size > 1<<20:
+		return 16
+	default:
+		return maxAltParsesPerFile
+	}
+}
 
 // hashBytes 返回字节内容的 FNV-1a 64 位哈希，用于投影去重。
 func hashBytes(b []byte) uint64 {
