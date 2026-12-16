@@ -464,15 +464,40 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, p
 
 	var elements []*model.CodeElement
 	for _, name := range names {
+		// 多声明符（`int a = 1, b = 2;` / `String K1 = "x", K2 = "y";`）共用一个
+		// 声明节点，但每个字段/变量的位置应是各自的 variable_declarator 区间，
+		// 否则按位置回溯 Source 时整段声明都归到第一个名字，初始化器动作被错配
+		// 到第一个字段（例如 `LOG_LEVEL_KEY_ = "LOG_LEVEL"` 的 Source 误记为
+		// `PREFERENCES_SET_KEY_`）。找不到对应 declarator 时回退整节点区间。
+		loc := helper.ExtractLocation(node, fCtx.FilePath())
+		if dLoc := c.declaratorLocationByName(node, name, fCtx); dLoc != nil {
+			loc = dLoc
+		}
 		elements = append(elements, &model.CodeElement{
 			Kind:         kind,
 			Name:         name,
 			Path:         fCtx.FilePath(),
-			Location:     helper.ExtractLocation(node, fCtx.FilePath()),
+			Location:     loc,
 			IsFormSource: true,
 		})
 	}
 	return elements, kind
+}
+
+// declaratorLocationByName 返回多声明符声明中某个名字对应的 variable_declarator
+// 源码区间；节点不含匹配的 declarator 时返回 nil（调用方回退到整声明区间）。
+func (c *Collector) declaratorLocationByName(node coreast.Node, name string, fCtx core.FileContext) *model.Location {
+	src := *fCtx.SourceBytes()
+	for i := 0; i < node.NamedChildCount(); i++ {
+		child := node.NamedChild(i)
+		if child.Kind() != "variable_declarator" {
+			continue
+		}
+		if n := child.ChildByFieldName("name"); n != nil && helper.GetNodeContent(n, src) == name {
+			return helper.ExtractLocation(child, fCtx.FilePath())
+		}
+	}
+	return nil
 }
 
 func (c *Collector) identifyLambdaParameter(node coreast.Node, fCtx core.FileContext) (model.ElementKind, string) {

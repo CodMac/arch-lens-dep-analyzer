@@ -146,12 +146,51 @@ func StripTypeUseAnnotations(t string) string {
 			}
 		}
 	}
-	// 无注解时原样返回：参数文本中的空白（如 `Object... args` 的单个空格）
-	// 是既有 QN 契约的一部分，不应被归一化改写。
+	// 无注解时仍要归一化数组维度的空白：源码 `byte []` / `int [ ]` 必须
+	// 产出规范 QN `byte[]` / `int[]`（docs/qn-format.md）。其余空白（如泛型
+	// 实参逗号后的空格）保持原样，避免无谓改写既有 raw_type 文本。
 	if !stripped {
-		return t
+		return normalizeArrayBrackets(t)
 	}
 	return normalizeTypeSpacing(b.String())
+}
+
+// normalizeArrayBrackets 删除数组维度周围的空白：
+// `byte []` -> `byte[]`、`int [ ] [ ]` -> `int[][]`、`List<byte []>` -> `List<byte[]>`。
+// 只在文本含 `[` 时生效；不含数组维度时原样返回，保留其它空白契约。
+func normalizeArrayBrackets(t string) string {
+	if !strings.Contains(t, "[") {
+		return t
+	}
+	var b strings.Builder
+	for i := 0; i < len(t); i++ {
+		c := t[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			j := i
+			for j < len(t) && (t[j] == ' ' || t[j] == '\t' || t[j] == '\n' || t[j] == '\r') {
+				j++
+			}
+			var prev, next byte
+			if b.Len() > 0 {
+				s := b.String()
+				prev = s[len(s)-1]
+			}
+			if j < len(t) {
+				next = t[j]
+			}
+			if prev == '[' || next == '[' {
+				// 数组维度内部/之前的空白删除：`byte []`->`byte[]`、`[ ]`->`[]`。
+				// 注意 `]` 之后的参数名分隔空格必须保留（`String[] keys`）。
+				i = j - 1
+				continue
+			}
+			b.WriteByte(' ')
+			i = j - 1
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // isIdentChar 判断是否为 Java 标识符字符。

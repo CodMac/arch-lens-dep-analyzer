@@ -401,8 +401,12 @@ func (e *Extractor) determinePreciseSource(n coreast.Node, fCtx core.FileContext
 func (e *Extractor) matchElementByNode(defs []*core.DefinitionEntry, k model.ElementKind,
 	target coreast.Node) *model.CodeElement {
 	tStart, tEnd := target.StartByte(), target.EndByte()
+	tp := target.StartPoint()
+	tRow, tCol := tp.Row+1, tp.Column
 	var best *model.CodeElement
 	var bestSpan int = -1
+	var bestLocOK bool
+	var bestLocSpan int = -1
 	for _, entry := range defs {
 		if entry.Element.Kind != k || entry.Node == nil {
 			continue
@@ -410,8 +414,34 @@ func (e *Extractor) matchElementByNode(defs []*core.DefinitionEntry, k model.Ele
 		s, en := entry.Node.StartByte(), entry.Node.EndByte()
 		if s <= tStart && tEnd <= en {
 			span := en - s
-			if bestSpan < 0 || span < bestSpan {
-				bestSpan, best = span, entry.Element
+			// 多个字段/变量共享同一声明节点时（`String K1 = "a", K2 = "b";`），
+			// 节点区间完全相同，无法区分归属。此时用元素自身（已按 declarator
+			// 精确化）的源码区间是否包含 target 起点做并列裁决，避免初始化器
+			// 动作全部错配到第一个字段。
+			locOK, locSpan := 0, 0
+			if l := entry.Element.Location; l != nil {
+				if (l.StartLine < tRow || (l.StartLine == tRow && l.StartColumn <= tCol)) &&
+					(tRow < l.EndLine || (tRow == l.EndLine && tCol <= l.EndColumn)) {
+					locOK = 1
+					locSpan = (l.EndLine-l.StartLine)*100000 + (l.EndColumn - l.StartColumn)
+				}
+			}
+			better := false
+			switch {
+			case bestSpan < 0 || span < bestSpan:
+				better = true
+			case span == bestSpan:
+				if locOK == 1 && !bestLocOK {
+					better = true
+				} else if locOK == 1 && bestLocOK && locSpan < bestLocSpan {
+					better = true
+				}
+			}
+			if better {
+				bestSpan = span
+				best = entry.Element
+				bestLocOK = locOK == 1
+				bestLocSpan = locSpan
 			}
 		}
 	}
