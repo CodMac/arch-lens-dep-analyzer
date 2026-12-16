@@ -1546,7 +1546,7 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 							// 的右括号在后续物理行，逐行配对找不到结尾。按整段源码
 							// 配平括号后整段置空，避免属性宏残留在类型/声明前劈裂
 							// 语法（如整个 class 退化成 ERROR）。
-							if _, aend, ok := callSpanAcross(src, pos+i); ok {
+							if _, aend, ok := callSpanAcross(src, pos+i); ok && !nextNonSpaceIs(src, aend, '{') {
 								blankRange(out, pos+s, aend)
 								i = len(line)
 							}

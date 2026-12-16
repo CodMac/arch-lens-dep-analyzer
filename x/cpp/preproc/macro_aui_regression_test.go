@@ -396,6 +396,30 @@ func TestEmptyFunctionMacroBeforeBlockIsDefinition(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps-multiline-definition-before-block", func(t *testing.T) {
+		macros := map[string]MacroInfo{
+			"invalidateIncrblobCursors": {Kind: MacroFunction, Body: "", Shape: ShapeEmpty},
+		}
+		src := []byte("static void invalidateIncrblobCursors(\n" +
+			"  Btree *p,\n" +
+			"  int x\n" +
+			"){\n" +
+			"  p->x = x;\n" +
+			"}\n")
+		out := NormalizeMacrosWith(src, macros, nil)
+
+		if len(out) != len(src) {
+			t.Fatalf("length changed: %d -> %d", len(src), len(out))
+		}
+		// 跨行函数式宏调用后紧跟 `{`，是同名函数定义：宏名与形参必须保留。
+		if !bytes.Contains(out, []byte("invalidateIncrblobCursors(")) {
+			t.Errorf("multiline empty function macro before block must be treated as definition and preserved: %q", out)
+		}
+		if !bytes.Contains(out, []byte("Btree *p")) {
+			t.Errorf("parameter list must remain: %q", out)
+		}
+	})
+
 	t.Run("blanks-attribute-call-without-block", func(t *testing.T) {
 		macros := map[string]MacroInfo{
 			"CASABLANCA_DEPRECATED": {Kind: MacroFunction, Body: "", Shape: ShapeEmpty},
