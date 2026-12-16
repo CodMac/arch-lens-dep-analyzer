@@ -1533,7 +1533,12 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 								}
 							}
 						}
-						if end > 0 && (attrCall || nextNonSpaceIs(src, pos+end, '{')) {
+						// 空展开的函数式宏既可能是属性宏，也可能是「编译掉调用」的
+						// 占位宏（`#define setBinaryMode(X,Y)`）。若调用后直接跟块，
+						// 它是同名函数定义（宏定义处于另一条件分支、当前位置未生效），
+						// 不能置空，否则函数名与参数丢失、只剩无体名函数。
+						followBlock := end > 0 && nextNonSpaceIs(src, pos+end, '{')
+						if end > 0 && ((attrCall && !followBlock) || (cfCall && followBlock)) {
 							blankRange(out, pos+s, pos+end)
 							i = end
 						} else if end < 0 && attrCall {

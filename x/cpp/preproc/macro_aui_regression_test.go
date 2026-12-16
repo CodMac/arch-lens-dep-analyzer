@@ -361,3 +361,58 @@ func TestLeadingObjectMacroKeepsQualifiedDeclarator(t *testing.T) {
 		}
 	})
 }
+
+// TestEmptyFunctionMacroBeforeBlockIsDefinition 回归：空展开的函数式宏
+// （`#define setBinaryMode(X,Y)`，常放在 `#else` 分支用于编译掉调用）在另一
+// 条件分支里可能同名于真实函数定义。函数式宏调用后直接跟块 `{` 时，它是同名
+// 函数定义而非属性宏调用，不能整段置空，否则函数名与参数丢失、只剩无名函数。
+// 对照：属性函数宏后不跟块时仍整段置空。
+func TestEmptyFunctionMacroBeforeBlockIsDefinition(t *testing.T) {
+	t.Run("keeps-definition-before-block", func(t *testing.T) {
+		macros := map[string]MacroInfo{
+			"setBinaryMode": {Kind: MacroFunction, Body: "", Shape: ShapeEmpty},
+		}
+		src := []byte("#if defined(WIN32)\n" +
+			"static void setBinaryMode(FILE *file, int isOutput){\n" +
+			"  if( isOutput ) fflush(file);\n" +
+			"}\n" +
+			"#else\n" +
+			"# define setBinaryMode(X,Y)\n" +
+			"#endif\n")
+		out := NormalizeMacrosWith(src, macros, nil)
+
+		if len(out) != len(src) {
+			t.Fatalf("length changed: %d -> %d", len(src), len(out))
+		}
+		// 函数式宏名后紧跟 `{`，是同名函数定义：宏名/参数必须保留。
+		if !bytes.Contains(out, []byte("setBinaryMode(FILE *file, int isOutput)")) {
+			t.Errorf("empty function macro before block must be treated as definition and preserved: %q", out)
+		}
+		// 块体与预处理指令保持完整。
+		for _, want := range []string{"if( isOutput ) fflush(file);", "# define setBinaryMode(X,Y)"} {
+			if !bytes.Contains(out, []byte(want)) {
+				t.Errorf("fragment %q lost: %q", want, out)
+			}
+		}
+	})
+
+	t.Run("blanks-attribute-call-without-block", func(t *testing.T) {
+		macros := map[string]MacroInfo{
+			"CASABLANCA_DEPRECATED": {Kind: MacroFunction, Body: "", Shape: ShapeEmpty},
+		}
+		src := []byte(`CASABLANCA_DEPRECATED("x") void f();` + "\n")
+		out := NormalizeMacrosWith(src, macros, nil)
+
+		if len(out) != len(src) {
+			t.Fatalf("length changed: %d -> %d", len(src), len(out))
+		}
+		// 属性函数宏后不跟块：整个宏调用被置空。
+		if bytes.Contains(out, []byte("CASABLANCA_DEPRECATED")) {
+			t.Errorf("attribute function macro without block should be blanked: %q", out)
+		}
+		// 后续声明保留。
+		if !bytes.Contains(out, []byte("void f();")) {
+			t.Errorf("declaration after blanked macro must remain: %q", out)
+		}
+	})
+}
