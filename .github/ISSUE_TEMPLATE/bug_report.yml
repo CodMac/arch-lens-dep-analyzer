@@ -1,0 +1,72 @@
+name: Bug report
+description: 报告解析错误、崩溃或输出异常
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量提供最小可复现输入。安全问题请勿在这里公开，按 [SECURITY.md](https://github.com/CodMac/arch-lens-dep-analyzer/blob/main/SECURITY.md) 私密报告。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 发布版本号或 commit（`git rev-parse --short HEAD`）
+      placeholder: v0.1.0 / a1b2c3d
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: 目标语言
+      options:
+        - java
+        - c
+        - cpp
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 平台与环境
+      description: OS / 架构 / Go 版本 / C 编译器版本
+      placeholder: Windows 11 amd64, Go 1.25.2, gcc 14.2
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: 最小复现输入
+      description: 触发问题的源码片段或最小工程结构；不要包含敏感信息
+      render: java
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: 执行命令
+      placeholder: arch-lens-dep-analyzer -path ./sample -lang java -level 1
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 相关 JSONL 片段、错误日志或崩溃堆栈
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索现有 Issue，未发现重复
+          required: true
+        - label: 我已移除输入中的密钥、令牌等敏感信息
+          required: true

@@ -1,0 +1,197 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号（如 v0.1.0 或 v0.1.0-rc.1）"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CGO_ENABLED: "1"
+  # tag 推送取 tag 名；手动触发取输入值。
+  RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+
+jobs:
+  build:
+    name: build (${{ matrix.os }}/${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            runner: ubuntu-24.04
+            ext: tar.gz
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            ext: tar.gz
+          - os: darwin
+            arch: amd64
+            runner: macos-13
+            ext: tar.gz
+          - os: darwin
+            arch: arm64
+            runner: macos-14
+            ext: tar.gz
+          - os: windows
+            arch: amd64
+            runner: windows-2022
+            ext: zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate version
+        shell: bash
+        run: |
+          if [[ ! "${RELEASE_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "非法版本号: ${RELEASE_VERSION}（期望 vX.Y.Z 或 vX.Y.Z-<suffix>）" >&2
+            exit 1
+          fi
+
+      - name: Install C toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+
+      - name: Install mingw-w64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Configure CGO toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "CC=gcc" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_VERSION}"
+          commit="${GITHUB_SHA:0:7}"
+          build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          bin="analyzer"
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            bin="analyzer.exe"
+          fi
+
+          CGO_ENABLED=1 go build -trimpath -buildvcs=true \
+            -ldflags "-s -w -X main.version=${version} -X main.commit=${commit} -X main.date=${build_date}" \
+            -o "${bin}" ./cmd/analyzer
+
+          # 校验注入值确实写入了产物。
+          "./${bin}" -version | tee version.txt
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="analyzer_${RELEASE_VERSION}_${{ matrix.os }}_${{ matrix.arch }}"
+          mkdir -p "dist/${name}"
+
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            cp analyzer.exe LICENSE README.md "dist/${name}/"
+          else
+            cp analyzer LICENSE README.md "dist/${name}/"
+          fi
+
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            (cd dist && 7z a "${name}.zip" "${name}" > /dev/null)
+          else
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: analyzer_${{ matrix.os }}_${{ matrix.arch }}
+          path: dist/analyzer_*.${{ matrix.ext }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum analyzer_*.tar.gz analyzer_*.zip > checksums.txt
+          cat checksums.txt
+
+      - name: Extract release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          version="${RELEASE_VERSION#v}"
+          notes="release-notes.md"
+
+          awk -v ver="${version}" '
+            index($0, "## [" ver "]") == 1 { flag = 1; next }
+            flag && index($0, "## [") == 1 { exit }
+            flag { print }
+          ' CHANGELOG.md > "${notes}"
+
+          if [ ! -s "${notes}" ]; then
+            echo "Release ${RELEASE_VERSION}" > "${notes}"
+            echo "（CHANGELOG 中未找到 [${version}] 段落，请手动补充 Release Notes）" >> "${notes}"
+          fi
+          cat "${notes}"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_VERSION}"
+          prerelease=()
+          if [[ "${version}" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+
+          if gh release view "${version}" > /dev/null 2>&1; then
+            gh release upload "${version}" dist/analyzer_*.tar.gz dist/analyzer_*.zip dist/checksums.txt --clobber
+            gh release edit "${version}" --title "${version}" --notes-file release-notes.md "${prerelease[@]}"
+          else
+            gh release create "${version}" \
+              dist/analyzer_*.tar.gz dist/analyzer_*.zip dist/checksums.txt \
+              --title "${version}" \
+              --notes-file release-notes.md \
+              "${prerelease[@]}"
+          fi

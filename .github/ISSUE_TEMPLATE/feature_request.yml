@@ -1,0 +1,44 @@
+name: Feature request
+description: 建议新语言、新关系或能力增强
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先查看 [docs/roadmap.md](https://github.com/CodMac/arch-lens-dep-analyzer/blob/main/docs/roadmap.md) 与 [language-extension.md](https://github.com/CodMac/arch-lens-dep-analyzer/blob/main/docs/language-extension.md)。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 需求类别
+      options:
+        - 新语言支持
+        - 解析能力 / 关系识别
+        - 输出格式 / 数据模型
+        - CLI / 性能
+        - 文档 / 工程化
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 当前行为、使用场景与痛点
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 你希望的分析行为、输入输出示例或 API 形态
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息
+      description: 相关源码片段、真实仓库规模、性能要求等

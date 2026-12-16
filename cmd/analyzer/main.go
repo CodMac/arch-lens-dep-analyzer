@@ -33,6 +33,7 @@ type Config struct {
 	Strict      bool
 	Profile     bool
 	Exclude     string
+	ShowVersion bool
 }
 
 func main() {
@@ -43,6 +44,10 @@ func main() {
 // 0：全部成功或部分成功（best-effort）；1：全局失败、全部文件失败或 -strict 下存在失败文件。
 func run() int {
 	cfg := parseFlags()
+	if cfg.ShowVersion {
+		fmt.Println(versionString())
+		return 0
+	}
 	totalStart := time.Now()
 	totalCPUStart, _ := profile.ProcessCPU()
 
@@ -191,6 +196,7 @@ func parseFlags() Config {
 	flag.BoolVar(&c.Strict, "strict", false, "任一文件失败即返回非零退出码（默认 best-effort）")
 	flag.BoolVar(&c.Profile, "profile", true, "采集阶段/子步骤/文件级耗时与 CPU、IO 指标（默认开启，-profile=false 可关闭）")
 	flag.StringVar(&c.Exclude, "exclude", "", "排除文件/目录的正则（匹配相对源码根的 '/' 路径）")
+	flag.BoolVar(&c.ShowVersion, "version", false, "输出构建版本并退出")
 	flag.Parse()
 	return c
 }

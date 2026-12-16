@@ -1,5 +1,10 @@
 # Arch-Lens-Dep-Analyzer
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/CodMac/arch-lens-dep-analyzer)](go.mod)
+[![Latest Release](https://img.shields.io/github/v/release/CodMac/arch-lens-dep-analyzer?sort=semver)](https://github.com/CodMac/arch-lens-dep-analyzer/releases)
+[![CI](https://github.com/CodMac/arch-lens-dep-analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/CodMac/arch-lens-dep-analyzer/actions/workflows/ci.yml)
+
 **Arch-Lens-Dep-Analyzer** 是一款基于 **tree-sitter** 的多语言静态架构依赖分析引擎。它读取源码文件，解析出代码元素（类、方法、字段、变量等）及其之间的依赖关系（调用、创建、使用、赋值、继承、实现、泛型、闭包捕获等），以 JSONL 形式输出，用于架构可视化、依赖审计与演化追踪。
 
 当前已支持 **Java** 与 **C/C++** 两类语言实现（C 与 C++ 共用同一套 SPI 链），设计文档位于 [docs/](docs/overview.md)，含架构、数据模型、流水线、动作解析、测试体系与语言扩展等专题。
@@ -80,9 +85,29 @@ Collector → Binder → Extractor → Linker → NoiseFilter
 
 ## 快速开始
 
-### 编译 (Build)
+### 环境要求
 
-Arch-Lens-Dep-Analyzer 依赖 `tree-sitter` 动态库，编译前请确保环境已配置相关依赖：
+- **Go 1.25.2+**（见 `go.mod`）
+- **CGO 开启**：`CGO_ENABLED=1`
+- **C 编译器**：tree-sitter 通过 cgo 编译内置 C 源码，无需单独安装 tree-sitter 动态库
+  - Linux：`gcc` / `cc`
+  - macOS：Xcode Command Line Tools
+  - Windows：mingw-w64（如 MSYS2 的 `mingw-w64-x86_64-gcc`），并确保 `gcc` 在 `PATH` 中
+
+### 安装
+
+#### 方式一：预编译二进制（推荐）
+
+从 [Releases](https://github.com/CodMac/arch-lens-dep-analyzer/releases) 下载对应平台的压缩包，解压后直接运行；使用随包的 `checksums.txt` 校验完整性。
+
+#### 方式二：`go install`
+
+```bash
+CGO_ENABLED=1 go install github.com/CodMac/arch-lens-dep-analyzer/cmd/analyzer@latest
+# 安装后的二进制名为 analyzer
+```
+
+#### 方式三：源码构建
 
 ```bash
 # 克隆项目
@@ -93,8 +118,17 @@ cd arch-lens-dep-analyzer
 go mod download
 
 # 编译 CLI 工具
-CGO_ENABLED=1 go build -o arch-lens-dep-analyzer .
+CGO_ENABLED=1 go build -o arch-lens-dep-analyzer ./cmd/analyzer
 ```
+
+查看构建版本：
+
+```bash
+./arch-lens-dep-analyzer -version
+# arch-lens-dep-analyzer v0.1.0 (commit abc1234, built 2026-12-16T00:00:00Z)
+```
+
+发布构建通过 `-ldflags -X` 注入 `version` / `commit` / `date`，详见 [RELEASING.md](RELEASING.md)。
 
 ### 基础使用 (Usage)
 
@@ -148,6 +182,7 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 | `-out-dir` | `<源码根>/.archlen` | 输出根目录（其下自动创建 `result/profile/summary`） |
 | `-strict` | `false` | 任一文件失败即返回非零退出码；默认 best-effort（跳过失败文件继续分析） |
 | `-profile` | `false` | 采集阶段/子步骤/文件级耗时与 CPU、IO 指标，输出到 summary 与 `profile_files.jsonl` |
+| `-version` | `false` | 输出构建版本（version / commit / date）并退出 |
 
 ---
 
@@ -167,6 +202,8 @@ Arch-Lens-Dep-Analyzer 提供命令行接口，支持多种输出格式和过滤
 | [testing.md](docs/testing.md) | 测试体系：三层单测 + 黄金回归集 |
 | [performance.md](docs/performance.md) | 耗时统计：分阶段/子步骤/文件级指标与判读方法 |
 | [qn-format.md](docs/qn-format.md) | QN 格式规范：各元素 QN 形态、消歧规则、边界情况 |
+| [RELEASING.md](RELEASING.md) | 发版流程：SemVer、质量门禁、发布物流水线、打 Tag 与发布后验证 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录（Keep a Changelog） |
 
 ---
 
@@ -195,8 +232,13 @@ go test ./x/cpp/test -run TestE2EGolden -update
 
 ---
 
+## 版本与兼容性
+
+版本遵循 [Semantic Versioning](https://semver.org/)。`docs/qn-format.md` 与输出中的 `schema_version` 属于对外契约，破坏性变更会提升主版本号。变更记录见 [CHANGELOG.md](CHANGELOG.md)，完整发布流程见 [RELEASING.md](RELEASING.md)。
+
 ## 贡献与许可
 
 * 欢迎提交 PR 增加新语言支持（如 Go, Python），接入步骤见 [language-extension.md](docs/language-extension.md)。
-* 如果你发现特定 Java 语法糖或 C/C++ 语法结构未能解析，请提交 Issue 并附带代码片段。
-* 本项目基于 **MIT License** 开源。
+* 贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+* 如果你发现特定 Java 语法糖或 C/C++ 语法结构未能解析，请提交 Issue 并附带代码片段；安全问题请按 [SECURITY.md](SECURITY.md) 私密报告。
+* 本项目基于 [MIT License](LICENSE) 开源，Copyright (c) 2026 CodMac。

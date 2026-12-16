@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题（私密报告）
+    url: https://github.com/CodMac/arch-lens-dep-analyzer/security/advisories/new
+    about: 请勿通过公开 Issue 报告漏洞
+  - name: 文档
+    url: https://github.com/CodMac/arch-lens-dep-analyzer/tree/main/docs
+    about: 架构、数据模型、语言能力边界与测试说明
+  - name: 发布流程
+    url: https://github.com/CodMac/arch-lens-dep-analyzer/blob/main/RELEASING.md
+    about: 版本、发布物与发版检查清单

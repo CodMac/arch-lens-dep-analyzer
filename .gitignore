@@ -1,11 +1,23 @@
 .idea
 *.ast
 *.ast.format
-*.txt
+
+# 本地工具/临时产物
 /.cac
 /.codegraph
 /.run
 /.temptool/
 /.patchs/
+
+# 构建与发布产物
+/dist/
+/arch-lens-dep-analyzer
+/arch-lens-dep-analyzer.exe
+/analyzer
+/analyzer.exe
+*.test
+coverage.out
+
+# e2e 黄金快照：仅本地刷新，不随功能/修复提交（由维护者在发版前统一更新）
 /x/java/testdata/e2e/
 /x/cpp/testdata/e2e/
