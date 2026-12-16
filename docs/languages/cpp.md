@@ -384,8 +384,13 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空；
   - 函数式属性宏调用（展开体为空/纯属性，如 `CASABLANCA_DEPRECATED("..." "...")`）整段置空，**右括号跨行时**在整段源码上配平括号，避免属性宏残留在返回类型前劈裂整个 class（否则 `template<...> class X` 的 `class` 被吞进 ERROR，成员被上提为命名空间级函数）；
   - 行尾形如 `NAME(...)` 的函数式宏调用，若下一非空白字符是 `:`（构造器成员初始化列表），说明它是**声明符**（名称恰好形如宏名，如 `EXTENDED_OVERLAPPED(...)`），不置空，否则声明符被抹掉、`:` 成为悬空 ERROR；
-  - 行首对象式宏只有当其展开体为空/纯属性、或该宏在本文件不可见（按宏名形态兜底）时才置空；已知且展开体是真实类型/值的宏（`#define __int64 long long`）保留，避免返回类型被误当可见性宏抹掉。属性对象宏的递归判定支持多级别名（`#define A` / `#define B A`），并内置常见平台调用约定（`CALLBACK`/`WINAPI`/`APIENTRY` 等）；宏展开体为 `throw()` 的动态异常规范也按纯属性处理。
+  - 行首对象式宏只有当其展开体为空/纯属性、或该宏在本文件不可见（按宏名形态兜底）时才置空；已知且展开体是真实类型/值的宏（`#define __int64 long long`）保留，避免返回类型被误当可见性宏抹掉。属性对象宏的递归判定支持多级别名（`#define A` / `#define B A`），并内置常见平台调用约定（`CALLBACK`/`WINAPI`/`APIENTRY` 等）；宏展开体为 `throw()` 的动态异常规范也按纯属性处理。函数式属性宏的展开体若以标准属性 `[[...]]` 开头（如 `ABSL_DEPRECATE_AND_INLINE()` → `[[deprecated]] ABSL_REFACTOR_INLINE`），剥离属性块后递归判定其余别名是否为属性对象宏；
+  - 多行函数式宏调用后接成员访问（`ABSL_FLAG(...)\n    .OnUpdate(...)`）时**不置空**：它是表达式链的一部分，置空会让 `.OnUpdate` 成为悬空 ERROR。
 5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；实参列表允许跨行（`TYPED_TEST(Suite,\n    Name) {`），括号在整个源码中配对，改写保留原区间换行（落在合成声明内部的换行移到声明之后），避免投影合并行影响 `//` 注释与行结构。字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。合成函数位于命名空间作用域，但 Resolver 将其函数体中的 `this` 绑定到同名测试套件类（见 §4 接收者形态表 `this->` 行）。类型参数化测试宏（`TYPED_TEST`/`TYPED_TEST_P`）的合成函数额外记录 `cpp.template.params=<typename TypeParam>`，使测试体中的 `TypeParam` 按 fixture 类型参数处理：函数式转换 `TypeParam(x)` 不产外部 CALL，局部变量/模板实参中的 `TypeParam` 不产 TYPE_ARG。
+
+`normalizeSyntaxKeywords` 处理少量 tree-sitter-cpp 不接受、语义上可安全剔除的语言形态（全部等长）：`extern template ...` 显式实例化声明置空 `extern`（按 `template_instantiation` 解析，不产新元素）；`using typename Base::x;` 置空 `typename`；GCC `__restrict`/`__restrict__` 置空；标准属性 `[[...]]` 整段置空；`(min)()`/`(max)()`/`(lowest)()`（规避 Windows min/max 宏的括号声明符）去掉名字两侧括号；形参默认值 `= {}` 改写为 `= 0 `；无名指针形参默认值 `X<...>* = nullptr` 置空 `*`。`normalizeTemplateParamSyntax` 另行处理模板形参默认值：`EnableIf<...>* = nullptr` 的 `*`、`class P = T*` 末尾 `*`、`class P = const T` 前导 `const/volatile`、`typename C = void()` 的 `()` 均等长置空。模板形参不进入 QN，Mores 从原始源码按字节区间取文本，故这些改写不影响产出。
+
+Collector 另有一处兜底：函数体内的 `obj.method() = 0;` / `mutable_size() = 0;` 会被 tree-sitter 解析成无函数体、无返回类型的 `function_definition` + `pure_virtual_clause`（与纯虚声明同形）。真实纯虚声明在类体内是 `field_declaration`，故 Collector 跳过「无 body / 无 type / 含 `pure_virtual_clause`」的 function_definition，避免产出 `outer()::method()` 这类伪函数元素。
 
 另有一处针对枚举的等长归一化：匿名枚举 + 非内置底层类型（`enum : interval_type { ... }`）tree-sitter 只接受内置类型作底层类型，否则把 `:` 解析成 ERROR 并把底层类型填进枚举名。`normalizeAnonymousEnumBase` 置空 `: TYPE` 保留 `enum { ... }`（匿名枚举常量挂当前容器；该形态的底层类型未单独建模）。Collector 另有兜底：若 `enum` 与 name 字段文本之间存在 `:`，判定 name 是底层类型而非枚举名，按匿名枚举处理，避免产出与 typedef 同名的伪 ENUM。
 

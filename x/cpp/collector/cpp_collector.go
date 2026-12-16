@@ -1112,6 +1112,14 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 	src := *fCtx.SourceBytes()
 	switch node.Kind() {
 	case "function_definition":
+		// `obj.method() = 0;` / `mutable_size() = 0;` 位于函数体内时，tree-sitter
+		// 会把「调用 + 赋 0」误解析成无体、无返回类型的 function_definition +
+		// pure_virtual_clause（与纯虚声明同形）。真实纯虚声明是类体内的
+		// field_declaration，不会走到这里；整节点跳过，避免产出
+		// `outer()::method()` 这类伪函数元素。
+		if node.ChildByFieldName("body") == nil && node.ChildByFieldName("type") == nil && hasChildKind(node, "pure_virtual_clause") {
+			return nil, ""
+		}
 		decl := node.ChildByFieldName("declarator")
 		name, _ := declaratorFullName(decl, src)
 		kind := model.Function

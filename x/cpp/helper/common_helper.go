@@ -102,6 +102,10 @@ func StripTemplateArgs(s string) string {
 		case '<':
 			depth++
 		case '>':
+			// `>=` 是比较运算符而非模板右括号（如 enable_if_t<(N >= 0)>）。
+			if i+1 < len(s) && s[i+1] == '=' {
+				continue
+			}
 			depth--
 			if depth == 0 {
 				return strings.TrimSpace(s[:start])
@@ -128,6 +132,13 @@ func StripTemplateArgsKeepSuffix(s string) string {
 		case '<':
 			depth++
 		case '>':
+			// `>=` 是比较运算符而非模板右括号（如 enable_if_t<(N >= 0)>）。
+			if i+1 < len(s) && s[i+1] == '=' {
+				if depth == 0 {
+					sb.WriteByte(s[i])
+				}
+				continue
+			}
 			if depth > 0 {
 				depth--
 			} else {

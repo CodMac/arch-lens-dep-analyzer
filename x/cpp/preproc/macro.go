@@ -378,6 +378,11 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	// 置空 `: T` 保留 `enum { ... }`，既消除 ERROR 又不丢结构。
 	normalizeAnonymousEnumBase(out, src)
 
+	// 语言层面的少量关键字/声明形态，tree-sitter-cpp 不接受但语义上可从语法
+	// 中安全剔除（等长置空或等价改写），避免整段声明退化为 ERROR。
+	normalizeSyntaxKeywords(out, src)
+	normalizeTemplateParamSyntax(out, src)
+
 	// 0) 已知「空展开/纯属性」对象式宏：展开后不产生任何语法，直接置空最安全，
 	//    与出现位置无关。覆盖行首可见性宏、行中属性宏、参数尾注解宏等全部形态。
 	blankAttributeObjectMacros(out, src, table)
@@ -435,6 +440,391 @@ func normalizeAnonymousEnumBase(out, src []byte) {
 		}
 		blankRange(out, colon, loc[3])
 	}
+}
+
+// parenthesizedNameWords 是常被 Windows min/max 宏污染、因而用括号包裹函数名
+// 规避的成员函数名（`result_type(min)() const`）。括号对 tree-sitter 而言是
+// 「返回函数类型的函数声明」歧义，去掉括号语义不变。
+var parenthesizedNameWords = map[string]bool{"min": true, "max": true, "lowest": true}
+
+// normalizeSyntaxKeywords 等长处理 tree-sitter-cpp 不接受、但可从语法中安全
+// 剔除的少量语言形态：
+//   - `extern template ...`（显式实例化声明）：置空 `extern`；
+//   - `using typename Base::x;`：置空 `typename`（置空后仍是合法 using 声明）；
+//   - GCC 的 `__restrict` / `__restrict__` 限定符：直接置空；
+//   - `(min)()` / `(max)()` / `(lowest)()`：去掉名字两侧括号（调用表达式等价）；
+//   - 形参默认值 `= {}`：改写为 `= 0 `（语法等价，避免被解析成变量声明）。
+func normalizeSyntaxKeywords(out, src []byte) {
+	pos := 0
+	inDirective := false
+	inBlock := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		line := src[pos:eol]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
+		i := 0
+		if inBlock {
+			if j := bytes.Index(line, []byte("*/")); j >= 0 {
+				inBlock = false
+				i = j + 2
+			} else {
+				pos = eol + 1
+				continue
+			}
+		}
+		for i < len(line) {
+			c := line[i]
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			if c == '/' && i+1 < len(line) && line[i+1] == '*' {
+				if j := bytes.Index(line[i+2:], []byte("*/")); j >= 0 {
+					i = i + 2 + j + 2
+					continue
+				}
+				inBlock = true
+				break
+			}
+			if c == '"' || c == '\'' {
+				quote := c
+				i++
+				for i < len(line) {
+					if line[i] == '\\' {
+						i += 2
+						continue
+					}
+					if line[i] == quote {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			if c == '[' && i+1 < len(line) && line[i+1] == '[' {
+				// 标准属性 [[...]]：语义上可忽略，tree-sitter 在类头、形参名
+				// 之后等位置未必接受（`class [[nodiscard]] X`、`Args... a
+				// [[maybe_unused]]`），整段等长置空最稳。
+				if rel := bytes.Index(line[i+2:], []byte("]]")); rel >= 0 {
+					blankRange(out, pos+i, pos+i+2+rel+2)
+					i = i + 2 + rel + 2
+					continue
+				}
+				i++
+				continue
+			}
+			if c == '(' {
+				j := i + 1
+				s := j
+				for j < len(line) && isIdentChar(line[j]) {
+					j++
+				}
+				name := string(line[s:j])
+				if parenthesizedNameWords[name] && j < len(line) && line[j] == ')' {
+					k := j + 1
+					for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+						k++
+					}
+					if k < len(line) && line[k] == '(' {
+						blankRange(out, pos+i, pos+i+1)
+						blankRange(out, pos+j, pos+j+1)
+						i = k
+						continue
+					}
+				}
+				i++
+				continue
+			}
+			if c == '*' {
+				// 无名指针形参的默认值 `X<...>* = nullptr`：tree-sitter 在
+				// `Type<...>*` 后接 `=` 时把 `*` 解析成 ERROR，置空后语法等价。
+				j := i + 1
+				for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+					j++
+				}
+				if j > i+1 && j < len(line) && line[j] == '=' {
+					blankRange(out, pos+i, pos+i+1)
+					i = j
+					continue
+				}
+				i++
+				continue
+			}
+			if c == '=' {
+				j := i + 1
+				for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+					j++
+				}
+				if j+1 < len(line) && line[j] == '{' && line[j+1] == '}' {
+					k := j + 2
+					for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+						k++
+					}
+					if k < len(line) && (line[k] == ',' || line[k] == ')') {
+						blankRange(out, pos+j, pos+j+2)
+						out[pos+j] = '0'
+						i = k
+						continue
+					}
+				}
+				i++
+				continue
+			}
+			if !isIdentChar(c) {
+				i++
+				continue
+			}
+			s := i
+			for i < len(line) && isIdentChar(line[i]) {
+				i++
+			}
+			switch string(line[s:i]) {
+			case "__restrict", "__restrict__":
+				blankRange(out, pos+s, pos+i)
+			case "extern":
+				if j, k := nextWord(line, i); string(line[j:k]) == "template" {
+					blankRange(out, pos+s, pos+i)
+				}
+			case "using":
+				if j, k := nextWord(line, i); string(line[j:k]) == "typename" {
+					blankRange(out, pos+j, pos+k)
+				}
+			case "typename":
+				// 表达式中的 `typename T::size_type{0}`：tree-sitter 不接受
+				// 带 typename 的花括号初始化，去掉 typename 后按普通限定名解析。
+				// 只有限定名后直接跟 `{`（其间无 `(`/`;`/`,`）时才处理。
+				j := i
+				for j < len(line) {
+					c := line[j]
+					if isIdentChar(c) || c == ':' || c == '<' || c == '>' || c == ' ' || c == '\t' {
+						j++
+						continue
+					}
+					if c == '{' {
+						blankRange(out, pos+s, pos+i)
+					}
+					break
+				}
+			}
+		}
+		pos = eol + 1
+	}
+}
+
+// normalizeTemplateParamSyntax 等长处理 tree-sitter-cpp 在模板形参上不接受、
+// 但只影响形参默认值/指针写法的形态：
+//   - 非类型形参的指针写法 `EnableIf<...>* = nullptr`：置空 `*`；
+//   - 类型形参默认值为指针 `class P = std::remove_pointer_t<T>*`：置空末尾 `*`；
+//   - 类型形参默认值为函数类型 `typename C = void()`：置空 `()`。
+//
+// 模板形参不进入 QN，Mores 从原始源码按字节区间取文本，因此这里只改解析用
+// 副本，不影响产出。
+func normalizeTemplateParamSyntax(out, src []byte) {
+	for i := 0; i < len(src); {
+		switch {
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
+			i += 2
+			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				i++
+			}
+			i += 2
+			if i > len(src) {
+				i = len(src)
+			}
+		case src[i] == '"' || src[i] == '\'':
+			quote := src[i]
+			i++
+			for i < len(src) {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == quote {
+					i++
+					break
+				}
+				i++
+			}
+		case src[i] == '#' && (i == 0 || src[i-1] == '\n'):
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+		case src[i] == 't' && hasWordAt(src, i, "template") && (i == 0 || !isIdentChar(src[i-1])):
+			j := i + len("template")
+			for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') {
+				j++
+			}
+			if j < len(src) && src[j] == '<' {
+				if end, ok := angleListEnd(src, j); ok {
+					normalizeTemplateSegments(out, src, j+1, end-1)
+					i = end
+					continue
+				}
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+}
+
+// angleListEnd 返回从 `<` 开始配平的右括号后一位；括号/方括号内的 `<`/`>` 不计。
+func angleListEnd(src []byte, open int) (int, bool) {
+	depth, paren, bracket := 0, 0, 0
+	for i := open; i < len(src); i++ {
+		switch src[i] {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			if paren == 0 && bracket == 0 {
+				depth++
+			}
+		case '>':
+			if paren == 0 && bracket == 0 {
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// normalizeTemplateSegments 对逗号分隔的模板形参逐个应用默认值/指针改写。
+func normalizeTemplateSegments(out, src []byte, lo, hi int) {
+	depth, paren, start := 0, 0, lo
+	apply := func(a, b int) {
+		for a < b && (src[a] == ' ' || src[a] == '\t' || src[a] == '\r' || src[a] == '\n') {
+			a++
+		}
+		for b > a && (src[b-1] == ' ' || src[b-1] == '\t' || src[b-1] == '\r' || src[b-1] == '\n') {
+			b--
+		}
+		eq := -1
+		d, p := 0, 0
+		for i := a; i < b; i++ {
+			switch src[i] {
+			case '<':
+				if p == 0 {
+					d++
+				}
+			case '>':
+				if p == 0 {
+					d--
+				}
+			case '(':
+				p++
+			case ')':
+				if p > 0 {
+					p--
+				}
+			case '=':
+				if d == 0 && p == 0 {
+					eq = i
+				}
+			}
+		}
+		if eq < 0 {
+			return
+		}
+		// `Type* = ...`：非类型形参的指针写法。
+		k := eq - 1
+		for k >= a && (src[k] == ' ' || src[k] == '\t') {
+			k--
+		}
+		if k >= a && src[k] == '*' {
+			blankRange(out, k, k+1)
+		}
+		// `= Type*` 与 `= void()`：默认值末尾的指针/函数类型。
+		j := eq + 1
+		for j < b && (src[j] == ' ' || src[j] == '\t') {
+			j++
+		}
+		for _, kw := range []string{"const", "volatile"} {
+			if hasWordAt(src, j, kw) {
+				blankRange(out, j, j+len(kw))
+				j += len(kw)
+				for j < b && (src[j] == ' ' || src[j] == '\t') {
+					j++
+				}
+				break
+			}
+		}
+		e := b
+		if e > j && src[e-1] == '*' {
+			blankRange(out, e-1, e)
+		} else if e-j >= len("void()") && hasWordAt(src[e-len("void()"):e], 0, "void()") {
+			blankRange(out, e-2, e)
+		}
+	}
+	for i := lo; i < hi; i++ {
+		switch src[i] {
+		case '<':
+			if paren == 0 {
+				depth++
+			}
+		case '>':
+			if paren == 0 {
+				depth--
+			}
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case ',':
+			if depth == 0 && paren == 0 {
+				apply(start, i)
+				start = i + 1
+			}
+		}
+	}
+	apply(start, hi)
+}
+
+// hasWordAt 判断 src[i:] 是否以 word 开头且后接非标识符字符。
+func hasWordAt(src []byte, i int, word string) bool {
+	if i < 0 || i+len(word) > len(src) || string(src[i:i+len(word)]) != word {
+		return false
+	}
+	return i+len(word) == len(src) || !isIdentChar(src[i+len(word)])
+}
+
+// nextWord 返回 i 处起跳过空白后的下一个标识符区间；无标识符时返回 i,i。
+func nextWord(line []byte, i int) (int, int) {
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	s := i
+	for i < len(line) && isIdentChar(line[i]) {
+		i++
+	}
+	return s, i
 }
 
 // macroTable 汇总「单文件启发式 + 翻译单元宏表 + 项目级并集」，供各处归一化
@@ -586,6 +976,24 @@ func (t *macroTable) attrBody(name string, visiting map[string]bool) bool {
 	visiting[name] = true
 	defer delete(visiting, name)
 	b := strings.TrimSpace(info.Body)
+	// 展开体以标准属性 `[[...]]` 开头（如 ABSL_DEPRECATE_AND_INLINE →
+	// `[[deprecated]] ABSL_REFACTOR_INLINE`）：剥掉属性块后，剩余若是
+	// 属性对象宏别名（ABSL_REFACTOR_INLINE → inline）也视为纯属性。
+	if b != "" && !isAttributeBody(b) {
+		for strings.HasPrefix(b, "[[") {
+			j := strings.Index(b, "]]")
+			if j < 0 {
+				break
+			}
+			b = strings.TrimSpace(b[j+2:])
+		}
+		if b == "" {
+			return true
+		}
+		if isSimpleIdentifier(b) && t.attributeObject(b, visiting) {
+			return true
+		}
+	}
 	if b == "" || isAttributeBody(b) {
 		return true
 	}
@@ -1358,6 +1766,15 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		if k < len(src) && src[k] == ':' {
 			return
 		}
+	}
+	// 宏调用后接成员访问（`ABSL_FLAG(...)\n    .OnUpdate(...)`）：它是表达式
+	// 链的一部分，不是独立声明式宏语句，置空会让 `.OnUpdate` 成为悬空 ERROR。
+	k := end
+	for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+		k++
+	}
+	if k < len(src) && (src[k] == '.' || (src[k] == '-' && k+1 < len(src) && src[k+1] == '>')) {
+		return
 	}
 	blankRange(out, s, end)
 }
