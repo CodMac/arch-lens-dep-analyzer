@@ -18,6 +18,14 @@ func GetNodeContent(n coreast.Node, src []byte) string {
 	return n.Utf8Text(src)
 }
 
+// IsCommentKind 判断节点是否为注释（line_comment / block_comment）。
+// tree-sitter 把注释作为具名「extra」节点插入语法树，遍历 formal_parameters、
+// class_body 等的 NamedChild 时若不过滤，会把注释误当成声明（如参数列表内
+// 的行注释被当成一个参数）。
+func IsCommentKind(kind string) bool {
+	return kind == "line_comment" || kind == "block_comment"
+}
+
 // FindNearestKind 自 n 起向上查找第一个匹配 kind 的祖先节点（含自身），
 // 遇到语句边界或 class_body 即停。
 func FindNearestKind(n coreast.Node, kinds ...string) coreast.Node {

@@ -2259,3 +2259,105 @@ func resolveSuitePaths(t *testing.T, rels ...string) []string {
 	}
 	return files
 }
+
+// TestExtractorStaticImportFieldVsTypeImport 回归「import static 字段遮蔽同名类型 import」：
+// 源同时存在 `import java.net.URL;`（类型导入）与
+// `import static ...Document.URL;`（静态字段导入，Kind=Constant）。
+// 修复前类型兜底取首个 import（可能是静态字段），导致类型位置 URL 被错绑到字段。
+//
+// 断言：
+//  1. 构造器参数类型 -> java.net.URL（类型导入），而非静态字段 Document.URL；
+//  2. url() 返回类型 -> java.net.URL；
+//  3. 值位置裸名 URL -> USE 内部字段 Document.URL（Field）。
+//
+// 参考真实案例 langchain4j ClassPathSource。
+func TestExtractorStaticImportFieldVsTypeImport(t *testing.T) {
+	paths := resolveSuitePaths(t, "static_import_field")
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		ctorQN      = "com.example.rel.static_import_field.ClassPathSource.ClassPathSource(URL,ClassLoader)"
+		urlMethodQN = "com.example.rel.static_import_field.ClassPathSource.url()"
+		fieldQN     = "com.example.rel.static_import_field.Document.URL"
+	)
+
+	// 1. 构造器参数类型必须解析为类型导入 java.net.URL，而非同名静态字段。
+	AssertMores(t, gc, ctorQN, constants.MethodParametersWithQN,
+		[]string{"java.net.URL", "ClassLoader"})
+	if elem := AssertDef(t, gc, ctorQN, model.Method); elem != nil {
+		if qns, ok := elem.GetMores()[constants.MethodParametersWithQN].([]string); ok {
+			for _, qn := range qns {
+				if qn == fieldQN {
+					t.Errorf("构造器参数类型被静态字段污染: %v", qns)
+					break
+				}
+			}
+		}
+	}
+
+	// 2. 返回类型必须解析为类型导入 java.net.URL。
+	AssertMores(t, gc, urlMethodQN, constants.MethodReturnTypeWithQN, "java.net.URL")
+
+	// 3. 值位置裸名 URL -> USE 内部静态导入字段 Document.URL。
+	useField := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Use || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == ctorQN &&
+			r.Target.QualifiedName == fieldQN && r.Target.Kind == model.Field
+	})
+	if useField == nil {
+		t.Errorf("USE %s -> %s (FIELD) 未找到：值位置裸名 URL 应解析为静态导入字段", ctorQN, fieldQN)
+	}
+
+	// 负面：值位置 USE 不得指向外部类型 java.net.URL（回归旧行为：被类型导入抢占）。
+	if bad := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Use || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == ctorQN &&
+			r.Target.QualifiedName == "java.net.URL" && r.Target.IsFormExternal
+	}); bad != nil {
+		t.Errorf("USE %s -> java.net.URL (external) 不应出现：值位置应命中静态字段", ctorQN)
+	}
+}
+
+// TestExtractorStaticImportedMethodCall 回归「裸名调用静态导入方法应产出 CALL」：
+// `import static ...ValidationUtils.ensureNotBlank;` 后，无 receiver 的
+// `ensureNotBlank(text, "text")` 应解析为内部方法并产出 CALL（此前丢失）。
+//
+// 参考真实案例 langchain4j EmbeddingParameter 紧凑构造器。
+func TestExtractorStaticImportedMethodCall(t *testing.T) {
+	paths := resolveSuitePaths(t, "static_import_method")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		ctorQN   = "com.example.rel.static_import_method.EmbeddingParameter.EmbeddingParameter(String)"
+		methodQN = "com.example.rel.static_import_method.ValidationUtils.ensureNotBlank(String,String)"
+	)
+
+	call := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Call || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == ctorQN &&
+			r.Target.QualifiedName == methodQN &&
+			r.Target.Kind == model.Method && !r.Target.IsFormExternal
+	})
+	if call == nil {
+		t.Errorf("CALL %s -> %s (内部 Method) 未找到：静态导入方法裸名调用应产出 CALL",
+			ctorQN, methodQN)
+	}
+
+	// 负面：不得退化为同名的外部调用。
+	if bad := findRel(rels, func(r *model.DependencyRelation) bool {
+		if r.Type != model.Call || r.Source == nil || r.Target == nil {
+			return false
+		}
+		return r.Source.QualifiedName == ctorQN &&
+			r.Target.QualifiedName != methodQN && r.Target.IsFormExternal &&
+			strings.Contains(r.Target.QualifiedName, "ensureNotBlank")
+	}); bad != nil {
+		t.Errorf("CALL %s -> %s 不应退化为外部调用", ctorQN, bad.Target.QualifiedName)
+	}
+}

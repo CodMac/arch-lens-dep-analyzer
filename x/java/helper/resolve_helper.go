@@ -47,6 +47,14 @@ func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) [
 			if def, defOK := gc.FindByQualifiedName(imp.RawImportPath); defOK {
 				return []*core.DefinitionEntry{def}
 			}
+			// 静态导入的方法：import 路径不带参数列表（如 `...ValidationUtils.ensureNotBlank`），
+			// 而方法 QN 含 `(参数)`，精确查找必然 miss；改用「去参 QN」的重载候选索引命中，
+			// 否则裸名静态方法调用（`ensureNotBlank(x, "x")`）无法解析、CALL 丢失。
+			if imp.Kind == model.Constant {
+				if cands, ok := gc.FindOverloadCandidates(imp.RawImportPath); ok && len(cands) > 0 {
+					return cands
+				}
+			}
 		}
 		if found {
 			return nil
@@ -322,14 +330,35 @@ func ResolveTypeStrict(gc core.GlobalContext, fc core.FileContext, symbol string
 		return nil
 	}
 
+	// 外部兜底：优先选用「类型导入」而非「静态成员导入」。
+	// 同一短名可能同时被 `import java.net.URL`（类型，Kind=Class）与
+	// `import static a.b.Document.URL`（字段/常量，Kind=Constant）导入；类型位置上
+	// 裸名应解析为类型导入，绝不能取首个导入（可能是静态字段）导致把
+	// `URL url()` 的返回类型错绑到 Document.URL 字段。仅当无类型导入时
+	// 才退回首个非通配符导入（保留静态导入嵌套类型的历史兜底）。
 	qn, pkg := symbol, "<external>"
 	if imps, ok := fc.Imports()[symbol]; ok {
+		var chosen *core.ImportInfo
 		for _, imp := range imps {
 			if imp.BoolAttr(constants.ImportAttrIsWildcard) {
 				continue
 			}
-			qn, pkg = imp.RawImportPath, PkgOf(imp.RawImportPath)
-			break
+			if imp.Kind != model.Constant { // 类型导入（Class 等）
+				chosen = imp
+				break
+			}
+		}
+		if chosen == nil {
+			for _, imp := range imps {
+				if imp.BoolAttr(constants.ImportAttrIsWildcard) {
+					continue
+				}
+				chosen = imp
+				break
+			}
+		}
+		if chosen != nil {
+			qn, pkg = chosen.RawImportPath, PkgOf(chosen.RawImportPath)
 		}
 	}
 	return &model.CodeElement{Name: symbol, QualifiedName: qn, NamespaceQN: pkg, Kind: model.Class, IsFormExternal: true}

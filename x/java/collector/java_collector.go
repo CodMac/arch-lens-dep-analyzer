@@ -601,9 +601,15 @@ func (c *Collector) extractParameterTypesOnly(node coreast.Node, src *[]byte) st
 	}
 	var types []string
 	for i := 0; i < pNode.NamedChildCount(); i++ {
+		child := pNode.NamedChild(i)
+		// 跳过注释（tree-sitter 注释作为具名 extra 混入参数列表，否则会被
+		// 当成一个参数并让参数 QN 多出 `unknown`）。
+		if helper.IsCommentKind(child.Kind()) {
+			continue
+		}
 		// 剥泛型实参但保留数组/变长后缀：`Class<?>[]` -> `Class[]`、`Class<?>...` -> `Class...`。
 		// 用 Split("<")[0] 会丢掉 `>` 之后的 `[]`/`...`，把重载压成同一个 QN。
-		tStr := helper.StripGenericArgs(c.extractTypeString(pNode.NamedChild(i), src))
+		tStr := helper.StripGenericArgs(c.extractTypeString(child, src))
 		types = append(types, strings.TrimSpace(tStr))
 	}
 	return "(" + strings.Join(types, ",") + ")"

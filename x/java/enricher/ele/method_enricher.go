@@ -80,9 +80,15 @@ func (c *MethodEnricher) extractParameterList(node coreast.Node, src *[]byte) []
 
 	var params []string
 	for i := 0; i < pNode.NamedChildCount(); i++ {
+		child := pNode.NamedChild(i)
+		// 跳过注释（tree-sitter 注释作为具名 extra 混入参数列表，
+		// 否则参数列表内的行注释会被当成一个参数）。
+		if helper.IsCommentKind(child.Kind()) {
+			continue
+		}
 		// 剥离 type-use 注解（`byte @Nullable [] a` -> `byte [] a`），
 		// 否则注解会经 Binder 泄漏进参数 QN（E1），破坏重载解析。
-		params = append(params, helper.StripTypeUseAnnotations(helper.GetNodeContent(pNode.NamedChild(i), *src)))
+		params = append(params, helper.StripTypeUseAnnotations(helper.GetNodeContent(child, *src)))
 	}
 
 	return params

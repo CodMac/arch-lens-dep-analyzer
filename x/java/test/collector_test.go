@@ -1548,3 +1548,40 @@ func TestBinderParametersWithQN(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectorCommentInParameterList 回归「形参列表内的注释不得被当作参数」：
+// 缺陷：extractParameterList / extractParameterTypesOnly 把形参列表中的
+// line_comment 节点当作形参，产生多余参数条目，并污染构造器 QN（多出 unknown/空参数）。
+// 修复后跳过注释节点。
+//
+// 参考真实案例 langchain4j FunctionMapperTest.Customer 构造器。
+func TestCollectorCommentInParameterList(t *testing.T) {
+	paths := ResolvePaths(t, "collector/comment_param")
+	gc, _ := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		pkg      = "com.example.collector.comment_param"
+		ctorQN   = pkg + ".CommentParamCtor.CommentParamCtor(String,String)"
+		contamQN = pkg + ".CommentParamCtor.CommentParamCtor(String,String,String)"
+	)
+
+	// 1. 构造器 QN 只含两个形参类型，不得多出注释/unknown 参数。
+	AssertDef(t, gc, ctorQN, model.Method)
+	AssertNoDef(t, gc, contamQN)
+
+	// 2. parameters 仅含两个真实形参，不含注释条目。
+	AssertMores(t, gc, ctorQN, constants.MethodParameters, []string{"String a", "String b"})
+
+	// 3. parameters_with_qn 与 parameters 等长（长度 2）。
+	elem := AssertDef(t, gc, ctorQN, model.Method)
+	if elem == nil {
+		return
+	}
+	qns, ok := elem.GetMores()[constants.MethodParametersWithQN].([]string)
+	if !ok {
+		t.Fatalf("%s parameters_with_qn missing/ not []string", ctorQN)
+	}
+	if len(qns) != 2 {
+		t.Errorf("%s parameters_with_qn = %v (len=%d), want len=2", ctorQN, qns, len(qns))
+	}
+}

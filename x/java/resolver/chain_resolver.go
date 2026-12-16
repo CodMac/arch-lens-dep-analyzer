@@ -148,22 +148,24 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 	case HeadImplicitMethod:
 		// 无接收者的隐式方法调用（this.method()）。
 		cls := cr.currentClass(head.ASTNode)
-		if cls == nil {
-			return nil
-		}
-		mr := NewMemberResolver(cr.gc, cr.fc)
-		if resolved := mr.ResolveMethod(cls, head.Name, argCount, inferredTypes, false); resolved != nil {
-			return resolved
-		}
-		// 匿名类/局部类内未命中：沿词法外层类回溯解析。
-		// 例：匿名类 run() 内调用外部类方法 simpleMethod()，currentClass 返回匿名类，
-		// 本类/父类均无该方法，需回溯到外部类 CallRelationSuite 查找。
-		for outer := cr.outerClassOf(cls); outer != nil; outer = cr.outerClassOf(outer) {
-			if resolved := mr.ResolveMethod(outer, head.Name, argCount, inferredTypes, false); resolved != nil {
+		if cls != nil {
+			mr := NewMemberResolver(cr.gc, cr.fc)
+			if resolved := mr.ResolveMethod(cls, head.Name, argCount, inferredTypes, false); resolved != nil {
 				return resolved
 			}
+			// 匿名类/局部类内未命中：沿词法外层类回溯解析。
+			// 例：匿名类 run() 内调用外部类方法 simpleMethod()，currentClass 返回匿名类，
+			// 本类/父类均无该方法，需回溯到外部类 CallRelationSuite 查找。
+			for outer := cr.outerClassOf(cls); outer != nil; outer = cr.outerClassOf(outer) {
+				if resolved := mr.ResolveMethod(outer, head.Name, argCount, inferredTypes, false); resolved != nil {
+					return resolved
+				}
+			}
 		}
-		return nil
+		// 静态导入的方法：`import static a.b.C.foo;` 后的裸名调用 foo(...)。
+		// 本类/父类均无该方法时，按静态导入路径用「去参 QN」重载索引解析
+		// （import 路径不含参数列表，方法 QN 含 `(参数)`，精确查找会 miss）。
+		return cr.resolveStaticImportedMethod(head.Name)
 
 	case HeadIdent:
 		// 可能是变量、字段、类名。
@@ -478,6 +480,15 @@ func (cr *ChainResolver) resolveIdent(head ExpressionHead) *model.CodeElement {
 		if typeEle.Kind == model.Method {
 			return typeEle
 		}
+		// 静态导入的字段/常量引用（`import static a.b.Document.URL;` 后的裸名 URL）
+		// 在值位置是合法的字段使用。类型兜底经 PreciseResolve 命中该字段（Kind=Field），
+		// 但它既不是类型、也不属于当前类（不受静态上下文实例字段拦截），原先会被
+		// 归入「其余非类型命中」而拒绝，导致 USE 丢失。仅当存在同名的静态成员导入
+		// 且导入路径与该字段 QN 一致时放行，避免把无关同名字段误当合法引用。
+		if (typeEle.Kind == model.Field || typeEle.Kind == model.EnumConstant) &&
+			cr.isStaticImportTarget(symbol, typeEle) {
+			return typeEle
+		}
 		// 静态上下文拦截仅适用于：裸标识符引用（无显式 receiver 的字段访问）且
 		// 目标是当前类自身的实例字段（如静态方法内引用 instanceVar）。
 		// 链式调用（new Builder().name()）的 name 段属于 Builder 类，不受此拦截。
@@ -746,6 +757,52 @@ func (cr *ChainResolver) hasExplicitReceiver(node coreast.Node) bool {
 	case "field_access", "method_invocation", "method_reference":
 		nameNode := p.ChildByFieldName("name")
 		if nameNode != nil && nameNode.Equal(node) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveStaticImportedMethod 解析裸名调用的静态导入方法（`import static a.b.C.foo;`）。
+// import 路径不含参数列表，而方法 QN 含 `(参数)`，精确查找会 miss，故用「去参 QN」
+// 的重载候选索引命中；仅在存在对应静态导入时生效，避免把无导入的裸名误解析到
+// 同包/全局的同名方法。
+func (cr *ChainResolver) resolveStaticImportedMethod(symbol string) *model.CodeElement {
+	imps, ok := cr.fc.Imports()[symbol]
+	if !ok {
+		return nil
+	}
+	for _, imp := range imps {
+		if imp.BoolAttr(constants.ImportAttrIsWildcard) {
+			continue
+		}
+		if imp.Kind != model.Constant {
+			continue
+		}
+		if cands, ok := cr.gc.FindOverloadCandidates(imp.RawImportPath); ok && len(cands) > 0 {
+			return cands[0].Element
+		}
+	}
+	return nil
+}
+
+// isStaticImportTarget 判断 symbol 是否通过 `import static` 导入了 elem。
+// 值位置上的裸名字段引用（如 `import static a.b.Document.URL;` 后的 URL）
+// 依赖此判定：类型兜底经 PreciseResolve 命中该字段后，需确认它确实由静态导入引入，
+// 才允许作为合法字段使用返回，避免误放行无关的同名跨类字段。
+func (cr *ChainResolver) isStaticImportTarget(symbol string, elem *model.CodeElement) bool {
+	if elem == nil || elem.QualifiedName == "" {
+		return false
+	}
+	imps, ok := cr.fc.Imports()[symbol]
+	if !ok {
+		return false
+	}
+	for _, imp := range imps {
+		if imp.BoolAttr(constants.ImportAttrIsWildcard) {
+			continue
+		}
+		if imp.Kind == model.Constant && imp.RawImportPath == elem.QualifiedName {
 			return true
 		}
 	}
