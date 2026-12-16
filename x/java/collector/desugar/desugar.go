@@ -456,15 +456,41 @@ func (c *DeSugar) lombokGetterForField(elem *model.CodeElement, fieldEntry *core
 	}, elem.QualifiedName, node)
 }
 
+// lombokAccessorsChain 判断注解集合是否含 @Accessors(chain = true)。
+// chain=true 时 Lombok 生成的 setter 返回宿主类本身而非 void，链式调用
+// （`new X().setA(..).setB(..)`）的接收者类型才可继续解析。
+func lombokAccessorsChain(annotations []string) bool {
+	for _, a := range annotations {
+		if !strings.Contains(a, "Accessors") {
+			continue
+		}
+		i := strings.Index(a, "chain")
+		if i < 0 {
+			continue
+		}
+		rest := a[i+len("chain"):]
+		j := strings.Index(rest, "=")
+		if j < 0 {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(rest[j+1:]), "true") {
+			return true
+		}
+	}
+	return false
+}
+
 // lombokSetter 处理类级 @Setter：为每个非 static 非 final 字段生成 setter 方法。
 func (c *DeSugar) lombokSetter(elem *model.CodeElement, node coreast.Node, fCtx core.FileContext) {
+	chain := lombokAccessorsChain(elem.Extra.Annotations)
 	for _, fieldEntry := range c.extractClassFields(elem, fCtx) {
-		c.lombokSetterForField(elem, fieldEntry, false, node, fCtx)
+		c.lombokSetterForField(elem, fieldEntry, false, chain, node, fCtx)
 	}
 }
 
-// lombokSetterForField 为单个字段生成 setter。allowStatic 用于字段级 @Setter。
-func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core.DefinitionEntry, allowStatic bool, node coreast.Node, fCtx core.FileContext) {
+// lombokSetterForField 为单个字段生成 setter。allowStatic 用于字段级 @Setter；
+// chain 表示 class/field 级 @Accessors(chain = true)。
+func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core.DefinitionEntry, allowStatic, chain bool, node coreast.Node, fCtx core.FileContext) {
 	// 字段上的 @Setter(AccessLevel.NONE) 覆盖类级 @Setter。
 	if fieldEntry.Element.Extra != nil && hasLombokAccessNone(fieldEntry.Element.Extra.Annotations, "Setter") {
 		return
@@ -493,13 +519,23 @@ func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core
 
 	setterQN := c.resolver.BuildQualifiedName(elem.QualifiedName, setterName+"("+paramType+")")
 
+	// @Accessors(chain = true) 的 setter 返回宿主类（用于链式调用），否则返回 void。
+	// 返回类型用宿主类 QN，供 Binder 解析出 return_type_with_qn 后继续推导
+	// `setA(..).setB(..)` 的接收者类型；Signature 用简单类名保持可读性。
+	retType := "void"
+	retDisplay := "void"
+	if chain {
+		retType = elem.QualifiedName
+		retDisplay = elem.Name
+	}
+
 	addDef(fCtx, &model.CodeElement{
 		Kind:          model.Method,
 		Name:          setterName,
 		QualifiedName: setterQN,
 		Path:          fCtx.FilePath(),
 		Location:      elem.Location,
-		Signature:     fmt.Sprintf("public void %s(%s %s)", setterName, fieldType, fieldName),
+		Signature:     fmt.Sprintf("public %s %s(%s %s)", retDisplay, setterName, fieldType, fieldName),
 		Extra: &model.Extra{
 			Modifiers:   []string{"public"},
 			Annotations: make([]string, 0),
@@ -507,9 +543,9 @@ func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core
 				constants.MethodIsConstructor:     false,
 				constants.MethodIsLombokGenerated: true,
 				constants.LombokAnnotationType:    "Setter",
-				// Lombok setter 返回 void；缺失会导致方法无 return_type Mores
-				// （下游 RETURN 判空、展示层与方法契约不一致）。
-				constants.MethodReturnType: "void",
+				// 缺失会导致方法无 return_type Mores（下游 RETURN 判空、
+				// 展示层与方法契约不一致）。
+				constants.MethodReturnType: retType,
 				constants.MethodParameters: []string{fieldType + " " + fieldName},
 			},
 		},
@@ -536,7 +572,12 @@ func (c *DeSugar) DesugarLombokField(fieldEntry *core.DefinitionEntry, node core
 		c.lombokGetterForField(host.Element, fieldEntry, true, node, fCtx)
 	}
 	if setter {
-		c.lombokSetterForField(host.Element, fieldEntry, true, node, fCtx)
+		// 字段级 @Accessors 覆盖类级；缺省沿用宿主类的 chain 配置。
+		chain := lombokAccessorsChain(field.Extra.Annotations)
+		if !chain {
+			chain = lombokAccessorsChain(host.Element.Extra.Annotations)
+		}
+		c.lombokSetterForField(host.Element, fieldEntry, true, chain, node, fCtx)
 	}
 }
 

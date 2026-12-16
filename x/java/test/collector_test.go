@@ -1723,3 +1723,76 @@ func TestCollectorTypeUseAnnotation(t *testing.T) {
 	assertNoAt(annMemberQN, constants.MethodReturnType)
 	assertNoAt(annMemberQN, constants.MethodReturnTypeWithQN)
 }
+
+// =============================================================================
+// S7 Lombok：@Accessors(chain = true) 合成 setter 返回宿主类
+// =============================================================================
+
+// TestCollectorLombokAccessorsChain 回归「@Accessors(chain = true) 合成 setter 返回宿主类」：
+// 缺陷：此前 setter 一律合成 void，`new X().setA(..).setB(..)` 从第二个 setter 起接收者
+// 类型丢失，CALL 退化为外部并被过滤。
+// 修复后：类级/字段级 @Accessors(chain = true) 的 setter 返回宿主类 QN
+// （Signature 用简单类名），无 @Accessors 时仍为 void。
+//
+// 该断言依赖 Bind 阶段产出的 return_type_with_qn，故用 RunExtraction（含 Bind）。
+// 样例：x/java/testdata/collector/lombok_accessors/AccessorsChain.java
+func TestCollectorLombokAccessorsChain(t *testing.T) {
+	paths := ResolvePaths(t, "collector/lombok_accessors")
+	gc, _ := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		pkg     = "com.example.lombok.accessors"
+		chained = pkg + ".Chained"
+		control = pkg + ".NotChained"
+		fieldLv = pkg + ".FieldLevelChain"
+	)
+
+	// --- 类级 @Data @Accessors(chain = true)：setter 返回宿主类 QN ---
+	t.Run("ClassLevelChain", func(t *testing.T) {
+		cases := []struct {
+			qn    string
+			sig   string
+			param string
+		}{
+			{chained + ".setA(String)", "public Chained setA(String a)", "String a"},
+			{chained + ".setB(int)", "public Chained setB(int b)", "int b"},
+		}
+		for _, c := range cases {
+			AssertDef(t, gc, c.qn, model.Method)
+			AssertMores(t, gc, c.qn, constants.MethodIsLombokGenerated, true)
+			AssertMores(t, gc, c.qn, constants.LombokAnnotationType, "Setter")
+			AssertMores(t, gc, c.qn, constants.MethodParameters, []string{c.param})
+			// 返回类型为宿主类 QN（而非 void），Signature 使用简单类名。
+			AssertMores(t, gc, c.qn, constants.MethodReturnType, chained)
+			AssertMores(t, gc, c.qn, constants.MethodReturnTypeWithQN, chained)
+			AssertSig(t, gc, c.qn, "Chained")
+			AssertSig(t, gc, c.qn, c.sig)
+		}
+	})
+
+	// --- 对照：无 @Accessors 的 @Data 类，setter 返回 void ---
+	t.Run("ControlIsVoid", func(t *testing.T) {
+		for _, qn := range []string{
+			control + ".setA(String)",
+			control + ".setB(int)",
+		} {
+			AssertDef(t, gc, qn, model.Method)
+			AssertMores(t, gc, qn, constants.MethodIsLombokGenerated, true)
+			AssertMores(t, gc, qn, constants.MethodReturnType, "void")
+			AssertSig(t, gc, qn, "public void")
+		}
+	})
+
+	// --- 字段级 @Accessors：仅标注字段的 setter 返回宿主类，其余为 void ---
+	t.Run("FieldLevelOverride", func(t *testing.T) {
+		chainQN := fieldLv + ".setX(String)"
+		AssertDef(t, gc, chainQN, model.Method)
+		AssertMores(t, gc, chainQN, constants.MethodReturnType, fieldLv)
+		AssertMores(t, gc, chainQN, constants.MethodReturnTypeWithQN, fieldLv)
+		AssertSig(t, gc, chainQN, "FieldLevelChain")
+
+		voidQN := fieldLv + ".setY(int)"
+		AssertDef(t, gc, voidQN, model.Method)
+		AssertMores(t, gc, voidQN, constants.MethodReturnType, "void")
+	})
+}
