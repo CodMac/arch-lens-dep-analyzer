@@ -466,6 +466,18 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 	return rels
 }
 
+// isTypeDependencyTarget 判断 TYPE_ARG 目标是否为类型实体。
+// 宏语句（CGRAPH_FUNCTION_BEGIN）、枚举常量（Enum::LAZY）等非类型符号可能被
+// tree-sitter 当成类型名解析；它们不是类型依赖，不能产 TYPE_ARG。
+func isTypeDependencyTarget(k model.ElementKind) bool {
+	switch k {
+	case model.Class, model.Struct, model.Enum, model.Type,
+		model.Interface, model.Trait, model.AnonymousClass, model.AnonymousStruct:
+		return true
+	}
+	return false
+}
+
 // extractTypeArgRels 提取变量/字段的类型依赖（TypeArg）与模板实参。
 func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
@@ -523,7 +535,7 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 			target = e.resolveTypeAt(gc, fCtx, node, raw)
 		}
 	}
-	if target == nil || target.Kind == model.Primitive || target.Kind == model.Namespace {
+	if target == nil || !isTypeDependencyTarget(target.Kind) {
 		return nil
 	}
 	// 自引用（typedef struct X X;）不产关系。
@@ -553,8 +565,13 @@ func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.Global
 		if tparams[helper.BaseTypeName(arg)] {
 			continue
 		}
+		// 精确 QN 命中非类型元素（如枚举常量 Enum::LAZY）：不是类型依赖。
+		// resolveTypeAt 对未知限定名会退化成外部 CLASS，需先用符号表判定。
+		if sym := lookupAnySymbol(gc, fCtx, arg); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+			continue
+		}
 		at := e.resolveTypeAt(gc, fCtx, node, arg)
-		if at != nil && at.Kind != model.Primitive {
+		if at != nil && isTypeDependencyTarget(at.Kind) {
 			rels = append(rels, &model.DependencyRelation{
 				Type: model.TypeArg, Source: elem, Target: at,
 				Mores: map[string]interface{}{constants.RelRawText: arg},
@@ -563,6 +580,21 @@ func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.Global
 		rels = append(rels, e.extractTemplateArgRels(fCtx, gc, elem, node, arg, tparams)...)
 	}
 	return rels
+}
+
+// lookupAnySymbol 按精确 QN 查找任意元素（文件内优先，再查全局索引）。
+// 用于识别被当作类型实参的非类型符号（枚举常量/宏/变量等）。
+func lookupAnySymbol(gc core.GlobalContext, fCtx core.FileContext, qn string) *model.CodeElement {
+	if qn == "" {
+		return nil
+	}
+	if entry, ok := fCtx.FindByQualifiedName(qn); ok {
+		return entry.Element
+	}
+	if entry, ok := gc.FindByQualifiedName(qn); ok {
+		return entry.Element
+	}
+	return nil
 }
 
 // lookupTypeQN 按 QN 查找类型元素（含声明 kind 容忍）。
@@ -885,7 +917,7 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	// 函数式宏调用：解析器对未知调用会兜底为外部函数，故在外部兜底时改判宏。
 	// 宏不展开，但「使用了哪个宏」是真实依赖。
 	if target == nil || target.IsFormExternal {
-		if m := ac.lookupMacro(fn); m != nil {
+		if m := ac.lookupMacro(macroCallNameNode(fn)); m != nil {
 			ac.add(model.Use, source, m, fn, map[string]interface{}{
 				constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
 				constants.RelAstKind: "call_expression",
@@ -971,6 +1003,31 @@ func (ac *actionCtx) handleBinaryOp(node coreast.Node) {
 	})
 }
 
+// macroCallNameNode 提取成员式宏调用的宏名节点：链式调用 `obj.MACRO(args)`
+// 的函数位是 field_expression（`... .MACRO`），其 field 才是宏名；限定调用
+// `ns::MACRO(args)` 取末段标识符。其它形态原样返回。
+func macroCallNameNode(fn coreast.Node) coreast.Node {
+	if fn == nil {
+		return nil
+	}
+	switch fn.Kind() {
+	case "field_expression":
+		if f := fn.ChildByFieldName("field"); f != nil {
+			return f
+		}
+	case "qualified_identifier":
+		for i := fn.NamedChildCount() - 1; i >= 0; i-- {
+			if c := fn.NamedChild(i); c != nil {
+				switch c.Kind() {
+				case "identifier", "field_identifier", "type_identifier":
+					return c
+				}
+			}
+		}
+	}
+	return fn
+}
+
 // lookupMacro 按短名查找宏元素（本文件优先）。宏 QN 为裸宏名。
 func (ac *actionCtx) lookupMacro(node coreast.Node) *model.CodeElement {
 	if node == nil {
@@ -1040,7 +1097,7 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 			continue
 		}
 		target := ac.resolveTypeAt(arg, raw)
-		if target == nil || target.Kind == model.Primitive {
+		if target == nil || !isTypeDependencyTarget(target.Kind) {
 			continue
 		}
 		ac.add(model.TypeArg, source, target, arg, map[string]interface{}{

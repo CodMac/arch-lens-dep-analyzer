@@ -607,6 +607,21 @@ func friendClassTypeFromText(text string) string {
 	return ""
 }
 
+// macroStatementDeclRe 匹配「宏语句 + 宏调用」被 tree-sitter 误解析为声明的文本形态：
+// 全大写宏名后紧跟另一个全大写宏调用 `MACRO_A MACRO_B(...)`。两行之间可能夹着
+// 行尾续行符 `\`（宏定义体内）。
+var macroStatementDeclRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]*\s*\\?\s*[A-Z][A-Z0-9_]*\s*\(`)
+
+// isMacroStatementDeclaration 判断 declaration 是否实为两条宏语句（无类型/声明符语义）。
+// 典型：`CGRAPH_FUNCTION_BEGIN` 换行后 `CGRAPH_ASSERT_NOT_NULL(x)`，tree-sitter 会把
+// 前者当类型、后者当声明符，产出幻影 VARIABLE 并派生错误的 TYPE_ARG。
+func isMacroStatementDeclaration(node coreast.Node, src []byte) bool {
+	if node.Kind() != "declaration" {
+		return false
+	}
+	return macroStatementDeclRe.MatchString(strings.TrimSpace(helper.GetNodeContent(node, src)))
+}
+
 // handleModuleDirective 拦截顶层 C++20 module/import 指令：
 //   - `export module foo;` / `module foo;`：不产元素，模块名记到 File 的 Mores；
 //   - `module;` / `module :private;`：全局/私有模块片段，无名称，直接忽略；
@@ -1410,6 +1425,11 @@ func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileCont
 // 混合形态（int mixf(int), mixv;）逐个声明器独立判定，不因命中首个函数而丢弃其余变量。
 func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext, tmplParams string) ([]identified, model.ElementKind) {
 	src := *fCtx.SourceBytes()
+	// 宏语句被误解析成声明（`CGRAPH_FUNCTION_BEGIN` + `CGRAPH_ASSERT_NOT_NULL(x)`）：
+	// 整节点无声明语义，跳过，避免幻影 VARIABLE 与错误 TYPE_ARG。
+	if isMacroStatementDeclaration(node, src) {
+		return nil, ""
+	}
 	decls := collectDeclarators(node)
 	if len(decls) == 0 {
 		return nil, ""

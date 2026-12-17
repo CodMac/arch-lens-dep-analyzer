@@ -1408,3 +1408,104 @@ func TestExtractorCppCastMacroSanitized(t *testing.T) {
 		}
 	}
 }
+
+// TestExtractorCppTypeArgNonTypeTarget TYPE_ARG 目标必须是类型实体：
+// 非类型模板实参（枚举常量 USingletonType::LAZY）不得产 TYPE_ARG；
+// 类型实参（外层 USingleton / 内层 GMessageManager / vector<Foo> 的 Foo）仍产。
+func TestExtractorCppTypeArgNonTypeTarget(t *testing.T) {
+	const src = `
+#include <vector>
+
+enum class USingletonType { LAZY };
+
+template <typename T>
+class GMessageManager {};
+
+template <typename T, USingletonType M = USingletonType::LAZY, bool E = false>
+class USingleton {
+public:
+    T value;
+};
+
+USingleton<GMessageManager<>, USingletonType::LAZY, false> singleton_;
+
+class Foo {};
+
+std::vector<Foo> foos_;
+`
+	root, path := writeSourceToTemp(t, "tk.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil &&
+			r.Target.QualifiedName == "USingletonType::LAZY" {
+			t.Fatalf("非类型实参 USingletonType::LAZY 不应产 TYPE_ARG")
+		}
+	}
+	// 外层模板类型与嵌套模板类型实参仍产 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "singleton_" &&
+			r.Target.QualifiedName == "USingleton" && r.Target.Kind == model.Class
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "singleton_" &&
+			r.Target.QualifiedName == "GMessageManager" && r.Target.Kind == model.Class
+	})
+	// std::vector<Foo> 中的 Foo 仍产 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "foos_" &&
+			r.Target.QualifiedName == "Foo" && r.Target.Kind == model.Class
+	})
+}
+
+// TestExtractorCppChainedMacroUse 链式成员式宏调用 py::class_<T>(...).CUSTOM_MACRO(x)
+// 应产 USE（Target Kind=MACRO），而不是 Target 为外部 FUNCTION 的 CALL；
+// 普通成员调用 obj.method() 仍产 CALL。
+func TestExtractorCppChainedMacroUse(t *testing.T) {
+	const src = `
+#define CUSTOM_MACRO(x) register_thing(x)
+
+namespace py {
+
+template <typename T>
+struct class_ {
+    template <typename... Args>
+    explicit class_(Args&&...) {}
+};
+
+} // namespace py
+
+class Widget {};
+
+struct Svc {
+    void method() {}
+};
+
+void reg_chain() {
+    py::class_<Widget>(nullptr).CUSTOM_MACRO(42);
+}
+
+void reg_normal(Svc& s) {
+    s.method();
+}
+`
+	root, path := writeSourceToTemp(t, "mc.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "reg_chain()" &&
+			r.Target.QualifiedName == "CUSTOM_MACRO" && r.Target.Kind == model.Macro
+	})
+	// 不得退化为指向外部 FUNCTION 的 CALL。
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source != nil && r.Source.QualifiedName == "reg_chain()" &&
+			r.Target != nil && r.Target.Name == "CUSTOM_MACRO" {
+			t.Fatalf("链式宏调用不应产 CALL，得到 target=%q", r.Target.QualifiedName)
+		}
+	}
+	// 普通成员函数调用仍产 CALL。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "reg_normal(Svc&)" &&
+			r.Target.QualifiedName == "Svc::method()"
+	})
+}

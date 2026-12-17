@@ -200,7 +200,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | Override | 派生方法 → 基类方法（`virtual`/`override` 标记，沿基类链同名同参匹配）。类表按「同 QN 定义优先于前向声明」构建，前向声明不遮蔽定义、不丢失基类链 |
 | Parameter | 函数/方法形参类型（`cpp.rel.raw_text`） | 形参原文可能带参数名（`const Foo& value`），解析前剥离末尾参数名；多词内置/限定类型（`const int`、`unsigned long`、`long long`）的末词是类型本身，不剥离，否则目标退化成 `const`/`unsigned` 关键字。同名目标多槽（`f(size_t, size_t)`）各产一条，靠 `raw_text` 区分，属口径特性 |
 | Return | 函数/方法返回类型（`void` 不产） |
-| TypeArg | 变量/字段类型 + 模板实参（`Foo<Bar>` 的 `Bar` 各产一条；嵌套模板实参递归展开，如 `vector<shared_ptr<X>>` 的 `X`） |
+| TypeArg | 变量/字段类型 + 模板实参（`Foo<Bar>` 的 `Bar` 各产一条；嵌套模板实参递归展开，如 `vector<shared_ptr<X>>` 的 `X`）。目标必须是类型实体（CLASS/STRUCT/ENUM/TYPE 等）：非类型模板实参（`Enum::LAZY`、字面量、表达式）与宏语句不产 TYPE_ARG |
 | Friend | 友元声明（Source = 宿主类，Target = 友元类型/函数），见 §2.2.2 |
 | ImplLink | 声明-实现链接（定义 → 声明），见 §4 |
 
@@ -212,7 +212,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | Create | `new_expression` | C++ `new T(...)`；同时产构造器 CALL |
 | Cast | `cast_expression` / `static_cast` 等 | C 风格 `(T)x`、括号操作数 `(T)(x)`（tree-sitter 解析为 `call_expression`，括号内为已知类型时产 CAST）与 `static_cast<T>(x)`；`(void)x` 抑制形态不产。显式转换的模板实参是**类型**而非运行时表达式，`walk` 跳过其 `template_argument_list`，避免 tree-sitter 把成员函数指针类型 `void (A::*)(const string&)` 解析成嵌套 `call_expression` 后产出指向 `void`/`int` 等基本类型的幻影 CALL。C 风格转换的类型若被同作用域局部变量遮蔽（`x * (n) + x % (n)` 被 tree-sitter 误判为 `(n)` 转换），变量不是类型，不产 CAST |
 | Assign | `assignment_expression` / `init_declarator` / `field_initializer` | 含变量初始化与构造器成员初始化列表 `: a(x)` |
-| Use | `identifier` / `field_expression` / `qualified_identifier` / `field_declaration.default_value` | 变量/字段/枚举常量读取；类内默认成员初始化值（`static const T x = Enum::V;`）按字段为源产 USE，`type`/`declarator` 不产。裸标识符解析不到源码符号时，仅回退匹配**对象式宏**（`cpp.macro.is_function_like=false`）；函数式宏名后无 `(` 不是宏调用，避免同名函数式宏（如 gtest `TEST`）被误判为使用 |
+| Use | `identifier` / `field_expression` / `qualified_identifier` / `field_declaration.default_value` | 变量/字段/枚举常量读取；类内默认成员初始化值（`static const T x = Enum::V;`）按字段为源产 USE，`type`/`declarator` 不产。裸标识符解析不到源码符号时，仅回退匹配**对象式宏**（`cpp.macro.is_function_like=false`）；函数式宏名后无 `(` 不是宏调用，避免同名函数式宏（如 gtest `TEST`）被误判为使用。函数式宏调用（含链式成员式 `obj.MACRO(args)`）解析不到源码函数时产 USE→MACRO，而非外部 CALL |
 | Throw | `throw_statement` | 异常类型（`throw new T` / `throw T(...)` / `throw var`） |
 | Capture | 由 Lambda 的 USE/ASSIGN 推导 | 目标为 Lambda 作用域外的局部变量 |
 
