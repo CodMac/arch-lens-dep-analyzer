@@ -232,6 +232,30 @@ func TestIsFunctionPointerDeclType(t *testing.T) {
 	}
 }
 
+// TestFunctionPointerParamSigTemplateArgs 回归：函数指针签名参数中的模板实参必须被
+// 剥离，同时保留其后的 `&`/`*` 后缀。
+func TestFunctionPointerParamSigTemplateArgs(t *testing.T) {
+	cases := []struct{ decl, params string }{
+		{
+			"trained_function_type (*)(const void* self, const std::vector<sample_type>& samples, const std::vector<scalar_type>& labels)",
+			"(const void*,const std::vector&,const std::vector&)",
+		},
+		{
+			"void (*)(const Blob<Dtype>*)",
+			"(const Blob*)",
+		},
+		{
+			"void (*)(int, char*)",
+			"(int,char*)",
+		},
+	}
+	for _, c := range cases {
+		if got := helper.FunctionPointerParamSig(c.decl); got != c.params {
+			t.Errorf("helper.FunctionPointerParamSig(%q) = %q, want %q", c.decl, got, c.params)
+		}
+	}
+}
+
 func TestFunctionPointerSignature(t *testing.T) {
 	cases := []struct{ decl, sig, params string }{
 		{"void (*)(int)", "void(int)", "(int)"},

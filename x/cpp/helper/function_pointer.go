@@ -133,7 +133,7 @@ func stripFunctionPointerParamName(p string) string {
 	}
 	if strings.Contains(p, "(*") {
 		// 形参本身是函数指针：名称在 (*name) 内，保留完整类型形态。
-		return NormalizeTypeText(p)
+		return StripTemplateArgsKeepSuffix(NormalizeTypeText(p))
 	}
 	// 末尾标识符即形参名；其前可以是空白或 * / &（void *pointer / char **argv）。
 	end := len(p)
@@ -148,10 +148,10 @@ func stripFunctionPointerParamName(p string) string {
 		cand := p[start:end]
 		prev := p[start-1]
 		if (prev == ' ' || prev == '\t' || prev == '*' || prev == '&') && !isTypeKeyword(cand) {
-			return NormalizeTypeText(p[:start])
+			return StripTemplateArgsKeepSuffix(NormalizeTypeText(p[:start]))
 		}
 	}
-	return NormalizeTypeText(p)
+	return StripTemplateArgsKeepSuffix(NormalizeTypeText(p))
 }
 
 func isIdentChar(c byte) bool {
