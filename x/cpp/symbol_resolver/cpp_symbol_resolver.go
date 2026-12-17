@@ -489,6 +489,14 @@ type expr struct {
 	args     []coreast.Node // formCall 的实参节点（重载类型匹配用）
 	global   bool           // 前导 `::`（全局作用域限定）
 	arrow    bool           // formMember 是否用 `->` 访问（`->` 才解包智能指针）
+
+	// typeResolved/typeElem 缓存本次动作解析中 typeOf 的结果。
+	// typeOf 与 memberReceiverType/resolveValue/resolveFunc 互相递归，同一条
+	// 接收者子链会被多次重复求值（链式调用上呈指数级），folly 中可致分钟级
+	// 卡死。expr 树由 normalize 按动作节点新建、仅单线程使用，故可就地缓存；
+	// 缓存先置位后求值，重入同一表达式（理论上不存在）时直接返回 nil 断开环。
+	typeResolved bool
+	typeElem     *model.CodeElement
 }
 
 // normalize 将任意动作节点折叠为统一的 expr（段 1）。
@@ -1052,10 +1060,16 @@ func (r *SymbolResolver) scopeReceiverType(gc core.GlobalContext, fc core.FileCo
 }
 
 // typeOf 返回表达式的静态类型（链式接收者传播的递归入口）。
-func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *expr) (out *model.CodeElement) {
 	if e == nil {
 		return nil
 	}
+	if e.typeResolved {
+		return e.typeElem
+	}
+	// 先置位再求值：若同一表达式被重入（环），直接返回 nil 断开。
+	e.typeResolved = true
+	defer func() { e.typeElem = out }()
 	// 三元条件表达式接收者（(cond ? a : b)->m()）：取两个分支中可解析的静态类型。
 	// 典型形态 `(bottom.size() > 1 ? bottom[1] : blobs_[0].get())->cpu_data()`。
 	if e.node != nil && e.node.Kind() == "conditional_expression" {

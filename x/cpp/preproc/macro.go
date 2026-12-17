@@ -1370,6 +1370,46 @@ func (t *macroTable) isControlFlowCall(name string) bool {
 	return t.controlFlowBody(info.Body, make(map[string]bool))
 }
 
+// isLambdaTailCall 判定函数式宏的展开体是否以 lambda 声明符结尾，
+// 即 `... + [=](auto&& yield)` 这类「调用后紧跟的块就是 lambda 体」的宏。
+// 典型为 folly 的 GENERATOR(T)（展开为 GeneratorBuilder<T>() + [=](auto&& yield)）。
+func (t *macroTable) isLambdaTailCall(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	b := strings.TrimSpace(info.Body)
+	if b == "" || b[len(b)-1] != ')' {
+		return false
+	}
+	// 从结尾回溯出 lambda 声明符 `](...)`：结尾是 ')'，向前找配对的 '('，
+	// 再向前跳过空白，期望是 ']'。
+	depth := 0
+	open := -1
+	for i := len(b) - 1; i >= 0; i-- {
+		switch b[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				open = i
+			}
+		}
+		if open >= 0 {
+			break
+		}
+	}
+	if open < 0 {
+		return false
+	}
+	j := open - 1
+	for j >= 0 && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
+		j--
+	}
+	return j >= 0 && b[j] == ']'
+}
+
 // controlFlowWords 是展开体前导出现即说明其为控制流语句的关键字。
 var controlFlowWords = map[string]bool{
 	"if": true, "else": true, "while": true, "for": true, "do": true,
@@ -1799,6 +1839,18 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 				// 函数式属性宏（如 GUARDED_BY(x) → __attribute__((guarded_by(x)))）：
 				// 整段调用展开后不产生语法，连同实参一并置空。
 				// 控制流宏（协程宏等）同样整段置空，其后的块成为普通复合语句。
+				// 展开体以 lambda 声明符结尾（`#define GENERATOR(T) ... + [=](auto&& yield)`）：
+				// 调用后的 `{...}` 是 lambda 体。未展开时 tree-sitter 会把它当成
+				// 函数定义/声明并吞掉后续 `}`，使外层测试函数一直延到文件尾。
+				// 等长改写为 `[]()`，保留块及其内部语句。
+				if table.isLambdaTailCall(name) {
+					if _, end, ok := callSpan(line, i); ok && nextNonSpaceIs(src, pos+end, '{') {
+						blankRange(out, pos+s, pos+end)
+						copy(out[pos+s:], "[]()")
+						i = end
+						continue
+					}
+				}
 				attrCall := table.isAttributeCall(name)
 				cfCall := table.isControlFlowCall(name)
 				if attrCall || cfCall {
@@ -2207,6 +2259,12 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		return
 	}
 	multiline := end > eol
+	// 首个实参是控制流语句（`EXPECT_THROW(for (...) {...}, E)`）：未展开时
+	// tree-sitter 会把 for 误当声明并吞掉后续 `}`，使外层函数体一直延到文件尾。
+	// 置空宏名/左括号与首实参之后的剩余实参，保留控制流语句本身。
+	if blankControlFlowMacroFirstArg(out, s, i, end) {
+		return
+	}
 	// 返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE(...) 后跟函数名）：
 	// 保留宏名作返回类型，仅置空实参，使下一行的函数名正常解析（GAP-5）。
 	if table.isTypeMacro(name) {
@@ -2267,6 +2325,129 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		return
 	}
 	blankRange(out, s, end)
+}
+
+// blankControlFlowMacroFirstArg 处理「首个实参是控制流语句」的独立宏调用。
+//
+// 典型来源是 gtest 的 `EXPECT_THROW(for (...) { ... }, std::length_error);`：
+// 宏不展开时 tree-sitter 会把 `for` 当声明符解析，错误恢复会让外层函数体
+// 越过本应闭合的 `}` 一直吞到文件尾，后续 TEST/namespace 全部错挂其下。
+// 该形态无法在未展开的前提下按原样解析，这里退化为保留控制流语句本身：
+// 置空宏名及左括号（`MACRO(`）与首实参之后的剩余实参，得到合法的
+// `for (...) { ... };`。仅处理首实参确为带块控制流语句的形态，其余不动。
+func blankControlFlowMacroFirstArg(out []byte, nameStart, open, end int) bool {
+	a := macroSkipSpace(out, open+1)
+	kw := ""
+	for _, w := range []string{"for", "while", "switch", "if", "try", "do"} {
+		if macroWordAt(out, a, w) != 0 {
+			kw = w
+			break
+		}
+	}
+	if kw == "" {
+		return false
+	}
+	p := macroSkipSpace(out, a+len(kw))
+	if kw == "do" || kw == "try" {
+		if p >= len(out) || out[p] != '{' {
+			return false
+		}
+	} else {
+		if p >= len(out) || out[p] != '(' {
+			return false
+		}
+		closeParen := macroMatchParen(out, p)
+		if closeParen < 0 {
+			return false
+		}
+		p = macroSkipSpace(out, closeParen+1)
+		if p >= len(out) || out[p] != '{' {
+			return false
+		}
+	}
+	closeBrace := matchBraceForward(out, p)
+	if closeBrace < 0 || closeBrace >= end {
+		return false
+	}
+	// if 的 else 块仍属首实参，一并保留。
+	if kw == "if" {
+		if t := macroSkipSpace(out, closeBrace+1); macroWordAt(out, t, "else") != 0 {
+			t = macroSkipSpace(out, t+len("else"))
+			if t < len(out) && out[t] == '{' {
+				if c := matchBraceForward(out, t); c >= 0 {
+					closeBrace = c
+				}
+			}
+		}
+	}
+	t := macroSkipSpace(out, closeBrace+1)
+	if t >= end || (out[t] != ',' && out[t] != ')') {
+		return false
+	}
+	blankRange(out, nameStart, a)
+	blankRange(out, closeBrace+1, end)
+	return true
+}
+
+// matchBraceForward 返回与 open 处 '{' 配对的 '}' 下标（-1 表示无）。
+func matchBraceForward(b []byte, open int) int {
+	depth := 0
+	for j := open; j < len(b); j++ {
+		switch b[j] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// macroSkipSpace 跳过空白（含换行）并返回下标。
+func macroSkipSpace(b []byte, pos int) int {
+	for pos < len(b) {
+		switch b[pos] {
+		case ' ', '\t', '\r', '\n':
+			pos++
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+// macroWordAt 判断 pos 处是否为独立标识符 w，是则返回 w 长度，否则 0。
+func macroWordAt(b []byte, pos int, w string) int {
+	if pos < 0 || pos+len(w) > len(b) || string(b[pos:pos+len(w)]) != w {
+		return 0
+	}
+	if pos > 0 && isIdentChar(b[pos-1]) {
+		return 0
+	}
+	if pos+len(w) < len(b) && isIdentChar(b[pos+len(w)]) {
+		return 0
+	}
+	return len(w)
+}
+
+// macroMatchParen 返回与 open 处 '(' 配对的 ')' 下标（-1 表示无）。
+func macroMatchParen(b []byte, open int) int {
+	depth := 0
+	for j := open; j < len(b); j++ {
+		switch b[j] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
 }
 
 // testMacroNames 是「宏调用后紧跟函数体 `{`」的测试框架宏。

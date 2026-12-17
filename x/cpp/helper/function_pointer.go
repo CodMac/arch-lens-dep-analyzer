@@ -116,11 +116,44 @@ func splitFunctionPointerDecl(declType string) (string, []string, bool) {
 	params := splitTopLevelParams(declType[pOpen+1 : pClose])
 	out := make([]string, 0, len(params))
 	for _, p := range params {
-		if typ := stripFunctionPointerParamName(p); typ != "" {
+		// 参数列表中的注释（`(*fn_)( // 说明\n const T&, ...)`）不是类型文本，
+		// 必须先剥离，否则会原样进入槽方法 QN 与 field.signature。
+		if typ := stripFunctionPointerParamName(stripFunctionPointerComments(p)); typ != "" {
 			out = append(out, typ)
 		}
 	}
 	return ret, out, true
+}
+
+// stripFunctionPointerComments 去掉 `//` 行注释与 `/* ... */` 块注释，保留其余文本。
+func stripFunctionPointerComments(s string) string {
+	if !strings.Contains(s, "//") && !strings.Contains(s, "/*") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '/' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			if i < len(s) {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
+			i += 2
+			for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+				i++
+			}
+			i++ // 跳过 '/'
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // stripFunctionPointerParamName 去掉函数指针签名中的形参名，只保留类型。

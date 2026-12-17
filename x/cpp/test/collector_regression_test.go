@@ -584,3 +584,88 @@ func TestCollectorCppInlinePragmaInClassBody(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectorCppControlFlowMacroFirstArgKeepsScope 回归：函数式宏首个实参是带块
+// 控制流语句（gtest 形态 `EXPECT_THROW(for (...) { ... }, E)`）时，未展开会让
+// tree-sitter 把 `for` 误当声明并吞掉外层 TEST 函数体的 `}`，使其一直延到文件尾。
+// 归一化后：两个 TEST 合成函数各自独立（BetaSuite 不嵌在 AlphaSuite 下）、
+// 首个 body 的局部变量归属 AlphaSuite、后续 namespace 函数正常收集。
+func TestCollectorCppControlFlowMacroFirstArgKeepsScope(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_cf_firstarg.cpp": "TEST(AlphaSuite, First) {\n" +
+			"  EXPECT_THROW(for (int i = 0; i < 3; ++i) { (void)i; }, std::length_error);\n" +
+			"  int after = 1;\n" +
+			"}\n" +
+			"TEST(BetaSuite, Second) {\n" +
+			"  int second = 2;\n" +
+			"}\n" +
+			"namespace ns { void tail() {} }\n",
+	}, "case_cf_firstarg.cpp")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "AlphaSuite()", model.Function) == nil {
+		t.Fatalf("synthetic test function AlphaSuite() missing")
+	}
+	if findQN(fc, "BetaSuite()", model.Function) == nil {
+		t.Fatalf("synthetic test function BetaSuite() missing (swallowed by previous TEST body?)")
+	}
+	// BetaSuite 必须是顶层函数，而非被吞进 AlphaSuite 的函数体。
+	for _, def := range fc.Definitions() {
+		el := def.Element
+		if el != nil && el.Kind == model.Function && el.QualifiedName == "BetaSuite()" && def.ParentQN != "" {
+			t.Errorf("BetaSuite() nested under %q (previous TEST body did not close at its `}`)", def.ParentQN)
+		}
+	}
+	// 首个 body 的局部变量归属 AlphaSuite，证明其 `}` 处正确闭合。
+	if findQN(fc, "AlphaSuite()::after", model.Variable) == nil {
+		t.Errorf("AlphaSuite()::after missing (control-flow first arg broke function body)")
+	}
+	// 后续 namespace 与函数未被吞进测试体，可正常解析出完整 QN。
+	if findQN(fc, "ns::tail()", model.Function) == nil {
+		t.Errorf("ns::tail() missing (scope collapsed to end of file)")
+	}
+}
+
+// TestCollectorCppLambdaTailMacroCallBecomesLambda 回归：宏展开体以 lambda 声明符
+// 结尾（folly GENERATOR 形态 `... + [=](auto&& yield)`）且调用后紧跟 `{` 时，
+// 调用应等长改写为 `[]()`，使该块成为 lambda 体。判据是结构性的：GENERATOR
+// 调用后的块内变量挂到 lambda 容器下（QN 为 <func>::lambda$N::var），且后续函数
+// 不被吞进同一作用域。
+func TestCollectorCppLambdaTailMacroCallBecomesLambda(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_generator.cpp": "#define GENERATOR(TYPE) folly::Generator<TYPE>() + [=](auto&& yield)\n" +
+			"void drive() {\n" +
+			"  auto gen = GENERATOR(int) {\n" +
+			"    int inner = 1;\n" +
+			"    (void)inner;\n" +
+			"  };\n" +
+			"}\n" +
+			"void afterDrive() {}\n",
+	}, "case_generator.cpp")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "drive()", model.Function) == nil {
+		t.Fatalf("function drive() missing")
+	}
+	gen := findQN(fc, "drive()::gen", model.Variable)
+	if gen == nil {
+		t.Fatalf("variable drive()::gen missing")
+	}
+	lambdaQN, _ := gen.GetMores()[constants.VariableLambdaQN].(string)
+	if lambdaQN == "" {
+		t.Fatalf("drive()::gen has no lambda_qn; block after GENERATOR was not modeled as a lambda body")
+	}
+	if findQN(fc, lambdaQN, model.Lambda) == nil {
+		t.Errorf("lambda %q not collected", lambdaQN)
+	}
+	// lambda 体内的变量挂到 lambda 容器下（正确的 lambda 体，而非文件级裸块）。
+	if findQN(fc, lambdaQN+"::inner", model.Variable) == nil {
+		t.Errorf("lambda-body variable %s::inner missing (block not attached to lambda)", lambdaQN)
+	}
+	// 后续函数未被吞进 drive 的作用域。
+	if findQN(fc, "afterDrive()", model.Function) == nil {
+		t.Errorf("afterDrive() missing (scope collapsed past drive body)")
+	}
+}
