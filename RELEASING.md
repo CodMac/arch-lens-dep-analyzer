@@ -167,8 +167,10 @@ CGO_ENABLED=1 go build -trimpath -buildvcs=true \
 | linux | amd64 | `ubuntu-24.04` | `analyzer_v0.1.0_linux_amd64.tar.gz` |
 | linux | arm64 | `ubuntu-24.04-arm` | `..._linux_arm64.tar.gz` |
 | darwin | amd64 | `macos-13` | `..._darwin_amd64.tar.gz` |
-| darwin | arm64 | `macos-14` | `..._darwin_arm64.tar.gz` |
+| darwin | arm64 | `macos-13`（交叉编译） | `..._darwin_arm64.tar.gz` |
 | windows | amd64 | `windows-2022` + mingw | `..._windows_amd64.zip` |
+
+> 私有仓库不支持 macOS arm64 托管 runner（`macos-14` 会报 `configuration not supported`），因此 darwin/arm64 在 Intel 的 `macos-13` 上以 `GOARCH=arm64` + `CC=clang -arch arm64` 交叉编译。`macos-13` 队列较慢属于 GitHub 容量限制。
 
 ### 4.2 产物内容
 
