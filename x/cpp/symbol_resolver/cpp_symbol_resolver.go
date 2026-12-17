@@ -377,6 +377,20 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if recv := receiverQNText(e.recv); recv != "" {
 			typeName = helper.BuildQN(recv, e.name)
 		}
+		// 接收者本身是类型（含 typedef 别名，如 `rp::Endpoint`）时，成员可能是
+		// 其嵌套类型：按展开后的类型 QN 定位，避免别名前缀残留进查询键。
+		// 接收者可能是标识符（作用域限定）或任意表达式（成员访问），分别取值。
+		if e.recv != nil {
+			var rt *model.CodeElement
+			if e.recv.form == formIdent || e.recv.form == formScoped {
+				rt = r.scopeReceiverType(gc, fc, e.recv)
+			} else {
+				rt = r.memberReceiverType(gc, fc, e)
+			}
+			if rt != nil && isTypeKind(rt.Kind) {
+				typeName = helper.BuildQN(rt.QualifiedName, e.name)
+			}
+		}
 		if t := r.lookupType(gc, fc, typeName); t != nil {
 			return r.lookupConstructor(gc, fc, t, callInfoOf(e))
 		}
@@ -863,6 +877,13 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 					return m
 				}
 				return nil
+			}
+			// 接收者是类型且成员是其嵌套类型（`dir::iterator(...)`、
+			// `any::_arr_t(...)`）：这是嵌套类型构造，不是外部方法。
+			// 命中显式构造器时返回构造器；隐式构造无函数目标，返回 nil 不产 CALL，
+			// 避免把嵌套类型 QN 标成外部 METHOD。
+			if t := r.lookupType(gc, fc, helper.BuildQN(recvType.QualifiedName, e.name)); t != nil && isTypeKind(t.Kind) {
+				return r.lookupConstructor(gc, fc, t, call)
 			}
 			// 外部接收者类型：产外部方法。
 			return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))

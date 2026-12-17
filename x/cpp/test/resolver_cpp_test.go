@@ -1615,10 +1615,15 @@ func TestResolverCppGlobalScopeAndTemplateCall(t *testing.T) {
 		cppFindCall(t, root, content, "tplns::Box::template put<int>(1)"),
 		model.Call, "gs::tplns::Box::put(T)", model.Method, false)
 
-	// typedef 别名作限定符：展开为底层类型后拼成员 QN，不残留别名/函数段。
-	cppAssertResolve(t, gc, fc,
-		cppFindCall(t, root, content, "rp::Endpoint()"),
-		model.Call, "gs::ali::Real::Endpoint", model.Method, true)
+	// typedef 别名作限定符（`rp::Endpoint`）：接收者类型经别名展开为 ali::Real，
+	// 成员 Endpoint 是其嵌套类型；该嵌套类型无显式构造器（隐式构造），
+	// 按「隐式构造不产悬空 CALL」约定返回 nil，不再退化为外部 METHOD
+	// `gs::ali::Real::Endpoint`。cppAssertResolve 无法断言 nil，直接调用 ResolveAction。
+	if elem := gc.Resolver().ResolveAction(gc, fc,
+		cppFindCall(t, root, content, "rp::Endpoint()"), model.Call); elem != nil {
+		t.Errorf("typedef-qualified nested type without explicit ctor should resolve nil, got %q (kind=%s ext=%v)",
+			elem.QualifiedName, elem.Kind, elem.IsFormExternal)
+	}
 
 	// `obj.template f<X>` 成员访问：剥离 `template` 与实参，命中真实成员。
 	cppAssertResolve(t, gc, fc,
@@ -1629,6 +1634,68 @@ func TestResolverCppGlobalScopeAndTemplateCall(t *testing.T) {
 	cppAssertResolve(t, gc, fc,
 		cppFindCall(t, root, content, "std::allocator<int>::allocate(1)"),
 		model.Call, "std::allocator::allocate", model.Function, true)
+}
+
+// TestResolverCppNestedTypeCtor 嵌套类型构造解析回归：
+//   - 显式构造器：CALL 目标为 `Outer::Inner::Inner(参数)` 构造器 METHOD，非外部；
+//   - 隐式构造器（空 struct）：无显式构造器元素，ResolveAction 返回 nil（不产 CALL）；
+//   - typedef 别名作限定符 + 显式构造器：目标 QN 用底层类型而非别名前缀。
+func TestResolverCppNestedTypeCtor(t *testing.T) {
+	// 用临时源码而非 testdata fixture：避免新样例进入 e2e 全量扫描污染 baseline.golden。
+	const src = `namespace nc {
+struct Outer {
+    struct Inner {
+        Inner(int v) : value(v) {}
+        int value;
+    };
+};
+struct OuterImplicit {
+    struct Empty {};
+};
+void explicit_nested_ctor() {
+    Outer::Inner(1);
+}
+void implicit_nested_ctor() {
+    OuterImplicit::Empty();
+}
+namespace base {
+struct Real {
+    struct Endpoint {
+        Endpoint(int port) : port(port) {}
+        int port;
+    };
+};
+}
+void typedef_qualified_ctor() {
+    typedef base::Real rp;
+    rp::Endpoint(8080);
+}
+}
+`
+	rootDir, path := writeSourceToTemp(t, "nc.cpp", src)
+	gc, _ := RunExtraction(t, rootDir, []string{path})
+	fc, ok := gc.FileContext("nc.cpp")
+	if !ok {
+		t.Fatalf("file context not found: nc.cpp")
+	}
+	root, content := cppParse(t, fc)
+
+	// 显式构造器：嵌套类型构造命中构造器元素（METHOD、非外部）。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "Outer::Inner(1)"),
+		model.Call, "nc::Outer::Inner::Inner(int)", model.Method, false)
+
+	// 隐式构造器（空 struct）：无显式构造器 → 不产 CALL。
+	if elem := gc.Resolver().ResolveAction(gc, fc,
+		cppFindCall(t, root, content, "OuterImplicit::Empty()"), model.Call); elem != nil {
+		t.Errorf("implicit nested ctor should resolve nil, got %q (kind=%s ext=%v)",
+			elem.QualifiedName, elem.Kind, elem.IsFormExternal)
+	}
+
+	// typedef 别名限定符 + 显式构造器：目标 QN 用底层类型 nc::base::Real 而非 rp。
+	cppAssertResolve(t, gc, fc,
+		cppFindCall(t, root, content, "rp::Endpoint(8080)"),
+		model.Call, "nc::base::Real::Endpoint::Endpoint(int)", model.Method, false)
 }
 
 // TestResolverCppLocalTypeMember 函数内局部类型作接收者：成员调用/字段读取

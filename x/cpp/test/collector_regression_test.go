@@ -357,3 +357,63 @@ func TestCollectorCppParenthesizedNameMethod(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectorCppAlignasAttributeMacro 回归：`struct alignas(N) Foo` 与
+// 「属性宏展开为 alignas(...)」的 `struct ATTR Foo` 都应建模为 CLASS/STRUCT，
+// 而不是被对齐说明符误判成函数（isAttributeBody 的 alignas 归一化）。
+func TestCollectorCppAlignasAttributeMacro(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"align.cpp": "#define ATTR alignas(16)\n" +
+			"struct alignas(8) Bar { int y; };\n" +
+			"struct ATTR Foo { int x; };\n",
+	}, "align.cpp")
+
+	assertNoParseError(t, sf)
+
+	for _, name := range []string{"Bar", "Foo"} {
+		if !hasTypeNamed(fc, name) {
+			t.Errorf("struct %s should be modeled as CLASS/STRUCT (alignas attribute)", name)
+		}
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Function && def.Element.Name == name
+		}) != nil {
+			t.Errorf("struct %s must not be misparsed into a FUNCTION", name)
+		}
+	}
+}
+
+// TestCollectorCppSALMacrosNoPhantomVariable 回归：Windows SAL 宏 IN/OUT/OPTIONAL
+// 被置空后，`IN HANDLE h` 的真实类型 HANDLE 不再被误当作声明符，
+// 不产生名为 HANDLE/IN 的幻影 VARIABLE，形参按真实类型建模。
+func TestCollectorCppSALMacrosNoPhantomVariable(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"sal.cpp": "typedef void* HANDLE;\n" +
+			"void winfunc(IN HANDLE h, OUT int* p, OPTIONAL int q) { (void)h; (void)p; (void)q; }\n",
+	}, "sal.cpp")
+
+	assertNoParseError(t, sf)
+
+	var paramH *model.CodeElement
+	var phantom []string
+	for _, def := range fc.Definitions() {
+		el := def.Element
+		if el == nil || el.Kind != model.Variable {
+			continue
+		}
+		switch el.Name {
+		case "h":
+			paramH = el
+		case "IN", "OUT", "OPTIONAL", "HANDLE":
+			phantom = append(phantom, el.QualifiedName)
+		}
+	}
+	if len(phantom) > 0 {
+		t.Errorf("SAL-blanked declaration produced phantom VARIABLE: %v", phantom)
+	}
+	if paramH == nil {
+		t.Fatalf("parameter h not collected as VARIABLE")
+	}
+	if got := paramH.GetMores()[constants.VariableRawType]; got != "HANDLE" {
+		t.Errorf("h raw_type = %v, want HANDLE", got)
+	}
+}

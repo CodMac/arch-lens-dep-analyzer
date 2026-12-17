@@ -1933,6 +1933,44 @@ func TestNormalizeMacroComments(t *testing.T) {
 	}
 }
 
+// TestNormalizeEmptyDefineCommentKeepsNextLine 回归：宏体只含注释的
+// `#define X /* comment */` 注释置空后必须立即结束，后续 #include 与声明
+// 不被 tree-sitter 吞进 preproc_arg；宏定义与后续行均保留、行数不变。
+func TestNormalizeEmptyDefineCommentKeepsNextLine(t *testing.T) {
+	src := []byte("#define X /* nothing */\n#include <vector>\nint tail;\n")
+	out := preproc.NormalizeMacroComments(src)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("/* nothing */")) {
+		t.Errorf("macro-body comment should be blanked: %q", out)
+	}
+	// 宏体只含空白：换行前移到宏签名之后，宏定义在首行内立即结束。
+	if !bytes.HasPrefix(out, []byte("#define X\n")) {
+		t.Errorf("empty macro body should end right after signature: %q", out)
+	}
+	// 后续 #include 与声明完整保留。
+	for _, want := range []string{"#include <vector>", "int tail;"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("following fragment %q lost: %q", want, out)
+		}
+	}
+	if bytes.Count(out, []byte("\n")) != bytes.Count(src, []byte("\n")) {
+		t.Errorf("line count changed: %q", out)
+	}
+
+	// 同样的空宏体后紧跟声明（非 #include）也不得被吞。
+	src2 := []byte("#define Y /* e */\nstruct S { int v; };\n")
+	out3 := preproc.NormalizeMacroComments(src2)
+	if !bytes.HasPrefix(out3, []byte("#define Y\n")) {
+		t.Errorf("empty macro body should end right after signature: %q", out3)
+	}
+	if !bytes.Contains(out3, []byte("struct S { int v; };")) {
+		t.Errorf("declaration after empty-body macro lost: %q", out3)
+	}
+}
+
 // TestPassLast 末分支策略（分支回补用）。
 func TestPassLast(t *testing.T) {
 	src := loadFixture(t, "split_args.cpp")

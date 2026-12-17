@@ -420,6 +420,26 @@ func isAttributeBody(b string) bool {
 	if strings.HasPrefix(b, "__attribute__") || strings.HasPrefix(b, "__declspec") {
 		return true
 	}
+	// 标准对齐说明符 `alignas(...)` / `_Alignas(...)`：可多个连续出现，
+	// `struct alignas(64) Foo` 中它位于 struct 与类型名之间。展开体只含
+	// 对齐说明符时按纯属性置空，否则 tree-sitter 会把它当成类名。
+	rest := b
+	consumed := false
+	for {
+		rest = strings.TrimSpace(rest)
+		n, ok := alignasSpecLen(rest)
+		if !ok {
+			break
+		}
+		rest = rest[n:]
+		consumed = true
+	}
+	if consumed {
+		b = strings.TrimSpace(rest)
+		if b == "" {
+			return true
+		}
+	}
 	for _, tok := range strings.Fields(b) {
 		tok = strings.Trim(tok, "()")
 		if tok == "" {
@@ -430,6 +450,36 @@ func isAttributeBody(b string) bool {
 		}
 	}
 	return true
+}
+
+// alignasSpecLen 匹配开头的 `alignas(...)` / `_Alignas(...)`，返回其长度。
+// 括号内允许嵌套括号（如 `alignas(alignof(T))`）。
+func alignasSpecLen(s string) (int, bool) {
+	for _, kw := range []string{"alignas", "_Alignas"} {
+		if !strings.HasPrefix(s, kw) {
+			continue
+		}
+		i := len(kw)
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) || s[i] != '(' {
+			continue
+		}
+		depth := 0
+		for j := i; j < len(s); j++ {
+			switch s[j] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					return j + 1, true
+				}
+			}
+		}
+	}
+	return 0, false
 }
 
 // resolveIncludePath 解析 include 目标为已知文件集中的绝对路径。

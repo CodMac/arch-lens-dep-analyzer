@@ -519,6 +519,11 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	if tparams[helper.BaseTypeName(raw)] || tparams[helper.BaseTypeName(qn)] {
 		return nil
 	}
+	// 类型位实为项目内非类型符号（如宏语句 `defer(...)` 被误解析成变量类型，
+	// 或 Windows 注解宏残留）：不产类型依赖。
+	if sym := lookupAnySymbol(gc, fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+		return nil
+	}
 
 	target := e.lookupTypeQN(gc, fCtx, qn, tparams)
 	if target == nil {
@@ -1011,6 +1016,14 @@ func macroCallNameNode(fn coreast.Node) coreast.Node {
 		return nil
 	}
 	switch fn.Kind() {
+	case "parenthesized_expression":
+		// C 风格类型转换的「函数位」是括号包裹的类型名：`(RETURN_TYPE)(x)`。
+		// 若括号内是单个标识符且其为源码集内宏，按宏使用处理。
+		if fn.NamedChildCount() == 1 {
+			if c := fn.NamedChild(0); c != nil && c.Kind() == "identifier" {
+				return c
+			}
+		}
 	case "field_expression":
 		if f := fn.ChildByFieldName("field"); f != nil {
 			return f
@@ -1094,6 +1107,11 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 		raw := helper.GetNodeContent(arg, *ac.fCtx.SourceBytes())
 		// 模板类型参数（含 TYPED_TEST 的 TypeParam）不是真实类型依赖。
 		if tparams[helper.BaseTypeName(raw)] {
+			continue
+		}
+		// 非类型实参（constexpr 变量如 `align_up<co::cache_line_size>`）：
+		// 精确 QN 命中项目内非类型元素时跳过。
+		if sym := lookupAnySymbol(ac.gc, ac.fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
 			continue
 		}
 		target := ac.resolveTypeAt(arg, raw)

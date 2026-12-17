@@ -68,7 +68,85 @@ func NormalizeMacroComments(src []byte) []byte {
 		}
 		pos = eol + 1
 	}
+	return moveEmptyDefineEOL(out)
+}
+
+// moveEmptyDefineEOL 把「宏体只含空白」的 #define 行尾空白移到换行之后。
+// tree-sitter-cpp 在宏体只剩空白时会把下一行（甚至下一条 #include/声明）
+// 吞进 preproc_arg，导致 import 丢失、返回类型丢失。将「空白 + \n」旋转为
+// 「\n + 空白」可让宏定义立即结束：字节总数、换行数量、宏名/参数坐标均不变，
+// 后续行号不受影响，宏元素仍可正常提取。
+func moveEmptyDefineEOL(out []byte) []byte {
+	pos := 0
+	for pos < len(out) {
+		eol := bytes.IndexByte(out[pos:], '\n')
+		if eol < 0 {
+			eol = len(out)
+		} else {
+			eol += pos
+		}
+		t := bytes.TrimLeft(out[pos:eol], " \t")
+		if eol < len(out) && bytes.HasPrefix(t, []byte("#define")) && (len(t) == 7 || !isIdentChar(t[7])) {
+			i := pos + (eol - pos - len(t)) + len("#define")
+			for i < eol && (out[i] == ' ' || out[i] == '\t') {
+				i++
+			}
+			nameStart := i
+			for i < eol && isIdentChar(out[i]) {
+				i++
+			}
+			sigEnd := i
+			if i > nameStart {
+				j := i
+				for j < eol && (out[j] == ' ' || out[j] == '\t') {
+					j++
+				}
+				if j < eol && out[j] == '(' {
+					depth := 0
+					for ; j < eol; j++ {
+						switch out[j] {
+						case '(':
+							depth++
+						case ')':
+							depth--
+							if depth == 0 {
+								sigEnd = j + 1
+								break
+							}
+						}
+						if depth == 0 && sigEnd == j+1 {
+							break
+						}
+					}
+				}
+			}
+			body := out[sigEnd:eol]
+			// 宏体只含空白（sigEnd 之后全是空白）且无续行：把行尾空白移到换行后。
+			ws := eol
+			for ws > sigEnd && (out[ws-1] == ' ' || out[ws-1] == '\t') {
+				ws--
+			}
+			if i > nameStart && ws == sigEnd && ws < eol &&
+				!bytes.ContainsRune(body, '\\') && isBlankBytes(body) {
+				out[eol] = ' '
+				out[ws] = '\n'
+				for k := ws + 1; k < eol; k++ {
+					out[k] = ' '
+				}
+			}
+		}
+		pos = eol + 1
+	}
 	return out
+}
+
+func isBlankBytes(b []byte) bool {
+	for _, c := range b {
+		if c != ' ' && c != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // blankMacroComments 从 start（`#define` 行首）起扫描一个逻辑行，
@@ -80,7 +158,7 @@ func blankMacroComments(out, src []byte, start int) int {
 		c := src[i]
 		if inBlock {
 			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
-				out[i], out[i+1] = ' ', ' '
+				out[i], out[i+1] = '	', '	'
 				inBlock = false
 				i += 2
 				continue
@@ -89,7 +167,7 @@ func blankMacroComments(out, src []byte, start int) int {
 			// 置空它会破坏后续 `endsWithBackslash` 对逻辑行的判定，宏体尾部会
 			// 泄漏成源码。反斜杠本身可安全保留。
 			if c != '\n' && c != '\\' {
-				out[i] = ' '
+				out[i] = '	'
 			}
 			i++
 			continue
@@ -100,7 +178,7 @@ func blankMacroComments(out, src []byte, start int) int {
 			continue
 		case '/':
 			if i+1 < len(src) && src[i+1] == '*' {
-				out[i], out[i+1] = ' ', ' '
+				out[i], out[i+1] = '	', '	'
 				inBlock = true
 				i += 2
 				continue
@@ -109,7 +187,7 @@ func blankMacroComments(out, src []byte, start int) int {
 				for i < len(src) && src[i] != '\n' {
 					// 同块注释：`// ... \` 的续行反斜杠必须保留。
 					if src[i] != '\\' {
-						out[i] = ' '
+						out[i] = '	'
 					}
 					i++
 				}
@@ -249,7 +327,11 @@ func replaceTypeMacroLines(src []byte, re *regexp.Regexp, fn func(m []byte, sub 
 func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byte, []MacroAnn) {
 	var anns []MacroAnn
 
-	out := replaceTypeMacroLines(src, typeMacroBeforeRe, func(m []byte, sub [][]byte) []byte {
+	// `#define X /* nothing */` 的注释会让 tree-sitter 把后续若干行吞进
+	// preproc_arg（宏体只含注释时尤其明显），连带丢掉下一条声明的返回类型。
+	// 等长置空 #define 行上的注释，使宏体恢复为空。
+	out := normalizeDefineComments(src)
+	out = replaceTypeMacroLines(out, typeMacroBeforeRe, func(m []byte, sub [][]byte) []byte {
 		anns = append(anns, MacroAnn{Macro: string(sub[2]), Type: string(sub[4])})
 		return rebuildWithBlanked(m, sub, 2)
 	})
@@ -276,6 +358,85 @@ func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byt
 // 函数式调用，导致类型名丢失/类体失配。这里把实参 `(...)` 置空，保留宏名
 // 作为类型名（`class GTEST_1_TUPLE_    {`），语法恢复为正常类型声明。
 var typeNameFunctionMacroRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|union|enum)[ \t]+)([A-Z_][A-Z0-9_]*)\(`)
+
+// normalizeDefineComments 等长置空预处理 `#define` 行上的注释。
+// 宏体只含注释（`#define yyfreestack(data) /* nothing */`）时，tree-sitter
+// 会把后续预处理行与下一个声明的一部分并入 preproc_arg，导致返回类型丢失、
+// 被误判为构造器。注释不参与语义，置空安全。
+func normalizeDefineComments(src []byte) []byte {
+	out := make([]byte, len(src))
+	copy(out, src)
+	inDefine := false
+	inBlock := false
+	inQuote := byte(0)
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		if i == 0 || src[i-1] == '\n' {
+			inDefine = false
+			inQuote = 0
+			j := i
+			for j < len(out) && (out[j] == ' ' || out[j] == '\t') {
+				j++
+			}
+			if j < len(out) && out[j] == '#' {
+				k := j + 1
+				for k < len(out) && (out[k] == ' ' || out[k] == '\t') {
+					k++
+				}
+				if bytes.HasPrefix(out[k:], []byte("define")) &&
+					(k+6 >= len(out) || !isIdentChar(out[k+6])) {
+					inDefine = true
+				}
+			}
+		}
+		if !inDefine || c == '\n' {
+			continue
+		}
+		if inQuote != 0 {
+			if c == '\\' {
+				if i+1 < len(out) && out[i+1] != '\n' {
+					i++
+				}
+				continue
+			}
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if inBlock {
+			out[i] = '	'
+			if c == '*' && i+1 < len(out) && out[i+1] == '/' {
+				out[i+1] = ' '
+				i++
+				inBlock = false
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if c == '/' && i+1 < len(out) {
+			if out[i+1] == '*' {
+				out[i], out[i+1] = '	', '	'
+				i++
+				inBlock = true
+				continue
+			}
+			if out[i+1] == '/' {
+				for ; i < len(out) && out[i] != '\n'; i++ {
+					out[i] = '	'
+				}
+				if i < len(out) {
+					i-- // 外层循环回到换行符，下一轮处理行首
+				}
+				break
+			}
+		}
+	}
+	return moveEmptyDefineEOL(out)
+}
 
 // normalizeTypeNameFunctionMacros 置空「函数式宏作类型名」的实参。
 func normalizeTypeNameFunctionMacros(src []byte) []byte {
@@ -917,6 +1078,16 @@ var builtinAttributeMacros = map[string]bool{
 	// glibc 的 extern "C" 开闭括号宏：成对置空后括号平衡，声明按普通
 	// C++ 声明解析。
 	"__BEGIN_DECLS": true, "__END_DECLS": true,
+	// Windows SDK 的 SAL 注解宏：位于类型之前（`IN HANDLE h`），项目内
+	// 通常看不到定义。不置空会被 tree-sitter 当成类型，导致 HANDLE 等
+	// 真实类型被误当作声明符（幻影 VARIABLE）。
+	"IN": true, "OUT": true, "OPTIONAL": true, "INOUT": true,
+	"IN_OPT": true, "OUT_OPT": true, "INOUT_OPT": true,
+	"_In_": true, "_Out_": true, "_Inout_": true,
+	"_In_opt_": true, "_Out_opt_": true, "_Inout_opt_": true,
+	"_In_z_": true, "_Out_z_": true, "_Inout_z_": true,
+	"_Reserved_": true, "_Check_return_": true, "_Success_": true,
+	"_Post_": true, "_Pre_": true,
 	// <inttypes.h> 的格式化串拼接宏（`"%" PRId64`）：置空后为合法字符串。
 	"PRId8": true, "PRId16": true, "PRId32": true, "PRId64": true, "PRIdMAX": true,
 	"PRIi8": true, "PRIi16": true, "PRIi32": true, "PRIi64": true, "PRIiMAX": true,

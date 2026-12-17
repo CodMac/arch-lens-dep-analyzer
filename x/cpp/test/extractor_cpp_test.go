@@ -1509,3 +1509,73 @@ void reg_normal(Svc& s) {
 			r.Target.QualifiedName == "Svc::method()"
 	})
 }
+
+// TestExtractorCppNonTypeTemplateArgNoTypeArg 回归：模板非类型实参（constexpr
+// 变量如 `IntParam<co::cache_line_size>`）是项目内非类型符号，不产 TYPE_ARG；
+// 真正的类型实参（`TypeParam<RealType>`）仍产 TYPE_ARG，保证用例非空跑。
+func TestExtractorCppNonTypeTemplateArgNoTypeArg(t *testing.T) {
+	const src = `
+namespace co {
+constexpr int cache_line_size = 64;
+}
+
+template <int N>
+struct IntParam { int value[N]; };
+
+template <typename T>
+struct TypeParam { T value; };
+
+struct RealType {};
+
+void use_non_type() {
+    IntParam<co::cache_line_size> v{};
+    (void)v;
+}
+
+void use_type() {
+    TypeParam<RealType> w{};
+    (void)w;
+}
+`
+	root, path := writeSourceToTemp(t, "nt.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	// 非类型实参：不得产指向 cache_line_size 的类型依赖。
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil &&
+			strings.Contains(r.Target.QualifiedName, "cache_line_size") {
+			t.Errorf("non-type template arg produced TYPE_ARG -> %s", r.Target.QualifiedName)
+		}
+	}
+	// 类型实参仍正常产 TYPE_ARG（防止用例空跑）。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "use_type()::w" &&
+			r.Target.QualifiedName == "RealType"
+	})
+}
+
+// TestExtractorCppParenthesizedMacroCallUse 回归：`(RETURN_TYPE)(x)` 括号包裹的
+// 宏调用被识别为宏使用（USE→MACRO），不退化为指向外部 FUNCTION 的 CALL。
+func TestExtractorCppParenthesizedMacroCallUse(t *testing.T) {
+	const src = `
+#define RETURN_TYPE(x) ((x) + 1)
+
+int caller(int x) {
+    return (RETURN_TYPE)(x);
+}
+`
+	root, path := writeSourceToTemp(t, "pm.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "caller(int)" &&
+			r.Target.QualifiedName == "RETURN_TYPE" && r.Target.Kind == model.Macro
+	})
+	// 不得退化为指向外部 FUNCTION 的 CALL。
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source != nil && r.Source.QualifiedName == "caller(int)" &&
+			r.Target != nil && r.Target.Name == "RETURN_TYPE" {
+			t.Fatalf("括号包裹的宏调用不应产 CALL，得到 target=%q", r.Target.QualifiedName)
+		}
+	}
+}
