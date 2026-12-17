@@ -19,7 +19,7 @@
 - [ ] `git status` 干净（无未提交改动、无未跟踪的源码/测试文件）
 - [ ] `main` 与 `origin/main` 同步
 - [ ] 干净 clone 上 `CGO_ENABLED=1 go build ./...`、`go vet ./...`、单测通过
-- [ ] 已决定并提交 e2e golden 刷新（见 §3.3；若暂不刷新，CI 必须跳过 e2e）
+- [ ] 已提交 e2e golden 刷新（见 §3.3）
 - [ ] CI 在 `linux / macos / windows` 三平台全绿
 - [ ] `LICENSE`、`CHANGELOG.md`、`SECURITY.md`、`CONTRIBUTING.md` 就绪
 - [ ] 版本号、Release Notes、发布物清单已确认
@@ -71,8 +71,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -80,12 +80,11 @@ jobs:
       - run: go mod verify
       - run: gofmt -l .        # 需为空
       - run: go vet ./...
-      - run: go test -skip 'TestE2EGolden' ./...
+      - run: go test ./...     # 含 e2e（golden 已随发布提交）
       # 可选：go test -race ./...
-      - run: go test ./...     # 仅当 golden 已刷新时启用
 ```
 
-> 在 golden 刷新前，必须使用 `-skip 'TestE2EGolden'`；否则干净 clone 会因基线漂移失败。可额外提供 `continue-on-error: true` 的 e2e 观察 job。
+> e2e golden 已随发布提交，CI 与本地均运行全量测试；若某次发版未刷新 golden，需在 Release Notes 说明并临时跳过 `TestE2EGolden`。
 
 ### 2.3 其他门禁
 
@@ -153,7 +152,7 @@ CGO_ENABLED=1 go build -trimpath -buildvcs=true \
 
 - 日常功能/修复提交**不包含** `testdata/e2e/*.golden.jsonl`。
 - 发版前由维护者统一刷新，并作为一个**独立的测试提交**（例如 `test(e2e): refresh golden baseline for v0.1.0`）纳入发布。
-- 若发版时仍不刷新，CI 与本地验证必须跳过 `TestE2EGolden`，并在 Release Notes 中说明 e2e 基线状态。
+- e2e golden 刷新后，CI 与本地验证均运行全量测试；若某次发版未刷新，需在 Release Notes 中说明 e2e 基线状态。
 
 ## 4. 发布流水线（Phase 4）
 

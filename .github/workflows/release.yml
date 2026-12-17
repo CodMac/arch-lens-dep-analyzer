@@ -75,15 +75,15 @@ jobs:
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
-          install: mingw-w64-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-gcc
 
       - name: Configure CGO toolchain (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
           echo "CC=gcc" >> "$GITHUB_ENV"
 
       - name: Build
