@@ -175,12 +175,186 @@ func ProjectWithOptions(src []byte, opts Options) Result {
 	sortRegions(dropped)
 	sortRegions(dead)
 
+	// `__pragma(...)` / `_Pragma(...)` 内联编译指令（常见于 MSVC 条件编译边界
+	// 与类体内）会被 tree-sitter 当成声明并吞掉后续 `}`，导致类体提前闭合。
+	blankInlinePragmaExpressions(out)
+	// 成员函数指针类型的尾随 cv/noexcept 限定符（`R (C::*)(A...) const`）在
+	// tree-sitter-cpp 中无法解析，会把模板偏特化退化成函数/变量声明并产生 ERROR。
+	// 投影阶段等长置空这些限定符；语义信息仍由 Collector 从原始源码文本读取。
+	blankFnPtrTypeQualifiers(out)
+
 	// 必须在宏归一化之前：宏归一化会把行首 `operator=` 表达式改写为 `*this =`，
 	// 若先执行会破坏「返回类型换行 + operator=」声明的识别。
 	out = joinOperatorAssignLines(out)
 	out, anns := normalizeTypeMacros(out, opts.Macros, opts.GlobalMacros)
 
 	return Result{Source: out, Regions: regions, Dropped: dropped, Dead: dead, MacroAnns: anns}
+}
+
+// blankInlinePragmaExpressions 等长置空 `__pragma(...)` / `_Pragma(...)` 内联指令。
+func blankInlinePragmaExpressions(out []byte) {
+	for i := 0; i < len(out); i++ {
+		n := wordAt(out, i, "__pragma")
+		if n == 0 {
+			if n = wordAt(out, i, "_Pragma"); n == 0 {
+				continue
+			}
+		}
+		j := skipSpaceForward(out, i+n)
+		if j >= len(out) || out[j] != '(' {
+			continue
+		}
+		c := matchParenForward(out, j)
+		if c < 0 {
+			continue
+		}
+		blank(out, i, c+1)
+		i = c
+	}
+}
+
+// blankFnPtrTypeQualifiers 等长置空「成员函数指针类型」参数列表之后的
+// cv/noexcept 限定符：`R (C::*)(A...) const` / `volatile` / `const volatile` /
+// `noexcept` / `noexcept(...)`。tree-sitter-cpp 不能解析这类抽象声明符，
+// 会把整个模板偏特化退化成函数/变量声明（并产生 ERROR）；限定符本身对结构化
+// 解析无作用，语义仍由 Collector 从原始源码文本读取。
+func blankFnPtrTypeQualifiers(out []byte) {
+	for i := 0; i+2 < len(out); i++ {
+		if out[i] != ':' || out[i+1] != ':' || out[i+2] != '*' {
+			continue
+		}
+		open := matchOpenParenBackward(out, i)
+		if open < 0 {
+			continue
+		}
+		closeDecl := matchParenForward(out, open)
+		if closeDecl < 0 {
+			continue
+		}
+		// 仅处理抽象声明符 `(C::*)`；具名声明符 `(C::*name)` 的尾随 const
+		// tree-sitter 能正确解析，置空反而会退化成表达式。
+		if !abstractMemberPtr(out[open+1 : closeDecl]) {
+			continue
+		}
+		j := skipSpaceForward(out, closeDecl+1)
+		if j >= len(out) || out[j] != '(' {
+			continue
+		}
+		closeParams := matchParenForward(out, j)
+		if closeParams < 0 {
+			continue
+		}
+		j = closeParams + 1
+		for {
+			j = skipSpaceForward(out, j)
+			if j >= len(out) {
+				break
+			}
+			if n := wordAt(out, j, "noexcept"); n > 0 {
+				blank(out, j, j+n)
+				j += n
+				if k := skipSpaceForward(out, j); k < len(out) && out[k] == '(' {
+					if c := matchParenForward(out, k); c >= 0 {
+						blank(out, k, c+1)
+						j = c + 1
+					}
+				}
+				continue
+			}
+			if n := wordAt(out, j, "const"); n > 0 {
+				blank(out, j, j+n)
+				j += n
+				continue
+			}
+			if n := wordAt(out, j, "volatile"); n > 0 {
+				blank(out, j, j+n)
+				j += n
+				continue
+			}
+			break
+		}
+		i = closeParams
+	}
+}
+
+// abstractMemberPtr 判断成员指针声明符内容是否为抽象形式：
+// 最后一个 '*' 之后只剩下空白（如 `C::*`），而非具名形式（如 `C::*name`）。
+func abstractMemberPtr(content []byte) bool {
+	idx := bytes.LastIndexByte(content, '*')
+	if idx < 0 {
+		return false
+	}
+	for _, c := range content[idx+1:] {
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			return false
+		}
+	}
+	return true
+}
+
+// matchOpenParenBackward 返回 from 之前最近的未配对 '(' 下标（-1 表示无）。
+func matchOpenParenBackward(b []byte, from int) int {
+	depth := 0
+	for j := from - 1; j >= 0; j-- {
+		switch b[j] {
+		case ')':
+			depth++
+		case '(':
+			if depth == 0 {
+				return j
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+// matchParenForward 返回与 open 处 '(' 配对的 ')' 下标（-1 表示无）。
+func matchParenForward(b []byte, open int) int {
+	depth := 0
+	for j := open; j < len(b); j++ {
+		switch b[j] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// skipSpaceForward 跳过空白（含换行）并返回下标。
+func skipSpaceForward(b []byte, pos int) int {
+	for pos < len(b) {
+		switch b[pos] {
+		case ' ', '\t', '\r', '\n':
+			pos++
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+// wordAt 判断 pos 处是否为独立标识符 w，是则返回 w 长度，否则 0。
+func wordAt(b []byte, pos int, w string) int {
+	if pos < 0 || pos+len(w) > len(b) || string(b[pos:pos+len(w)]) != w {
+		return 0
+	}
+	if pos > 0 && isIdentByte(b[pos-1]) {
+		return 0
+	}
+	if pos+len(w) < len(b) && isIdentByte(b[pos+len(w)]) {
+		return 0
+	}
+	return len(w)
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
 // joinOperatorAssignLines 把「返回类型单独成行、下一行以 operator= 开头」的声明

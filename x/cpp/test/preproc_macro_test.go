@@ -2374,3 +2374,93 @@ func TestTranslationUnitKeywordMacroStillApplies(t *testing.T) {
 		t.Errorf("return type and declarator must remain after blanking: %q", out)
 	}
 }
+
+// TestProjectBlankFnPtrTypeQualifiers 回归：抽象成员函数指针类型
+// `R (C::*)(A...) const volatile` 的参数列表之后的 cv 限定符在投影阶段被等长
+// 置空（tree-sitter-cpp 无法解析该抽象声明符），但结构（模板/类名/参数）保留，
+// 整体长度与换行数量不变。
+func TestProjectBlankFnPtrTypeQualifiers(t *testing.T) {
+	src := []byte("template <class R, class C> struct FT<R (C::*)(int) const volatile> { };\n")
+	res := preproc.Project(src)
+	out := res.Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+	// `const volatile` 限定符区间必须被等长替换为空格。
+	qi := bytes.Index(src, []byte("const volatile"))
+	if qi < 0 {
+		t.Fatal("test source must contain `const volatile`")
+	}
+	if got, want := out[qi:qi+len("const volatile")], bytes.Repeat([]byte(" "), len("const volatile")); !bytes.Equal(got, want) {
+		t.Errorf("cv qualifiers not blanked: span = %q (out=%q)", got, out)
+	}
+	if bytes.Contains(out, []byte("const")) || bytes.Contains(out, []byte("volatile")) {
+		t.Errorf("cv qualifiers should be gone after blanking: %q", out)
+	}
+	// 参数列表之后到 `>` 之间只剩空格：`(int)` + 分隔空格 + cv 等长空格 + `>`。
+	wantFrag := "(int)" + strings.Repeat(" ", 1+len("const volatile")) + ">"
+	if !bytes.Contains(out, []byte(wantFrag)) {
+		t.Errorf("expected %q after blanking cv qualifiers: %q", wantFrag, out)
+	}
+	for _, want := range []string{"template <class R, class C>", "struct FT<R (C::*)(int)", "{ };"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("fragment %q lost after blanking qualifiers: %q", want, out)
+		}
+	}
+}
+
+// TestProjectFnPtrNamedDeclaratorKeepsTrailingConst 对照：具名成员函数指针声明符
+// `int (C::*getter)() const` 的尾随 const 不在置空范围内——tree-sitter 能正确
+// 解析具名形式，若置空会退化成表达式，因此必须原样保留。
+func TestProjectFnPtrNamedDeclaratorKeepsTrailingConst(t *testing.T) {
+	src := []byte("int (C::*getter)() const = &C::get;\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Equal(out, src) {
+		t.Errorf("named member-pointer declarator must be untouched:\n got %q\nwant %q", out, src)
+	}
+	if !bytes.Contains(out, []byte("(C::*getter)() const")) {
+		t.Errorf("named declarator trailing const must be preserved: %q", out)
+	}
+}
+
+// TestProjectBlankInlinePragmaExpressions 回归：内联编译指令 `__pragma(...)` 与
+// `_Pragma(...)` 必须被等长置空为空格（保留换行），否则 tree-sitter 会把它当成
+// 声明并吞掉后续 `}`，使类体/作用域提前闭合。
+func TestProjectBlankInlinePragmaExpressions(t *testing.T) {
+	src := []byte("int a;\n__pragma(warning(push))\n_Pragma(\"push\")\nint b;\n")
+	res := preproc.Project(src)
+	out := res.Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+	lines := bytes.Split(out, []byte("\n"))
+	if !bytes.Equal(lines[0], []byte("int a;")) {
+		t.Errorf("line 0 should be preserved: %q", lines[0])
+	}
+	if got, want := lines[1], bytes.Repeat([]byte(" "), len("__pragma(warning(push))")); !bytes.Equal(got, want) {
+		t.Errorf("`__pragma(...)` not blanked to equal-length spaces: got %q want %q", got, want)
+	}
+	if got, want := lines[2], bytes.Repeat([]byte(" "), len(`_Pragma("push")`)); !bytes.Equal(got, want) {
+		t.Errorf("`_Pragma(...)` not blanked to equal-length spaces: got %q want %q", got, want)
+	}
+	if !bytes.Equal(lines[3], []byte("int b;")) {
+		t.Errorf("line 3 should be preserved: %q", lines[3])
+	}
+	for _, tok := range []string{"__pragma", "_Pragma", "warning", "push"} {
+		if bytes.Contains(out, []byte(tok)) {
+			t.Errorf("%q should be blanked: %q", tok, out)
+		}
+	}
+}

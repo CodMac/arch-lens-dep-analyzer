@@ -541,3 +541,46 @@ func TestCollectorCppForceInlineAttributeMacroReturnType(t *testing.T) {
 		t.Errorf("f QN = %q, want f(int)", fn.QualifiedName)
 	}
 }
+
+// TestCollectorCppInlinePragmaInClassBody 回归：类体内 `#if` 选中分支中的
+// `__pragma(warning(push))` 后接 `#endif` 与 `};`，投影阶段必须把 `__pragma(...)`
+// 等长置空——否则 tree-sitter 会把它当成声明并吞掉类体的 `}`，导致类提前闭合、
+// 后续成员函数丢失命名空间/类前缀。判据：类外成员函数定义 QN 为 `ns::cls::m()`，
+// 且不产生 `warning`/`push` 之类的伪函数/方法元素。
+func TestCollectorCppInlinePragmaInClassBody(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_inline_pragma.cpp": "namespace ns {\n" +
+			"class cls {\n" +
+			"#if defined(_MSC_VER)\n" +
+			"__pragma(warning(push))\n" +
+			"#endif\n" +
+			"  void m();\n" +
+			"};\n" +
+			"void cls::m() { }\n" +
+			"}\n",
+	}, "case_inline_pragma.cpp")
+
+	assertNoParseError(t, sf)
+
+	// 类内声明与类外定义都应带完整 namespace/class 前缀，且参数列表正确。
+	if findQN(fc, "ns::cls::m()", model.MethodDecl) == nil {
+		t.Errorf("METHOD_DECL ns::cls::m() missing (class closed early by __pragma?)")
+	}
+	if findQN(fc, "ns::cls::m()", model.Method) == nil {
+		t.Errorf("METHOD ns::cls::m() missing (class closed early by __pragma?)")
+	}
+	// 不得把 `warning(push)` 解析成函数/方法元素。
+	for _, def := range fc.Definitions() {
+		el := def.Element
+		if el == nil {
+			continue
+		}
+		switch el.Kind {
+		case model.Function, model.FunctionDecl, model.Method, model.MethodDecl:
+			if el.Name == "warning" || el.Name == "push" {
+				t.Errorf("spurious element from `__pragma(warning(push))`: QN=%q kind=%v",
+					el.QualifiedName, el.Kind)
+			}
+		}
+	}
+}
