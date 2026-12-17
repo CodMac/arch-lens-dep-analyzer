@@ -486,3 +486,58 @@ func TestCollectorCppObjectMacroCallNoPhantomParam(t *testing.T) {
 		t.Errorf("EA_NOEXCEPT(true) leaked a phantom VARIABLE named true")
 	}
 }
+
+// TestCollectorCppConditionalControlMacroElseChain 回归 ffead-cpp：对象式宏展开体
+// 仅为 `if` / `if constexpr` 时，`MC_IF (c) { } else if (d) { }` 经等长改写为
+// 关键字后，tree-sitter 必须无 ERROR，且 `else if` / `else` 正确归属（各分支内
+// 的局部变量被收集，证明块结构未被孤立 `else` 打散）。
+func TestCollectorCppConditionalControlMacroElseChain(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_condif.cpp": "#define MC_IF if\n" +
+			"#define MC_CONSTEXPR_IF if constexpr\n" +
+			"void f(int c, int d) {\n" +
+			"  MC_IF (c) { int a = 1; } else if (d) { int b = 2; }\n" +
+			"  MC_CONSTEXPR_IF (c) { int e = 3; } else { int g = 4; }\n" +
+			"}\n",
+	}, "case_condif.cpp")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "f(int,int)", model.Function) == nil {
+		t.Fatalf("function f(int,int) not collected (conditional macro broke parse)")
+	}
+	// 四个分支体内的局部变量都被收集，说明 if/else-if/else 链配对正确。
+	for _, name := range []string{"a", "b", "e", "g"} {
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.Name == name
+		}) == nil {
+			t.Errorf("branch-local variable %q not collected (else-chain mis-paired)", name)
+		}
+	}
+}
+
+// TestCollectorCppForceInlineAttributeMacroReturnType 回归 ffead-cpp：
+// `#define FORCE_INLINE inline __attribute__((always_inline))` 为纯属性宏组合，
+// `FORCE_INLINE uint32_t f(int)` 归一化后 FORCE_INLINE 置空，返回类型保持
+// `uint32_t`（而非被当成返回类型），函数名与 QN 正常。
+func TestCollectorCppForceInlineAttributeMacroReturnType(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_forceinline.cpp": "#define FORCE_INLINE inline __attribute__((always_inline))\n" +
+			"FORCE_INLINE uint32_t f(int x) { return (uint32_t)x; }\n",
+	}, "case_forceinline.cpp")
+
+	assertNoParseError(t, sf)
+
+	fn := firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Function && def.Element.Name == "f"
+	})
+	if fn == nil {
+		t.Fatalf("function f not collected (FORCE_INLINE attribute macro broke parse)")
+	}
+	if got := fn.GetMores()[constants.FunctionReturnType]; got != "uint32_t" {
+		t.Errorf("f return_type = %v, want uint32_t (FORCE_INLINE must be blanked, not treated as return type)", got)
+	}
+	if fn.QualifiedName != "f(int)" {
+		t.Errorf("f QN = %q, want f(int)", fn.QualifiedName)
+	}
+}

@@ -2257,3 +2257,120 @@ func TestNormalizeEABaseObjectMacroAsCall(t *testing.T) {
 		t.Errorf("declaration must remain: %q", out)
 	}
 }
+
+// TestConditionalControlMacroRewritesToKeyword 回归 ffead-cpp：对象式宏展开体仅为
+// `if` / `if constexpr` 时，`MC_IF (cond) { } else if (...) { }` 调用点应把宏名
+// 等长改写为关键字（而非整体置空）；整体置空会让 `else`/`else if` 失去配对的
+// `if`，tree-sitter 将孤立的 `else` 解析成 ERROR 使整段语法塌陷。
+// 判据：等长改写 + 去空白后仍为完整的 `if (c) { } else if (d) { }` 链。
+func TestConditionalControlMacroRewritesToKeyword(t *testing.T) {
+	cases := map[string]struct {
+		define string
+		macro  preproc.MacroInfo
+	}{
+		"if": {
+			"#define MC_IF if\n",
+			preproc.MacroInfo{Name: "MC_IF", Kind: preproc.MacroObject, Body: "if", Shape: preproc.ShapeOther},
+		},
+		"if_constexpr": {
+			"#define MC_IF if constexpr\n",
+			preproc.MacroInfo{Name: "MC_IF", Kind: preproc.MacroObject, Body: "if constexpr", Shape: preproc.ShapeOther},
+		},
+	}
+	for name, tc := range cases {
+		src := []byte(tc.define +
+			"void f(int c, int d) { MC_IF (c) { g(); } else if (d) { h(); } }\n")
+		out := preproc.NormalizeMacrosWith(src, map[string]preproc.MacroInfo{"MC_IF": tc.macro}, nil)
+
+		if len(out) != len(src) {
+			t.Fatalf("[%s] length changed: %d -> %d", name, len(src), len(out))
+		}
+		// 宏名被改写为关键字，使用处不再残留 MC_IF。
+		if bytes.Contains(out, []byte("MC_IF")) {
+			// 定义行 `#define MC_IF ...` 仍应保留，故仅检查非定义行。
+			code := out[bytes.IndexByte(out, '\n')+1:]
+			if bytes.Contains(code, []byte("MC_IF")) {
+				t.Errorf("[%s] MC_IF usage should be rewritten to keyword: %q", name, out)
+			}
+		}
+		// 去空白后仍是完整的 if/else-if 链，证明关键字改写保住了 else 配对。
+		compact := strings.ReplaceAll(string(out), " ", "")
+		if !strings.Contains(compact, "if(c){g();}elseif(d){h();}") {
+			t.Errorf("[%s] conditional macro not rewritten to `if` (else-chain broken): %q", name, out)
+		}
+	}
+}
+
+// TestConditionalControlMacroRewriteGuards 反向守卫：展开体自带语句/块
+// （`#define CHECK() if (x) { return; }`）或调用实参为空（`MC_IF ()`）时，
+// 不得把宏名改写为裸 `if`（会在调用点留下空的 `if ()` 与残块），应保持可解析。
+func TestConditionalControlMacroRewriteGuards(t *testing.T) {
+	// 展开体自带块：函数式宏 CHECK() → if (x) { return; }，调用点无对应块。
+	macros := map[string]preproc.MacroInfo{
+		"CHECK": {Name: "CHECK", Kind: preproc.MacroFunction, Body: "if (x) { return; }", Shape: preproc.ShapeOther},
+	}
+	src := []byte("void f() { CHECK(); }\n")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("if ()")) {
+		t.Errorf("body-with-block macro must not be rewritten to bare `if`: %q", out)
+	}
+	if !bytes.Contains(out, []byte("CHECK()")) {
+		t.Errorf("body-with-block macro invocation should remain intact: %q", out)
+	}
+
+	// 空实参：`MC_IF ()` 不得改写为 `if ()`。
+	macros2 := map[string]preproc.MacroInfo{
+		"MC_IF": {Name: "MC_IF", Kind: preproc.MacroObject, Body: "if", Shape: preproc.ShapeOther},
+	}
+	src2 := []byte("void f() { MC_IF (); }\n")
+	out2 := preproc.NormalizeMacrosWith(src2, macros2, nil)
+	if len(out2) != len(src2) {
+		t.Fatalf("length changed: %d -> %d", len(src2), len(out2))
+	}
+	if bytes.Contains(out2, []byte("if ()")) {
+		t.Errorf("empty-arg conditional macro must not be rewritten to bare `if`: %q", out2)
+	}
+}
+
+// TestProjectMacroUnionSkipsKeywordLeak 回归 ffead-cpp：项目级宏并集（global）
+// 含 `#define inline __inline`（ShapeAttribute）时，未在翻译单元可见该定义的
+// 文件里 `inline bool f()` 的 `inline` 必须保留——关键字形态的宏不得从项目级
+// 并集泄漏、把 C++ 关键字当成属性宏整体置空。
+func TestProjectMacroUnionSkipsKeywordLeak(t *testing.T) {
+	global := map[string]preproc.MacroInfo{
+		"inline": {Name: "inline", Kind: preproc.MacroObject, Body: "__inline", Shape: preproc.ShapeAttribute},
+	}
+	src := []byte("inline bool f(int x);\n")
+	out := preproc.NormalizeMacrosWith(src, nil, global)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("inline bool f")) {
+		t.Errorf("project-global keyword macro leaked and blanked `inline`: %q", out)
+	}
+}
+
+// TestTranslationUnitKeywordMacroStillApplies 对照：翻译单元自身可见的 macros
+// 表仍允许 `#define inline __inline` 生效——`inline` 行首宏被置空，返回类型
+// `bool` 与声明符保留。用于确认「跳过」仅作用于项目级并集，不误伤 TU 内定义。
+func TestTranslationUnitKeywordMacroStillApplies(t *testing.T) {
+	macros := map[string]preproc.MacroInfo{
+		"inline": {Name: "inline", Kind: preproc.MacroObject, Body: "__inline", Shape: preproc.ShapeAttribute},
+	}
+	src := []byte("inline bool f(int x);\n")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("inline bool f")) {
+		t.Errorf("translation-unit `inline` macro should still apply: %q", out)
+	}
+	if !bytes.Contains(out, []byte("bool f(int x)")) {
+		t.Errorf("return type and declarator must remain after blanking: %q", out)
+	}
+}

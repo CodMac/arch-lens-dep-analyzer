@@ -1123,8 +1123,15 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 		t.fn[name] = true
 	}
 	// 翻译单元宏表优先于单文件启发式；项目级并集兜底头文件片段场景。
-	merge := func(m map[string]MacroInfo) {
+	merge := func(m map[string]MacroInfo, skipKeywords bool) {
 		for name, info := range m {
+			// 项目级并集包含所有文件的宏定义。某个 .cpp 里的
+			// `#define inline __inline` 若泄漏到其它文件，会把 C++ 关键字
+			// `inline` 当作属性宏整体置空，破坏无关文件的声明。关键字形态
+			// 的宏只在真正可见它的翻译单元（macros）中生效。
+			if skipKeywords && (declQualifierWords[name] || attributeWords[name] || builtinTypeWords[name]) {
+				continue
+			}
 			if info.Kind == MacroFunction {
 				t.fn[name] = true
 				delete(t.obj, name)
@@ -1135,8 +1142,8 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 			t.info[name] = info
 		}
 	}
-	merge(macros)
-	merge(global)
+	merge(macros, false)
+	merge(global, true)
 	// 平台调用约定宏兜底：项目未定义（系统 SDK 提供）时也按属性对象处理。
 	for name := range builtinAttributeMacros {
 		if _, ok := t.info[name]; ok {
@@ -1205,6 +1212,11 @@ func (t *macroTable) attributeObject(name string, visiting map[string]bool) bool
 		defer delete(visiting, name)
 		for _, tok := range strings.Fields(b) {
 			if attributeWords[tok] {
+				continue
+			}
+			// `inline __attribute__((always_inline))` 这类组合：GCC/MSVC 属性
+			// 说明符本身也是纯属性（MurmurHash3 的 FORCE_INLINE）。
+			if strings.HasPrefix(tok, "__attribute__") || strings.HasPrefix(tok, "__declspec") {
 				continue
 			}
 			if isSimpleIdentifier(tok) && t.attributeObject(tok, visiting) {
@@ -1284,6 +1296,58 @@ func (t *macroTable) attrBody(name string, visiting map[string]bool) bool {
 // isControlFlowObject 判定对象式宏展开后是否为控制流语句（if/for/while/...）。
 // 典型如协程宏 BOOST_ASIO_CORO_YIELD（展开为 for/if）。置空宏名后，
 // 其后的块成为普通复合语句，语法保持完好。
+// conditionKeyword 返回控制流宏展开体前导的「条件关键字」（if/while/switch）。
+// 这类宏必须等长改写为关键字而不是整体置空：置空后 `else`/`else if` 会
+// 失去配对的 `if`，tree-sitter 将其解析为孤立 `else`，导致整段语法塌陷
+// （concurrentqueue.h 的 MOODYCAMEL_CONSTEXPR_IF + else if 链）。
+// for/do/else 不在此列：其宏实参形态与关键字参数列表不一定对应。
+func (t *macroTable) conditionKeyword(name string) string {
+	info, ok := t.info[name]
+	if !ok {
+		return ""
+	}
+	return t.conditionKeywordBody(info.Body, make(map[string]bool))
+}
+
+func (t *macroTable) conditionKeywordBody(body string, visiting map[string]bool) string {
+	b := strings.TrimSpace(body)
+	if b == "" {
+		return ""
+	}
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	first := b[s:i]
+	// 只接受「展开体仅有关键字本身」的形态：宏只提供 `if`/`if constexpr`
+	// （条件与块由调用点提供），改写为关键字可保持 else 链配对。
+	// 展开体自带语句/块（`#define CHECK() if (...) { ... }`）时不能改写：
+	// 调用点没有对应的块，改写后语义与语法都不完整，应整体置空。
+	rest := strings.TrimSpace(b[i:])
+	switch first {
+	case "if":
+		if rest == "" || rest == "constexpr" {
+			return "if"
+		}
+	case "while", "switch":
+		if rest == "" {
+			return first
+		}
+	}
+	if first != "" && !visiting[first] {
+		if info, ok := t.info[first]; ok {
+			visiting[first] = true
+			defer delete(visiting, first)
+			return t.conditionKeywordBody(info.Body, visiting)
+		}
+	}
+	return ""
+}
+
 func (t *macroTable) isControlFlowObject(name string) bool {
 	info, ok := t.info[name]
 	if !ok {
@@ -1754,6 +1818,16 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 									break
 								}
 							}
+						}
+						// 条件控制宏（展开体为 if/while/switch）：把宏名等长改写为
+						// 关键字，保留实参中的条件。整体置空会留下裸块并让后续
+						// `else`/`else if` 失去配对，触发整段语法塌陷。
+						if kw := table.conditionKeyword(name); kw != "" && end > 0 &&
+							strings.TrimSpace(string(line[j+1:end-1])) != "" {
+							blankRange(out, pos+s, pos+i)
+							copy(out[pos+s:pos+i], kw)
+							i = end
+							continue
 						}
 						// 空展开的函数式宏既可能是属性宏，也可能是「编译掉调用」的
 						// 占位宏（`#define setBinaryMode(X,Y)`）。若调用后直接跟块，
