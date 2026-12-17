@@ -68,7 +68,84 @@ func NormalizeMacroComments(src []byte) []byte {
 		}
 		pos = eol + 1
 	}
+	return moveEmptyDefineEOL(out)
+}
+
+// moveEmptyDefineEOL 把「宏体只含空白」的 #define 行尾空白移到换行之后。
+// tree-sitter-cpp 在宏体只剩空白时会把下一行（甚至下一条 #include/声明）
+// 吞进 preproc_arg，导致 import 丢失、返回类型丢失。将「空白 + \n」旋转为
+// 「\n + 空白」可让宏定义立即结束：字节总数、换行数量、宏名/参数坐标均不变，
+// 后续行号不受影响，宏元素仍可正常提取。
+func moveEmptyDefineEOL(out []byte) []byte {
+	pos := 0
+	for pos < len(out) {
+		eol := bytes.IndexByte(out[pos:], '\n')
+		if eol < 0 {
+			eol = len(out)
+		} else {
+			eol += pos
+		}
+		t := bytes.TrimLeft(out[pos:eol], " \t")
+		if eol < len(out) && bytes.HasPrefix(t, []byte("#define")) && (len(t) == 7 || !isIdentChar(t[7])) {
+			i := pos + (eol - pos - len(t)) + len("#define")
+			for i < eol && (out[i] == ' ' || out[i] == '\t') {
+				i++
+			}
+			nameStart := i
+			for i < eol && isIdentChar(out[i]) {
+				i++
+			}
+			sigEnd := i
+			if i > nameStart {
+				j := i
+				for j < eol && (out[j] == ' ' || out[j] == '\t') {
+					j++
+				}
+				if j < eol && out[j] == '(' {
+					depth := 0
+					for ; j < eol; j++ {
+						switch out[j] {
+						case '(':
+							depth++
+						case ')':
+							depth--
+							if depth == 0 {
+								sigEnd = j + 1
+							}
+						}
+						if depth == 0 && sigEnd == j+1 {
+							break
+						}
+					}
+				}
+			}
+			body := out[sigEnd:eol]
+			// 宏体只含空白（sigEnd 之后全是空白）且无续行：把行尾空白移到换行后。
+			ws := eol
+			for ws > sigEnd && (out[ws-1] == ' ' || out[ws-1] == '\t') {
+				ws--
+			}
+			if i > nameStart && ws == sigEnd && ws < eol &&
+				!bytes.ContainsRune(body, '\\') && isBlankBytes(body) {
+				out[eol] = ' '
+				out[ws] = '\n'
+				for k := ws + 1; k < eol; k++ {
+					out[k] = ' '
+				}
+			}
+		}
+		pos = eol + 1
+	}
 	return out
+}
+
+func isBlankBytes(b []byte) bool {
+	for _, c := range b {
+		if c != ' ' && c != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // blankMacroComments 从 start（`#define` 行首）起扫描一个逻辑行，
@@ -80,7 +157,7 @@ func blankMacroComments(out, src []byte, start int) int {
 		c := src[i]
 		if inBlock {
 			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
-				out[i], out[i+1] = ' ', ' '
+				out[i], out[i+1] = '	', '	'
 				inBlock = false
 				i += 2
 				continue
@@ -89,7 +166,7 @@ func blankMacroComments(out, src []byte, start int) int {
 			// 置空它会破坏后续 `endsWithBackslash` 对逻辑行的判定，宏体尾部会
 			// 泄漏成源码。反斜杠本身可安全保留。
 			if c != '\n' && c != '\\' {
-				out[i] = ' '
+				out[i] = '	'
 			}
 			i++
 			continue
@@ -100,7 +177,7 @@ func blankMacroComments(out, src []byte, start int) int {
 			continue
 		case '/':
 			if i+1 < len(src) && src[i+1] == '*' {
-				out[i], out[i+1] = ' ', ' '
+				out[i], out[i+1] = '	', '	'
 				inBlock = true
 				i += 2
 				continue
@@ -109,7 +186,7 @@ func blankMacroComments(out, src []byte, start int) int {
 				for i < len(src) && src[i] != '\n' {
 					// 同块注释：`// ... \` 的续行反斜杠必须保留。
 					if src[i] != '\\' {
-						out[i] = ' '
+						out[i] = '	'
 					}
 					i++
 				}
@@ -249,7 +326,11 @@ func replaceTypeMacroLines(src []byte, re *regexp.Regexp, fn func(m []byte, sub 
 func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byte, []MacroAnn) {
 	var anns []MacroAnn
 
-	out := replaceTypeMacroLines(src, typeMacroBeforeRe, func(m []byte, sub [][]byte) []byte {
+	// `#define X /* nothing */` 的注释会让 tree-sitter 把后续若干行吞进
+	// preproc_arg（宏体只含注释时尤其明显），连带丢掉下一条声明的返回类型。
+	// 等长置空 #define 行上的注释，使宏体恢复为空。
+	out := normalizeDefineComments(src)
+	out = replaceTypeMacroLines(out, typeMacroBeforeRe, func(m []byte, sub [][]byte) []byte {
 		anns = append(anns, MacroAnn{Macro: string(sub[2]), Type: string(sub[4])})
 		return rebuildWithBlanked(m, sub, 2)
 	})
@@ -276,6 +357,82 @@ func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byt
 // 函数式调用，导致类型名丢失/类体失配。这里把实参 `(...)` 置空，保留宏名
 // 作为类型名（`class GTEST_1_TUPLE_    {`），语法恢复为正常类型声明。
 var typeNameFunctionMacroRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|union|enum)[ \t]+)([A-Z_][A-Z0-9_]*)\(`)
+
+// normalizeDefineComments 等长置空预处理 `#define` 行上的注释。
+// 宏体只含注释（`#define yyfreestack(data) /* nothing */`）时，tree-sitter
+// 会把后续预处理行与下一个声明的一部分并入 preproc_arg，导致返回类型丢失、
+// 被误判为构造器。注释不参与语义，置空安全。
+func normalizeDefineComments(src []byte) []byte {
+	out := make([]byte, len(src))
+	copy(out, src)
+	inDefine := false
+	inBlock := false
+	inQuote := byte(0)
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		if i == 0 || src[i-1] == '\n' {
+			inDefine = false
+			inQuote = 0
+			j := i
+			for j < len(out) && (out[j] == ' ' || out[j] == '\t') {
+				j++
+			}
+			if j < len(out) && out[j] == '#' {
+				k := j + 1
+				for k < len(out) && (out[k] == ' ' || out[k] == '\t') {
+					k++
+				}
+				if bytes.HasPrefix(out[k:], []byte("define")) &&
+					(k+6 >= len(out) || !isIdentChar(out[k+6])) {
+					inDefine = true
+				}
+			}
+		}
+		if !inDefine || c == '\n' {
+			continue
+		}
+		if inQuote != 0 {
+			if c == '\\' {
+				if i+1 < len(out) && out[i+1] != '\n' {
+					i++
+				}
+				continue
+			}
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if inBlock {
+			out[i] = '	'
+			if c == '*' && i+1 < len(out) && out[i+1] == '/' {
+				out[i+1] = ' '
+				i++
+				inBlock = false
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if c == '/' && i+1 < len(out) {
+			if out[i+1] == '*' {
+				out[i], out[i+1] = '	', '	'
+				i++
+				inBlock = true
+				continue
+			}
+			if out[i+1] == '/' {
+				for ; i < len(out) && out[i] != '\n'; i++ {
+					out[i] = '	'
+				}
+				continue
+			}
+		}
+	}
+	return moveEmptyDefineEOL(out)
+}
 
 // normalizeTypeNameFunctionMacros 置空「函数式宏作类型名」的实参。
 func normalizeTypeNameFunctionMacros(src []byte) []byte {
@@ -904,6 +1061,13 @@ type macroTable struct {
 // 它们出现在声明符之后或类型之前，整段置空不改变语法。
 var builtinAttributeCalls = map[string]bool{
 	"__attribute__": true, "__attribute": true, "__declspec": true,
+	// EABase（EASTL 依赖，通常不在待分析仓库内）的声明说明符宏：
+	// `EA_CONSTEXPR`/`EA_NOEXCEPT_IF(...)`/`EA_PREFIX_ALIGN(...)` 等。
+	// 不置空会让 tree-sitter 把它们当成返回类型/命名空间段。
+	"EA_PREFIX_ALIGN": true, "EA_NOEXCEPT_IF": true, "EA_NOEXCEPT_EXPR": true,
+	"EA_DISABLE_GCC_WARNING": true, "EA_DISABLE_CLANG_WARNING": true,
+	"EA_DISABLE_VC_WARNING": true, "EA_RESTORE_GCC_WARNING": true,
+	"EA_RESTORE_CLANG_WARNING": true, "EA_RESTORE_VC_WARNING": true,
 }
 
 // builtinAttributeMacros 是常见平台 SDK 中未在本项目头文件集内定义的
@@ -917,6 +1081,21 @@ var builtinAttributeMacros = map[string]bool{
 	// glibc 的 extern "C" 开闭括号宏：成对置空后括号平衡，声明按普通
 	// C++ 声明解析。
 	"__BEGIN_DECLS": true, "__END_DECLS": true,
+	// Windows SDK 的 SAL 注解宏：位于类型之前（`IN HANDLE h`），项目内
+	// 通常看不到定义。不置空会被 tree-sitter 当成类型，导致 HANDLE 等
+	// 真实类型被误当作声明符（幻影 VARIABLE）。
+	"IN": true, "OUT": true, "OPTIONAL": true, "INOUT": true,
+	"IN_OPT": true, "OUT_OPT": true, "INOUT_OPT": true,
+	"_In_": true, "_Out_": true, "_Inout_": true,
+	"_In_opt_": true, "_Out_opt_": true, "_Inout_opt_": true,
+	"_In_z_": true, "_Out_z_": true, "_Inout_z_": true,
+	"_Reserved_": true, "_Check_return_": true, "_Success_": true,
+	"_Post_": true, "_Pre_": true,
+	// EABase 的 constexpr/inline 说明符：`inline EA_CONSTEXPR T f()`。
+	// 项目内通常不可见，按纯属性置空；保留真实返回类型 `T`。
+	"EA_CONSTEXPR": true, "EA_CONSTEXPR_OR_CONST": true,
+	"EA_CPP14_CONSTEXPR": true, "EA_CPP17_CONSTEXPR": true, "EA_CPP20_CONSTEXPR": true,
+	"EA_FORCE_INLINE": true, "EA_NO_INLINE": true,
 	// <inttypes.h> 的格式化串拼接宏（`"%" PRId64`）：置空后为合法字符串。
 	"PRId8": true, "PRId16": true, "PRId32": true, "PRId64": true, "PRIdMAX": true,
 	"PRIi8": true, "PRIi16": true, "PRIi32": true, "PRIi64": true, "PRIiMAX": true,
@@ -940,8 +1119,15 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 		t.fn[name] = true
 	}
 	// 翻译单元宏表优先于单文件启发式；项目级并集兜底头文件片段场景。
-	merge := func(m map[string]MacroInfo) {
+	merge := func(m map[string]MacroInfo, skipKeywords bool) {
 		for name, info := range m {
+			// 项目级并集包含所有文件的宏定义。某个 .cpp 里的
+			// `#define inline __inline` 若泄漏到其它文件，会把 C++ 关键字
+			// `inline` 当作属性宏整体置空，破坏无关文件的声明。关键字形态
+			// 的宏只在真正可见它的翻译单元（macros）中生效。
+			if skipKeywords && (declQualifierWords[name] || attributeWords[name] || builtinTypeWords[name]) {
+				continue
+			}
 			if info.Kind == MacroFunction {
 				t.fn[name] = true
 				delete(t.obj, name)
@@ -952,8 +1138,8 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 			t.info[name] = info
 		}
 	}
-	merge(macros)
-	merge(global)
+	merge(macros, false)
+	merge(global, true)
 	// 平台调用约定宏兜底：项目未定义（系统 SDK 提供）时也按属性对象处理。
 	for name := range builtinAttributeMacros {
 		if _, ok := t.info[name]; ok {
@@ -1022,6 +1208,11 @@ func (t *macroTable) attributeObject(name string, visiting map[string]bool) bool
 		defer delete(visiting, name)
 		for _, tok := range strings.Fields(b) {
 			if attributeWords[tok] {
+				continue
+			}
+			// `inline __attribute__((always_inline))` 这类组合：GCC/MSVC 属性
+			// 说明符本身也是纯属性（MurmurHash3 的 FORCE_INLINE）。
+			if strings.HasPrefix(tok, "__attribute__") || strings.HasPrefix(tok, "__declspec") {
 				continue
 			}
 			if isSimpleIdentifier(tok) && t.attributeObject(tok, visiting) {
@@ -1101,6 +1292,58 @@ func (t *macroTable) attrBody(name string, visiting map[string]bool) bool {
 // isControlFlowObject 判定对象式宏展开后是否为控制流语句（if/for/while/...）。
 // 典型如协程宏 BOOST_ASIO_CORO_YIELD（展开为 for/if）。置空宏名后，
 // 其后的块成为普通复合语句，语法保持完好。
+// conditionKeyword 返回控制流宏展开体前导的「条件关键字」（if/while/switch）。
+// 这类宏必须等长改写为关键字而不是整体置空：置空后 `else`/`else if` 会
+// 失去配对的 `if`，tree-sitter 将其解析为孤立 `else`，导致整段语法塌陷
+// （concurrentqueue.h 的 MOODYCAMEL_CONSTEXPR_IF + else if 链）。
+// for/do/else 不在此列：其宏实参形态与关键字参数列表不一定对应。
+func (t *macroTable) conditionKeyword(name string) string {
+	info, ok := t.info[name]
+	if !ok {
+		return ""
+	}
+	return t.conditionKeywordBody(info.Body, make(map[string]bool))
+}
+
+func (t *macroTable) conditionKeywordBody(body string, visiting map[string]bool) string {
+	b := strings.TrimSpace(body)
+	if b == "" {
+		return ""
+	}
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	first := b[s:i]
+	// 只接受「展开体仅有关键字本身」的形态：宏只提供 `if`/`if constexpr`
+	// （条件与块由调用点提供），改写为关键字可保持 else 链配对。
+	// 展开体自带语句/块（`#define CHECK() if (...) { ... }`）时不能改写：
+	// 调用点没有对应的块，改写后语义与语法都不完整，应整体置空。
+	rest := strings.TrimSpace(b[i:])
+	switch first {
+	case "if":
+		if rest == "" || rest == "constexpr" {
+			return "if"
+		}
+	case "while", "switch":
+		if rest == "" {
+			return first
+		}
+	}
+	if first != "" && !visiting[first] {
+		if info, ok := t.info[first]; ok {
+			visiting[first] = true
+			defer delete(visiting, first)
+			return t.conditionKeywordBody(info.Body, visiting)
+		}
+	}
+	return ""
+}
+
 func (t *macroTable) isControlFlowObject(name string) bool {
 	info, ok := t.info[name]
 	if !ok {
@@ -1121,6 +1364,46 @@ func (t *macroTable) isControlFlowCall(name string) bool {
 		return false
 	}
 	return t.controlFlowBody(info.Body, make(map[string]bool))
+}
+
+// isLambdaTailCall 判定函数式宏的展开体是否以 lambda 声明符结尾，
+// 即 `... + [=](auto&& yield)` 这类「调用后紧跟的块就是 lambda 体」的宏。
+// 典型为 folly 的 GENERATOR(T)（展开为 GeneratorBuilder<T>() + [=](auto&& yield)）。
+func (t *macroTable) isLambdaTailCall(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	b := strings.TrimSpace(info.Body)
+	if b == "" || b[len(b)-1] != ')' {
+		return false
+	}
+	// 从结尾回溯出 lambda 声明符 `](...)`：结尾是 ')'，向前找配对的 '('，
+	// 再向前跳过空白，期望是 ']'。
+	depth := 0
+	open := -1
+	for i := len(b) - 1; i >= 0; i-- {
+		switch b[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				open = i
+			}
+		}
+		if open >= 0 {
+			break
+		}
+	}
+	if open < 0 {
+		return false
+	}
+	j := open - 1
+	for j >= 0 && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
+		j--
+	}
+	return j >= 0 && b[j] == ']'
 }
 
 // controlFlowWords 是展开体前导出现即说明其为控制流语句的关键字。
@@ -1431,6 +1714,18 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 					}
 				}
 				if table.isAttributeObject(name) {
+					// 属性对象宏被当作函数式宏使用（EABase 的 `EA_NOEXCEPT(expr)`，
+					// config.h 中却是对象式空宏）：连同实参一并置空，否则残留的
+					// `(expr)` 会被解析成参数列表，给函数 QN 追加伪形参。
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if open, end, ok := callSpan(line, i); ok && open == j {
+						blankRange(out, pos+s, pos+end)
+						i = end
+						continue
+					}
 					blankRange(out, pos+s, pos+i)
 					continue
 				}
@@ -1540,6 +1835,18 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 				// 函数式属性宏（如 GUARDED_BY(x) → __attribute__((guarded_by(x)))）：
 				// 整段调用展开后不产生语法，连同实参一并置空。
 				// 控制流宏（协程宏等）同样整段置空，其后的块成为普通复合语句。
+				// 展开体以 lambda 声明符结尾（`#define GENERATOR(T) ... + [=](auto&& yield)`）：
+				// 调用后的 `{...}` 是 lambda 体。未展开时 tree-sitter 会把它当成
+				// 函数定义/声明并吞掉后续 `}`，使外层测试函数一直延到文件尾。
+				// 等长改写为 `[]()`，保留块及其内部语句。
+				if table.isLambdaTailCall(name) {
+					if _, end, ok := callSpan(line, i); ok && nextNonSpaceIs(src, pos+end, '{') {
+						blankRange(out, pos+s, pos+end)
+						copy(out[pos+s:], "[]()")
+						i = end
+						continue
+					}
+				}
 				attrCall := table.isAttributeCall(name)
 				cfCall := table.isControlFlowCall(name)
 				if attrCall || cfCall {
@@ -1560,12 +1867,30 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 								}
 							}
 						}
+						// 条件控制宏（展开体为 if/while/switch）：把宏名等长改写为
+						// 关键字，保留实参中的条件。整体置空会留下裸块并让后续
+						// `else`/`else if` 失去配对，触发整段语法塌陷。
+						if kw := table.conditionKeyword(name); kw != "" && end > 0 &&
+							strings.TrimSpace(string(line[j+1:end-1])) != "" {
+							blankRange(out, pos+s, pos+i)
+							copy(out[pos+s:pos+i], kw)
+							i = end
+							continue
+						}
 						// 空展开的函数式宏既可能是属性宏，也可能是「编译掉调用」的
 						// 占位宏（`#define setBinaryMode(X,Y)`）。若调用后直接跟块，
 						// 它是同名函数定义（宏定义处于另一条件分支、当前位置未生效），
 						// 不能置空，否则函数名与参数丢失、只剩无体名函数。
 						followBlock := end > 0 && nextNonSpaceIs(src, pos+end, '{')
-						if end > 0 && ((attrCall && !followBlock) || (cfCall && followBlock)) {
+						// 后缀属性宏（`f(args) EA_NOEXCEPT_IF(pred) { body }`）：
+						// 宏名前是函数参数列表的 `)`，说明它是声明后缀而非同名函数
+						// 定义，即便后面跟块也应置空。
+						p := s - 1
+						for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+							p--
+						}
+						suffixAttr := attrCall && p >= 0 && line[p] == ')'
+						if end > 0 && ((attrCall && (!followBlock || suffixAttr)) || (cfCall && followBlock)) {
 							blankRange(out, pos+s, pos+end)
 							i = end
 						} else if end < 0 && attrCall {
@@ -1930,6 +2255,12 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		return
 	}
 	multiline := end > eol
+	// 首个实参是控制流语句（`EXPECT_THROW(for (...) {...}, E)`）：未展开时
+	// tree-sitter 会把 for 误当声明并吞掉后续 `}`，使外层函数体一直延到文件尾。
+	// 置空宏名/左括号与首实参之后的剩余实参，保留控制流语句本身。
+	if blankControlFlowMacroFirstArg(out, s, i, end) {
+		return
+	}
 	// 返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE(...) 后跟函数名）：
 	// 保留宏名作返回类型，仅置空实参，使下一行的函数名正常解析（GAP-5）。
 	if table.isTypeMacro(name) {
@@ -1990,6 +2321,129 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		return
 	}
 	blankRange(out, s, end)
+}
+
+// blankControlFlowMacroFirstArg 处理「首个实参是控制流语句」的独立宏调用。
+//
+// 典型来源是 gtest 的 `EXPECT_THROW(for (...) { ... }, std::length_error);`：
+// 宏不展开时 tree-sitter 会把 `for` 当声明符解析，错误恢复会让外层函数体
+// 越过本应闭合的 `}` 一直吞到文件尾，后续 TEST/namespace 全部错挂其下。
+// 该形态无法在未展开的前提下按原样解析，这里退化为保留控制流语句本身：
+// 置空宏名及左括号（`MACRO(`）与首实参之后的剩余实参，得到合法的
+// `for (...) { ... };`。仅处理首实参确为带块控制流语句的形态，其余不动。
+func blankControlFlowMacroFirstArg(out []byte, nameStart, open, end int) bool {
+	a := macroSkipSpace(out, open+1)
+	kw := ""
+	for _, w := range []string{"for", "while", "switch", "if", "try", "do"} {
+		if macroWordAt(out, a, w) != 0 {
+			kw = w
+			break
+		}
+	}
+	if kw == "" {
+		return false
+	}
+	p := macroSkipSpace(out, a+len(kw))
+	if kw == "do" || kw == "try" {
+		if p >= len(out) || out[p] != '{' {
+			return false
+		}
+	} else {
+		if p >= len(out) || out[p] != '(' {
+			return false
+		}
+		closeParen := macroMatchParen(out, p)
+		if closeParen < 0 {
+			return false
+		}
+		p = macroSkipSpace(out, closeParen+1)
+		if p >= len(out) || out[p] != '{' {
+			return false
+		}
+	}
+	closeBrace := matchBraceForward(out, p)
+	if closeBrace < 0 || closeBrace >= end {
+		return false
+	}
+	// if 的 else 块仍属首实参，一并保留。
+	if kw == "if" {
+		if t := macroSkipSpace(out, closeBrace+1); macroWordAt(out, t, "else") != 0 {
+			t = macroSkipSpace(out, t+len("else"))
+			if t < len(out) && out[t] == '{' {
+				if c := matchBraceForward(out, t); c >= 0 {
+					closeBrace = c
+				}
+			}
+		}
+	}
+	t := macroSkipSpace(out, closeBrace+1)
+	if t >= end || (out[t] != ',' && out[t] != ')') {
+		return false
+	}
+	blankRange(out, nameStart, a)
+	blankRange(out, closeBrace+1, end)
+	return true
+}
+
+// matchBraceForward 返回与 open 处 '{' 配对的 '}' 下标（-1 表示无）。
+func matchBraceForward(b []byte, open int) int {
+	depth := 0
+	for j := open; j < len(b); j++ {
+		switch b[j] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// macroSkipSpace 跳过空白（含换行）并返回下标。
+func macroSkipSpace(b []byte, pos int) int {
+	for pos < len(b) {
+		switch b[pos] {
+		case ' ', '\t', '\r', '\n':
+			pos++
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
+// macroWordAt 判断 pos 处是否为独立标识符 w，是则返回 w 长度，否则 0。
+func macroWordAt(b []byte, pos int, w string) int {
+	if pos < 0 || pos+len(w) > len(b) || string(b[pos:pos+len(w)]) != w {
+		return 0
+	}
+	if pos > 0 && isIdentChar(b[pos-1]) {
+		return 0
+	}
+	if pos+len(w) < len(b) && isIdentChar(b[pos+len(w)]) {
+		return 0
+	}
+	return len(w)
+}
+
+// macroMatchParen 返回与 open 处 '(' 配对的 ')' 下标（-1 表示无）。
+func macroMatchParen(b []byte, open int) int {
+	depth := 0
+	for j := open; j < len(b); j++ {
+		switch b[j] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
 }
 
 // testMacroNames 是「宏调用后紧跟函数体 `{`」的测试框架宏。

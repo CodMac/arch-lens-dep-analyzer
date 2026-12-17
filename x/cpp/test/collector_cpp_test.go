@@ -2873,3 +2873,54 @@ func TestCollectorCppVexingNewArg(t *testing.T) {
 	AssertNoKind(t, gc, qn, model.FunctionDecl)
 	AssertMores(t, gc, qn, constants.VariableRawType, "VexLocale")
 }
+
+// TestCollectorCppMacroStatementDecl 两条宏语句（CGRAPH_FUNCTION_BEGIN +
+// CGRAPH_ASSERT_NOT_NULL(...)）被 tree-sitter 误解析为 declaration 时，
+// 不得产出 raw_type 为 CGRAPH_FUNCTION_BEGIN 的幻影 VARIABLE；
+// 同作用域的合法声明（int y(5); / CGRAPH_UNIQUE_LOCK lock;）不受影响。
+func TestCollectorCppMacroStatementDecl(t *testing.T) {
+	const src = `
+class Handler {
+public:
+    void setup() {
+        CGRAPH_FUNCTION_BEGIN
+        CGRAPH_ASSERT_NOT_NULL(this->event_manager_)
+    }
+
+    void start() {
+        CGRAPH_FUNCTION_BEGIN
+        CGRAPH_ASSERT_NOT_NULL(stage_manager_);
+    }
+
+    void legal() {
+        int y(5);
+        CGRAPH_UNIQUE_LOCK lock;
+    }
+
+    void* event_manager_;
+    void* stage_manager_;
+};
+`
+	root, path := writeSourceToTemp(t, "ms.cpp", src)
+	gc := RunCollection(t, root, []string{path})
+
+	// 任何 raw_type 为 CGRAPH_FUNCTION_BEGIN 的 VARIABLE 都是误解析幻影。
+	for _, def := range gc.Definitions() {
+		el := def.Element
+		if el.Kind != model.Variable {
+			continue
+		}
+		if rt, _ := el.GetMores()[constants.VariableRawType].(string); rt == "CGRAPH_FUNCTION_BEGIN" {
+			t.Errorf("phantom VARIABLE from macro statement: %s (raw_type=%q)", el.QualifiedName, rt)
+		}
+	}
+	// 幻影声明符名不得以 VARIABLE 形态出现。
+	AssertNoKind(t, gc, "Handler::setup()::CGRAPH_ASSERT_NOT_NULL", model.Variable)
+	AssertNoKind(t, gc, "Handler::start()::CGRAPH_ASSERT_NOT_NULL", model.Variable)
+
+	// 合法声明不受影响。
+	AssertDef(t, gc, "Handler::legal()::y", model.Variable)
+	AssertMores(t, gc, "Handler::legal()::y", constants.VariableRawType, "int")
+	AssertDef(t, gc, "Handler::legal()::lock", model.Variable)
+	AssertMores(t, gc, "Handler::legal()::lock", constants.VariableRawType, "CGRAPH_UNIQUE_LOCK")
+}

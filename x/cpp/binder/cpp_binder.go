@@ -223,7 +223,9 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 	if !strings.Contains(base, helper.QNSep) && ownerQN != "" {
 		for scope := helper.PkgOf(ownerQN); scope != ""; {
 			scoped := helper.BuildQN(scope, base)
-			if entry, ok := gc.FindByQualifiedName(scoped); ok {
+			// 只接受类型：局部变量/字段可能与类型同名（`segment_type` 展开为
+			// `segment` 后，块内变量 `segment` 会抢先命中），变量不是类型 QN。
+			if entry, ok := gc.FindByQualifiedName(scoped); ok && isTypeElementKind(entry.Element.Kind) {
 				return entry.Element.QualifiedName
 			}
 			next := helper.PkgOf(scope)
@@ -239,6 +241,16 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, owner
 		return base
 	}
 	return ele.QualifiedName
+}
+
+// isTypeElementKind 判断元素是否为可作为类型依赖的目标种类。
+func isTypeElementKind(k model.ElementKind) bool {
+	switch k {
+	case model.Class, model.Struct, model.Enum, model.Type,
+		model.Interface, model.Trait, model.AnonymousClass, model.AnonymousStruct:
+		return true
+	}
+	return false
 }
 
 // expandAlias 展开 typedef/using 别名链。

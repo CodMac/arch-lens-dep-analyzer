@@ -1933,6 +1933,59 @@ func TestNormalizeMacroComments(t *testing.T) {
 	}
 }
 
+func TestNormalizeMacroLineCommentKeepsFollowingLine(t *testing.T) {
+	src := []byte("#define M 1 // macro comment\nint tail;\n")
+	out := preproc.NormalizeMacroComments(src)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("int tail;\n")) {
+		t.Errorf("line following macro comment lost: %q", out)
+	}
+	if bytes.Contains(out, []byte("macro comment")) {
+		t.Errorf("line comment in macro should be blanked: %q", out)
+	}
+}
+
+// TestNormalizeEmptyDefineCommentKeepsNextLine 回归：宏体只含注释的
+// `#define X /* comment */` 注释置空后必须立即结束，后续 #include 与声明
+// 不被 tree-sitter 吞进 preproc_arg；宏定义与后续行均保留、行数不变。
+func TestNormalizeEmptyDefineCommentKeepsNextLine(t *testing.T) {
+	src := []byte("#define X /* nothing */\n#include <vector>\nint tail;\n")
+	out := preproc.NormalizeMacroComments(src)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("/* nothing */")) {
+		t.Errorf("macro-body comment should be blanked: %q", out)
+	}
+	// 宏体只含空白：换行前移到宏签名之后，宏定义在首行内立即结束。
+	if !bytes.HasPrefix(out, []byte("#define X\n")) {
+		t.Errorf("empty macro body should end right after signature: %q", out)
+	}
+	// 后续 #include 与声明完整保留。
+	for _, want := range []string{"#include <vector>", "int tail;"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("following fragment %q lost: %q", want, out)
+		}
+	}
+	if bytes.Count(out, []byte("\n")) != bytes.Count(src, []byte("\n")) {
+		t.Errorf("line count changed: %q", out)
+	}
+
+	// 同样的空宏体后紧跟声明（非 #include）也不得被吞。
+	src2 := []byte("#define Y /* e */\nstruct S { int v; };\n")
+	out3 := preproc.NormalizeMacroComments(src2)
+	if !bytes.HasPrefix(out3, []byte("#define Y\n")) {
+		t.Errorf("empty macro body should end right after signature: %q", out3)
+	}
+	if !bytes.Contains(out3, []byte("struct S { int v; };")) {
+		t.Errorf("declaration after empty-body macro lost: %q", out3)
+	}
+}
+
 // TestPassLast 末分支策略（分支回补用）。
 func TestPassLast(t *testing.T) {
 	src := loadFixture(t, "split_args.cpp")
@@ -2107,4 +2160,322 @@ func bracketBalanceForTest(src []byte, from, to int) int {
 		return -depth
 	}
 	return depth
+}
+
+// TestProjectJoinOperatorAssignLines 回归：类内「返回类型单独成行、下一行以
+// operator= 开头」的声明（EASTL shared_ptr 形态）被合并为一行，tree-sitter 不再
+// 把 operator= 误解析为声明符、提前闭合外围类。变换保持字节数与换行数不变。
+func TestProjectJoinOperatorAssignLines(t *testing.T) {
+	src := []byte("struct S {\n    S &\n    operator=(const S &o);\n};\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Count(out, []byte("\n")) != bytes.Count(src, []byte("\n")) {
+		t.Fatalf("newline count changed: %d -> %d",
+			bytes.Count(src, []byte("\n")), bytes.Count(out, []byte("\n")))
+	}
+	// 返回类型与 operator= 合并到同一行；不再存在单独成行的返回类型。
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if !bytes.Contains(line, []byte("operator=")) {
+			continue
+		}
+		if !bytes.Contains(line, []byte("S")) {
+			t.Errorf("operator= line lost return type: %q (out=%q)", line, out)
+		}
+	}
+	if bytes.Contains(out, []byte("    S &\n")) {
+		t.Errorf("return type line should be merged, still standalone: %q", out)
+	}
+}
+
+// TestNormalizeEABaseConstexprSpecifier 回归：EABase 的 constexpr/inline 说明符宏
+// （EA_CONSTEXPR 等）即使项目内不可见也按纯属性置空，真实返回类型 `int` 与函数名
+// `f` 保留，不会被并入函数名。
+func TestNormalizeEABaseConstexprSpecifier(t *testing.T) {
+	src := []byte("inline EA_CONSTEXPR int f() { return 1; }\n")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("EA_CONSTEXPR")) {
+		t.Errorf("EA_CONSTEXPR should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("int f()")) {
+		t.Errorf("return type/name must remain intact: %q", out)
+	}
+	for _, name := range []string{"EA_CPP14_CONSTEXPR", "EA_CPP17_CONSTEXPR", "EA_FORCE_INLINE", "EA_NO_INLINE"} {
+		in := []byte(name + " void g();\n")
+		o := preproc.NormalizeMacrosWith(in, nil, nil)
+		if len(o) != len(in) {
+			t.Fatalf("%s: length changed %d -> %d", name, len(in), len(o))
+		}
+		if bytes.Contains(o, []byte(name)) {
+			t.Errorf("%s should be blanked: %q", name, o)
+		}
+		if !bytes.Contains(o, []byte("void g()")) {
+			t.Errorf("%s: declaration must remain: %q", name, o)
+		}
+	}
+}
+
+// TestNormalizeEABaseSuffixNoexceptIf 回归：后缀属性宏 `f(args) EA_NOEXCEPT_IF(pred)
+// { body }` 出现在函数体之前也应整段置空（即便后面跟块），不残留伪参数/伪方法。
+func TestNormalizeEABaseSuffixNoexceptIf(t *testing.T) {
+	src := []byte("int f(int x) EA_NOEXCEPT_IF(true) { return x; }\n")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("EA_NOEXCEPT_IF")) {
+		t.Errorf("EA_NOEXCEPT_IF should be blanked: %q", out)
+	}
+	if bytes.Contains(out, []byte("true")) {
+		t.Errorf("attribute macro argument should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("int f(int x)")) {
+		t.Errorf("real signature lost: %q", out)
+	}
+	if !bytes.Contains(out, []byte("{ return x; }")) {
+		t.Errorf("function body lost: %q", out)
+	}
+}
+
+// TestNormalizeEABaseObjectMacroAsCall 回归：属性对象宏被函数式使用
+// （config.h 中 `#define EA_NOEXCEPT`，使用处 `EA_NOEXCEPT(expr)`）时连同实参置空，
+// 否则残余 `(expr)` 会被解析成参数列表。
+func TestNormalizeEABaseObjectMacroAsCall(t *testing.T) {
+	macros := map[string]preproc.MacroInfo{
+		"EA_NOEXCEPT": {
+			Name:  "EA_NOEXCEPT",
+			Kind:  preproc.MacroObject,
+			Body:  "",
+			Shape: preproc.ShapeEmpty,
+		},
+	}
+	src := []byte("void f() EA_NOEXCEPT(true);\n")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("EA_NOEXCEPT")) {
+		t.Errorf("EA_NOEXCEPT should be blanked: %q", out)
+	}
+	if bytes.Contains(out, []byte("(true)")) {
+		t.Errorf("object macro call argument should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("void f()")) {
+		t.Errorf("declaration must remain: %q", out)
+	}
+}
+
+// TestConditionalControlMacroRewritesToKeyword 回归 ffead-cpp：对象式宏展开体仅为
+// `if` / `if constexpr` 时，`MC_IF (cond) { } else if (...) { }` 调用点应把宏名
+// 等长改写为关键字（而非整体置空）；整体置空会让 `else`/`else if` 失去配对的
+// `if`，tree-sitter 将孤立的 `else` 解析成 ERROR 使整段语法塌陷。
+// 判据：等长改写 + 去空白后仍为完整的 `if (c) { } else if (d) { }` 链。
+func TestConditionalControlMacroRewritesToKeyword(t *testing.T) {
+	cases := map[string]struct {
+		define string
+		macro  preproc.MacroInfo
+	}{
+		"if": {
+			"#define MC_IF if\n",
+			preproc.MacroInfo{Name: "MC_IF", Kind: preproc.MacroObject, Body: "if", Shape: preproc.ShapeOther},
+		},
+		"if_constexpr": {
+			"#define MC_IF if constexpr\n",
+			preproc.MacroInfo{Name: "MC_IF", Kind: preproc.MacroObject, Body: "if constexpr", Shape: preproc.ShapeOther},
+		},
+	}
+	for name, tc := range cases {
+		src := []byte(tc.define +
+			"void f(int c, int d) { MC_IF (c) { g(); } else if (d) { h(); } }\n")
+		out := preproc.NormalizeMacrosWith(src, map[string]preproc.MacroInfo{"MC_IF": tc.macro}, nil)
+
+		if len(out) != len(src) {
+			t.Fatalf("[%s] length changed: %d -> %d", name, len(src), len(out))
+		}
+		// 宏名被改写为关键字，使用处不再残留 MC_IF。
+		if bytes.Contains(out, []byte("MC_IF")) {
+			// 定义行 `#define MC_IF ...` 仍应保留，故仅检查非定义行。
+			code := out[bytes.IndexByte(out, '\n')+1:]
+			if bytes.Contains(code, []byte("MC_IF")) {
+				t.Errorf("[%s] MC_IF usage should be rewritten to keyword: %q", name, out)
+			}
+		}
+		// 去空白后仍是完整的 if/else-if 链，证明关键字改写保住了 else 配对。
+		compact := strings.ReplaceAll(string(out), " ", "")
+		if !strings.Contains(compact, "if(c){g();}elseif(d){h();}") {
+			t.Errorf("[%s] conditional macro not rewritten to `if` (else-chain broken): %q", name, out)
+		}
+	}
+}
+
+// TestConditionalControlMacroRewriteGuards 反向守卫：展开体自带语句/块
+// （`#define CHECK() if (x) { return; }`）或调用实参为空（`MC_IF ()`）时，
+// 不得把宏名改写为裸 `if`（会在调用点留下空的 `if ()` 与残块），应保持可解析。
+func TestConditionalControlMacroRewriteGuards(t *testing.T) {
+	// 展开体自带块：函数式宏 CHECK() → if (x) { return; }，调用点无对应块。
+	macros := map[string]preproc.MacroInfo{
+		"CHECK": {Name: "CHECK", Kind: preproc.MacroFunction, Body: "if (x) { return; }", Shape: preproc.ShapeOther},
+	}
+	src := []byte("void f() { CHECK(); }\n")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("if ()")) {
+		t.Errorf("body-with-block macro must not be rewritten to bare `if`: %q", out)
+	}
+	if !bytes.Contains(out, []byte("CHECK()")) {
+		t.Errorf("body-with-block macro invocation should remain intact: %q", out)
+	}
+
+	// 空实参：`MC_IF ()` 不得改写为 `if ()`。
+	macros2 := map[string]preproc.MacroInfo{
+		"MC_IF": {Name: "MC_IF", Kind: preproc.MacroObject, Body: "if", Shape: preproc.ShapeOther},
+	}
+	src2 := []byte("void f() { MC_IF (); }\n")
+	out2 := preproc.NormalizeMacrosWith(src2, macros2, nil)
+	if len(out2) != len(src2) {
+		t.Fatalf("length changed: %d -> %d", len(src2), len(out2))
+	}
+	if bytes.Contains(out2, []byte("if ()")) {
+		t.Errorf("empty-arg conditional macro must not be rewritten to bare `if`: %q", out2)
+	}
+}
+
+// TestProjectMacroUnionSkipsKeywordLeak 回归 ffead-cpp：项目级宏并集（global）
+// 含 `#define inline __inline`（ShapeAttribute）时，未在翻译单元可见该定义的
+// 文件里 `inline bool f()` 的 `inline` 必须保留——关键字形态的宏不得从项目级
+// 并集泄漏、把 C++ 关键字当成属性宏整体置空。
+func TestProjectMacroUnionSkipsKeywordLeak(t *testing.T) {
+	global := map[string]preproc.MacroInfo{
+		"inline": {Name: "inline", Kind: preproc.MacroObject, Body: "__inline", Shape: preproc.ShapeAttribute},
+	}
+	src := []byte("inline bool f(int x);\n")
+	out := preproc.NormalizeMacrosWith(src, nil, global)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("inline bool f")) {
+		t.Errorf("project-global keyword macro leaked and blanked `inline`: %q", out)
+	}
+}
+
+// TestTranslationUnitKeywordMacroStillApplies 对照：翻译单元自身可见的 macros
+// 表仍允许 `#define inline __inline` 生效——`inline` 行首宏被置空，返回类型
+// `bool` 与声明符保留。用于确认「跳过」仅作用于项目级并集，不误伤 TU 内定义。
+func TestTranslationUnitKeywordMacroStillApplies(t *testing.T) {
+	macros := map[string]preproc.MacroInfo{
+		"inline": {Name: "inline", Kind: preproc.MacroObject, Body: "__inline", Shape: preproc.ShapeAttribute},
+	}
+	src := []byte("inline bool f(int x);\n")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("inline bool f")) {
+		t.Errorf("translation-unit `inline` macro should still apply: %q", out)
+	}
+	if !bytes.Contains(out, []byte("bool f(int x)")) {
+		t.Errorf("return type and declarator must remain after blanking: %q", out)
+	}
+}
+
+// TestProjectBlankFnPtrTypeQualifiers 回归：抽象成员函数指针类型
+// `R (C::*)(A...) const volatile` 的参数列表之后的 cv 限定符在投影阶段被等长
+// 置空（tree-sitter-cpp 无法解析该抽象声明符），但结构（模板/类名/参数）保留，
+// 整体长度与换行数量不变。
+func TestProjectBlankFnPtrTypeQualifiers(t *testing.T) {
+	src := []byte("template <class R, class C> struct FT<R (C::*)(int) const volatile> { };\n")
+	res := preproc.Project(src)
+	out := res.Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+	// `const volatile` 限定符区间必须被等长替换为空格。
+	qi := bytes.Index(src, []byte("const volatile"))
+	if qi < 0 {
+		t.Fatal("test source must contain `const volatile`")
+	}
+	if got, want := out[qi:qi+len("const volatile")], bytes.Repeat([]byte(" "), len("const volatile")); !bytes.Equal(got, want) {
+		t.Errorf("cv qualifiers not blanked: span = %q (out=%q)", got, out)
+	}
+	if bytes.Contains(out, []byte("const")) || bytes.Contains(out, []byte("volatile")) {
+		t.Errorf("cv qualifiers should be gone after blanking: %q", out)
+	}
+	// 参数列表之后到 `>` 之间只剩空格：`(int)` + 分隔空格 + cv 等长空格 + `>`。
+	wantFrag := "(int)" + strings.Repeat(" ", 1+len("const volatile")) + ">"
+	if !bytes.Contains(out, []byte(wantFrag)) {
+		t.Errorf("expected %q after blanking cv qualifiers: %q", wantFrag, out)
+	}
+	for _, want := range []string{"template <class R, class C>", "struct FT<R (C::*)(int)", "{ };"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("fragment %q lost after blanking qualifiers: %q", want, out)
+		}
+	}
+}
+
+// TestProjectFnPtrNamedDeclaratorKeepsTrailingConst 对照：具名成员函数指针声明符
+// `int (C::*getter)() const` 的尾随 const 不在置空范围内——tree-sitter 能正确
+// 解析具名形式，若置空会退化成表达式，因此必须原样保留。
+func TestProjectFnPtrNamedDeclaratorKeepsTrailingConst(t *testing.T) {
+	src := []byte("int (C::*getter)() const = &C::get;\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Equal(out, src) {
+		t.Errorf("named member-pointer declarator must be untouched:\n got %q\nwant %q", out, src)
+	}
+	if !bytes.Contains(out, []byte("(C::*getter)() const")) {
+		t.Errorf("named declarator trailing const must be preserved: %q", out)
+	}
+}
+
+// TestProjectBlankInlinePragmaExpressions 回归：内联编译指令 `__pragma(...)` 与
+// `_Pragma(...)` 必须被等长置空为空格（保留换行），否则 tree-sitter 会把它当成
+// 声明并吞掉后续 `}`，使类体/作用域提前闭合。
+func TestProjectBlankInlinePragmaExpressions(t *testing.T) {
+	src := []byte("int a;\n__pragma(warning(push))\n_Pragma(\"push\")\nint b;\n")
+	res := preproc.Project(src)
+	out := res.Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+	lines := bytes.Split(out, []byte("\n"))
+	if !bytes.Equal(lines[0], []byte("int a;")) {
+		t.Errorf("line 0 should be preserved: %q", lines[0])
+	}
+	if got, want := lines[1], bytes.Repeat([]byte(" "), len("__pragma(warning(push))")); !bytes.Equal(got, want) {
+		t.Errorf("`__pragma(...)` not blanked to equal-length spaces: got %q want %q", got, want)
+	}
+	if got, want := lines[2], bytes.Repeat([]byte(" "), len(`_Pragma("push")`)); !bytes.Equal(got, want) {
+		t.Errorf("`_Pragma(...)` not blanked to equal-length spaces: got %q want %q", got, want)
+	}
+	if !bytes.Equal(lines[3], []byte("int b;")) {
+		t.Errorf("line 3 should be preserved: %q", lines[3])
+	}
+	for _, tok := range []string{"__pragma", "_Pragma", "warning", "push"} {
+		if bytes.Contains(out, []byte(tok)) {
+			t.Errorf("%q should be blanked: %q", tok, out)
+		}
+	}
 }

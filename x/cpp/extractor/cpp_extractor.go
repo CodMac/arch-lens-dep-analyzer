@@ -466,6 +466,18 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 	return rels
 }
 
+// isTypeDependencyTarget 判断 TYPE_ARG 目标是否为类型实体。
+// 宏语句（CGRAPH_FUNCTION_BEGIN）、枚举常量（Enum::LAZY）等非类型符号可能被
+// tree-sitter 当成类型名解析；它们不是类型依赖，不能产 TYPE_ARG。
+func isTypeDependencyTarget(k model.ElementKind) bool {
+	switch k {
+	case model.Class, model.Struct, model.Enum, model.Type,
+		model.Interface, model.Trait, model.AnonymousClass, model.AnonymousStruct:
+		return true
+	}
+	return false
+}
+
 // extractTypeArgRels 提取变量/字段的类型依赖（TypeArg）与模板实参。
 func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
@@ -507,6 +519,11 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	if tparams[helper.BaseTypeName(raw)] || tparams[helper.BaseTypeName(qn)] {
 		return nil
 	}
+	// 类型位实为项目内非类型符号（如宏语句 `defer(...)` 被误解析成变量类型，
+	// 或 Windows 注解宏残留）：不产类型依赖。
+	if sym := lookupAnySymbol(gc, fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+		return nil
+	}
 
 	target := e.lookupTypeQN(gc, fCtx, qn, tparams)
 	if target == nil {
@@ -523,7 +540,7 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 			target = e.resolveTypeAt(gc, fCtx, node, raw)
 		}
 	}
-	if target == nil || target.Kind == model.Primitive || target.Kind == model.Namespace {
+	if target == nil || !isTypeDependencyTarget(target.Kind) {
 		return nil
 	}
 	// 自引用（typedef struct X X;）不产关系。
@@ -544,6 +561,13 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 // 顶层实参各产一条 TYPE_ARG，并继续展开实参自身的模板实参，避免
 // `vector<shared_ptr<Batch<Dtype>>>` 只命中 shared_ptr 而丢失内层 Batch。
 func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node, raw string, tparams map[string]bool) []*model.DependencyRelation {
+	return e.extractTemplateArgRelsSeen(fCtx, gc, elem, node, raw, tparams, make(map[string]bool))
+}
+
+// extractTemplateArgRelsSeen 在递归展开中按 (目标 QN, 原文) 去重：
+// `pair<list<X>::iterator, list<X>::iterator>` 的两个实参相同，内层 X 会被
+// 展开两次，产出内容完全相同的 TYPE_ARG（无 Location 可区分出现次数）。
+func (e *Extractor) extractTemplateArgRelsSeen(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node, raw string, tparams map[string]bool, seen map[string]bool) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
 	for _, arg := range helper.TemplateArgs(raw) {
 		// 非类型实参（N - 1 / 1 / true / sizeof(T)）不是类型依赖。
@@ -553,16 +577,40 @@ func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.Global
 		if tparams[helper.BaseTypeName(arg)] {
 			continue
 		}
-		at := e.resolveTypeAt(gc, fCtx, node, arg)
-		if at != nil && at.Kind != model.Primitive {
-			rels = append(rels, &model.DependencyRelation{
-				Type: model.TypeArg, Source: elem, Target: at,
-				Mores: map[string]interface{}{constants.RelRawText: arg},
-			})
+		// 精确 QN 命中非类型元素（如枚举常量 Enum::LAZY）：不是类型依赖。
+		// resolveTypeAt 对未知限定名会退化成外部 CLASS，需先用符号表判定。
+		if sym := lookupAnySymbol(gc, fCtx, helper.BaseTypeName(arg)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+			continue
 		}
-		rels = append(rels, e.extractTemplateArgRels(fCtx, gc, elem, node, arg, tparams)...)
+		at := e.resolveTypeAt(gc, fCtx, node, arg)
+		if at != nil && isTypeDependencyTarget(at.Kind) {
+			key := at.QualifiedName + "\x00" + arg
+			if !seen[key] {
+				seen[key] = true
+				rels = append(rels, &model.DependencyRelation{
+					Type: model.TypeArg, Source: elem, Target: at,
+					Mores: map[string]interface{}{constants.RelRawText: arg},
+				})
+			}
+		}
+		rels = append(rels, e.extractTemplateArgRelsSeen(fCtx, gc, elem, node, arg, tparams, seen)...)
 	}
 	return rels
+}
+
+// lookupAnySymbol 按精确 QN 查找任意元素（文件内优先，再查全局索引）。
+// 用于识别被当作类型实参的非类型符号（枚举常量/宏/变量等）。
+func lookupAnySymbol(gc core.GlobalContext, fCtx core.FileContext, qn string) *model.CodeElement {
+	if qn == "" {
+		return nil
+	}
+	if entry, ok := fCtx.FindByQualifiedName(qn); ok {
+		return entry.Element
+	}
+	if entry, ok := gc.FindByQualifiedName(qn); ok {
+		return entry.Element
+	}
+	return nil
 }
 
 // lookupTypeQN 按 QN 查找类型元素（含声明 kind 容忍）。
@@ -885,7 +933,7 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	// 函数式宏调用：解析器对未知调用会兜底为外部函数，故在外部兜底时改判宏。
 	// 宏不展开，但「使用了哪个宏」是真实依赖。
 	if target == nil || target.IsFormExternal {
-		if m := ac.lookupMacro(fn); m != nil {
+		if m := ac.lookupMacro(macroCallNameNode(fn)); m != nil {
 			ac.add(model.Use, source, m, fn, map[string]interface{}{
 				constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
 				constants.RelAstKind: "call_expression",
@@ -971,6 +1019,39 @@ func (ac *actionCtx) handleBinaryOp(node coreast.Node) {
 	})
 }
 
+// macroCallNameNode 提取成员式宏调用的宏名节点：链式调用 `obj.MACRO(args)`
+// 的函数位是 field_expression（`... .MACRO`），其 field 才是宏名；限定调用
+// `ns::MACRO(args)` 取末段标识符。其它形态原样返回。
+func macroCallNameNode(fn coreast.Node) coreast.Node {
+	if fn == nil {
+		return nil
+	}
+	switch fn.Kind() {
+	case "parenthesized_expression":
+		// C 风格类型转换的「函数位」是括号包裹的类型名：`(RETURN_TYPE)(x)`。
+		// 若括号内是单个标识符且其为源码集内宏，按宏使用处理。
+		if fn.NamedChildCount() == 1 {
+			if c := fn.NamedChild(0); c != nil && c.Kind() == "identifier" {
+				return c
+			}
+		}
+	case "field_expression":
+		if f := fn.ChildByFieldName("field"); f != nil {
+			return f
+		}
+	case "qualified_identifier":
+		for i := fn.NamedChildCount() - 1; i >= 0; i-- {
+			if c := fn.NamedChild(i); c != nil {
+				switch c.Kind() {
+				case "identifier", "field_identifier", "type_identifier":
+					return c
+				}
+			}
+		}
+	}
+	return fn
+}
+
 // lookupMacro 按短名查找宏元素（本文件优先）。宏 QN 为裸宏名。
 func (ac *actionCtx) lookupMacro(node coreast.Node) *model.CodeElement {
 	if node == nil {
@@ -1039,8 +1120,13 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 		if tparams[helper.BaseTypeName(raw)] {
 			continue
 		}
+		// 非类型实参（constexpr 变量如 `align_up<co::cache_line_size>`）：
+		// 精确 QN 命中项目内非类型元素时跳过。
+		if sym := lookupAnySymbol(ac.gc, ac.fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+			continue
+		}
 		target := ac.resolveTypeAt(arg, raw)
-		if target == nil || target.Kind == model.Primitive {
+		if target == nil || !isTypeDependencyTarget(target.Kind) {
 			continue
 		}
 		ac.add(model.TypeArg, source, target, arg, map[string]interface{}{
@@ -1368,6 +1454,17 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 	} else {
 		callee = ac.resolver.ResolveAction(ac.gc, ac.fCtx, typeNode, model.Call)
 	}
+	// 被调者是函数式宏（`Container temp(EASTL_MOVE(a))`）：解析器兜底为外部
+	// 函数时改判 USE→MACRO。
+	if callee == nil || callee.IsFormExternal {
+		if m := ac.lookupMacro(macroCallNameNode(typeNode)); m != nil {
+			ac.add(model.Use, source, m, typeNode, map[string]interface{}{
+				constants.RelRawText: helper.GetNodeContent(typeNode, src),
+				constants.RelAstKind: "call_expression",
+			})
+			callee = nil
+		}
+	}
 	if callee != nil {
 		ac.add(model.Call, source, callee, typeNode, map[string]interface{}{
 			constants.RelRawText: helper.GetNodeContent(typeNode, src),
@@ -1386,7 +1483,19 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 		// 函数调用实参 f(...)：tree-sitter 把它解析为「返回 f 的函数类型参数」
 		// （type + abstract_function_declarator），语义是 CALL f 而非 USE f。
 		if isCallShapedArg(p) {
-			if target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Call); target != nil {
+			target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Call)
+			// 函数式宏（`T temp(EASTL_MOVE(a))`）：解析器对未知调用兜底为外部
+			// 函数，故在外部兜底时改判 USE→MACRO，与普通调用表达式一致。
+			if target == nil || target.IsFormExternal {
+				if m := ac.lookupMacro(macroCallNameNode(argType)); m != nil {
+					ac.add(model.Use, source, m, argType, map[string]interface{}{
+						constants.RelRawText: helper.GetNodeContent(argType, src),
+						constants.RelAstKind: "call_expression",
+					})
+					continue
+				}
+			}
+			if target != nil {
 				ac.add(model.Call, source, target, argType, map[string]interface{}{
 					constants.RelRawText: helper.GetNodeContent(argType, src),
 					constants.RelAstKind: "call_expression",

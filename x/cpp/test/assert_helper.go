@@ -1,6 +1,8 @@
 package test
 
 import (
+	"os"
+	"path/filepath"
 	"sort"
 	"testing"
 
@@ -28,6 +30,18 @@ func collectCpp(t *testing.T, group string) core.GlobalContext {
 	t.Helper()
 	paths := ResolveTree(t, "collector/cpp/"+group, ".c", ".h", ".cpp", ".hpp")
 	return RunCollection(t, "x/cpp/testdata", paths)
+}
+
+// writeSourceToTemp 将源码写入 t.TempDir() 并返回 (根目录, 源文件绝对路径)。
+// 用于不应进入 e2e 全量扫描、因而不污染 baseline.golden 的回归样例。
+func writeSourceToTemp(t *testing.T, filename, content string) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, filename)
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("write temp source %s: %v", filename, err)
+	}
+	return root, path
 }
 
 // AssertMods 断言元素携带指定修饰符（如 static/inline/extern）。

@@ -43,10 +43,13 @@ jobs:
             arch: amd64
             runner: macos-13
             ext: tar.gz
+          # 私有仓库不支持 macOS arm64 托管 runner（macos-14 会报
+          # configuration not supported），改为在 Intel runner 上交叉编译。
           - os: darwin
             arch: arm64
-            runner: macos-14
+            runner: macos-13
             ext: tar.gz
+            cross: true
           - os: windows
             arch: amd64
             runner: windows-2022
@@ -75,15 +78,15 @@ jobs:
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
-          install: mingw-w64-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-gcc
 
       - name: Configure CGO toolchain (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
           echo "CC=gcc" >> "$GITHUB_ENV"
 
       - name: Build
@@ -94,17 +97,32 @@ jobs:
           commit="${GITHUB_SHA:0:7}"
           build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+          export GOOS="${{ matrix.os }}"
+          export GOARCH="${{ matrix.arch }}"
+
           bin="analyzer"
           if [ "${{ matrix.os }}" = "windows" ]; then
             bin="analyzer.exe"
+          fi
+
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            # darwin/arm64 在 Intel runner 上交叉编译：让 clang 产出 arm64 目标文件。
+            export CC=clang
+            export CGO_CFLAGS="-arch arm64"
+            export CGO_LDFLAGS="-arch arm64"
           fi
 
           CGO_ENABLED=1 go build -trimpath -buildvcs=true \
             -ldflags "-s -w -X main.version=${version} -X main.commit=${commit} -X main.date=${build_date}" \
             -o "${bin}" ./cmd/analyzer
 
-          # 校验注入值确实写入了产物。
-          "./${bin}" -version | tee version.txt
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            # 交叉编译产物无法在 Intel runner 上执行，改为检查目标架构。
+            file "${bin}"
+          else
+            # 校验注入值确实写入了产物。
+            "./${bin}" -version | tee version.txt
+          fi
 
       - name: Package
         shell: bash

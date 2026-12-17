@@ -41,9 +41,6 @@ go test ./...
 # 按语言
 go test ./x/java/...
 go test ./x/cpp/...
-
-# 跳过 e2e 黄金快照（本地基线未刷新时使用）
-go test -skip 'TestE2EGolden' ./...
 ```
 
 ### e2e 黄金快照策略
@@ -56,7 +53,7 @@ go test ./x/java/test -run TestE2EGolden -update
 go test ./x/cpp/test -run TestE2EGolden -update
 ```
 
-CI 在基线刷新前使用 `-skip 'TestE2EGolden'` 运行。
+CI 运行全量测试（含 e2e）；golden 已随发布提交刷新。
 
 ## 代码风格
 

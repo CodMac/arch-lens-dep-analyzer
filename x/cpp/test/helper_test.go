@@ -232,6 +232,30 @@ func TestIsFunctionPointerDeclType(t *testing.T) {
 	}
 }
 
+// TestFunctionPointerParamSigTemplateArgs 回归：函数指针签名参数中的模板实参必须被
+// 剥离，同时保留其后的 `&`/`*` 后缀。
+func TestFunctionPointerParamSigTemplateArgs(t *testing.T) {
+	cases := []struct{ decl, params string }{
+		{
+			"trained_function_type (*)(const void* self, const std::vector<sample_type>& samples, const std::vector<scalar_type>& labels)",
+			"(const void*,const std::vector&,const std::vector&)",
+		},
+		{
+			"void (*)(const Blob<Dtype>*)",
+			"(const Blob*)",
+		},
+		{
+			"void (*)(int, char*)",
+			"(int,char*)",
+		},
+	}
+	for _, c := range cases {
+		if got := helper.FunctionPointerParamSig(c.decl); got != c.params {
+			t.Errorf("helper.FunctionPointerParamSig(%q) = %q, want %q", c.decl, got, c.params)
+		}
+	}
+}
+
 func TestFunctionPointerSignature(t *testing.T) {
 	cases := []struct{ decl, sig, params string }{
 		{"void (*)(int)", "void(int)", "(int)"},
@@ -245,6 +269,39 @@ func TestFunctionPointerSignature(t *testing.T) {
 		}
 		if got := helper.FunctionPointerParamSig(c.decl); got != c.params {
 			t.Errorf("helper.FunctionPointerParamSig(%q) = %q, want %q", c.decl, got, c.params)
+		}
+	}
+}
+
+// TestFunctionPointerSignatureStripsComments 回归：函数指针参数列表中的 `//`
+// 行注释与 `/* */` 块注释必须被剥离，不得进入签名（METHOD QN 与 field.signature）。
+// 例：`bool(*)( // 说明\n const int&, char* p)` → `bool(const int&,char*)`。
+func TestFunctionPointerSignatureStripsComments(t *testing.T) {
+	cases := []struct{ decl, sig, params string }{
+		{
+			"bool(*)( // 说明\n const int&, char* p)",
+			"bool(const int&,char*)",
+			"(const int&,char*)",
+		},
+		{
+			"void (*)(/* a */ int, /* b */ char*)",
+			"void(int,char*)",
+			"(int,char*)",
+		},
+	}
+	for _, c := range cases {
+		sig := helper.FunctionPointerSignature(c.decl)
+		params := helper.FunctionPointerParamSig(c.decl)
+		if sig != c.sig {
+			t.Errorf("helper.FunctionPointerSignature(%q) = %q, want %q", c.decl, sig, c.sig)
+		}
+		if params != c.params {
+			t.Errorf("helper.FunctionPointerParamSig(%q) = %q, want %q", c.decl, params, c.params)
+		}
+		for _, text := range []string{sig, params} {
+			if strings.Contains(text, "//") || strings.Contains(text, "/*") || strings.Contains(text, "说明") {
+				t.Errorf("comment text leaked into signature %q (from %q)", text, c.decl)
+			}
 		}
 	}
 }

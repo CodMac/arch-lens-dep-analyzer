@@ -39,15 +39,15 @@ jobs:
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: false
-          install: mingw-w64-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-gcc
 
       - name: Configure CGO toolchain (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          echo "C:/msys64/mingw64/bin" >> "$GITHUB_PATH"
+          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
           echo "CC=gcc" >> "$GITHUB_ENV"
 
       - name: go mod verify
@@ -66,12 +66,12 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: test (skip e2e golden)
-        run: go test -skip 'TestE2EGolden' ./...
+      - name: test
+        run: go test ./...
 
       - name: test -race (Linux)
         if: runner.os == 'Linux'
-        run: go test -race -skip 'TestE2EGolden' ./...
+        run: go test -race ./...
 
   govulncheck:
     name: govulncheck
@@ -82,11 +82,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
       - name: Run govulncheck
-        uses: golang/govulncheck-action@v1
-        with:
-          go-version-file: go.mod
-          go-package: ./...
+        run: |
+          "$(go env GOPATH)/bin/govulncheck" ./...
 
   lint:
     name: lint (advisory)

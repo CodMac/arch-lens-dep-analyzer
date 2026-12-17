@@ -1408,3 +1408,258 @@ func TestExtractorCppCastMacroSanitized(t *testing.T) {
 		}
 	}
 }
+
+// TestExtractorCppTypeArgNonTypeTarget TYPE_ARG 目标必须是类型实体：
+// 非类型模板实参（枚举常量 USingletonType::LAZY）不得产 TYPE_ARG；
+// 类型实参（外层 USingleton / 内层 GMessageManager / vector<Foo> 的 Foo）仍产。
+func TestExtractorCppTypeArgNonTypeTarget(t *testing.T) {
+	const src = `
+#include <vector>
+
+enum class USingletonType { LAZY };
+
+template <typename T>
+class GMessageManager {};
+
+template <typename T, USingletonType M = USingletonType::LAZY, bool E = false>
+class USingleton {
+public:
+    T value;
+};
+
+USingleton<GMessageManager<>, USingletonType::LAZY, false> singleton_;
+
+class Foo {};
+
+std::vector<Foo> foos_;
+`
+	root, path := writeSourceToTemp(t, "tk.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil &&
+			r.Target.QualifiedName == "USingletonType::LAZY" {
+			t.Fatalf("非类型实参 USingletonType::LAZY 不应产 TYPE_ARG")
+		}
+	}
+	// 外层模板类型与嵌套模板类型实参仍产 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "singleton_" &&
+			r.Target.QualifiedName == "USingleton" && r.Target.Kind == model.Class
+	})
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "singleton_" &&
+			r.Target.QualifiedName == "GMessageManager" && r.Target.Kind == model.Class
+	})
+	// std::vector<Foo> 中的 Foo 仍产 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "foos_" &&
+			r.Target.QualifiedName == "Foo" && r.Target.Kind == model.Class
+	})
+}
+
+// TestExtractorCppChainedMacroUse 链式成员式宏调用 py::class_<T>(...).CUSTOM_MACRO(x)
+// 应产 USE（Target Kind=MACRO），而不是 Target 为外部 FUNCTION 的 CALL；
+// 普通成员调用 obj.method() 仍产 CALL。
+func TestExtractorCppChainedMacroUse(t *testing.T) {
+	const src = `
+#define CUSTOM_MACRO(x) register_thing(x)
+
+namespace py {
+
+template <typename T>
+struct class_ {
+    template <typename... Args>
+    explicit class_(Args&&...) {}
+};
+
+} // namespace py
+
+class Widget {};
+
+struct Svc {
+    void method() {}
+};
+
+void reg_chain() {
+    py::class_<Widget>(nullptr).CUSTOM_MACRO(42);
+}
+
+void reg_normal(Svc& s) {
+    s.method();
+}
+`
+	root, path := writeSourceToTemp(t, "mc.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "reg_chain()" &&
+			r.Target.QualifiedName == "CUSTOM_MACRO" && r.Target.Kind == model.Macro
+	})
+	// 不得退化为指向外部 FUNCTION 的 CALL。
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source != nil && r.Source.QualifiedName == "reg_chain()" &&
+			r.Target != nil && r.Target.Name == "CUSTOM_MACRO" {
+			t.Fatalf("链式宏调用不应产 CALL，得到 target=%q", r.Target.QualifiedName)
+		}
+	}
+	// 普通成员函数调用仍产 CALL。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "reg_normal(Svc&)" &&
+			r.Target.QualifiedName == "Svc::method()"
+	})
+}
+
+// TestExtractorCppNonTypeTemplateArgNoTypeArg 回归：模板非类型实参（constexpr
+// 变量如 `IntParam<co::cache_line_size>`）是项目内非类型符号，不产 TYPE_ARG；
+// 真正的类型实参（`TypeParam<RealType>`）仍产 TYPE_ARG，保证用例非空跑。
+func TestExtractorCppNonTypeTemplateArgNoTypeArg(t *testing.T) {
+	const src = `
+namespace co {
+constexpr int cache_line_size = 64;
+}
+
+template <int N>
+struct IntParam { int value[N]; };
+
+template <typename T>
+struct TypeParam { T value; };
+
+struct RealType {};
+
+void use_non_type() {
+    IntParam<co::cache_line_size> v{};
+    (void)v;
+}
+
+void use_type() {
+    TypeParam<RealType> w{};
+    (void)w;
+}
+`
+	root, path := writeSourceToTemp(t, "nt.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	// 非类型实参：不得产指向 cache_line_size 的类型依赖。
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil &&
+			strings.Contains(r.Target.QualifiedName, "cache_line_size") {
+			t.Errorf("non-type template arg produced TYPE_ARG -> %s", r.Target.QualifiedName)
+		}
+	}
+	// 类型实参仍正常产 TYPE_ARG（防止用例空跑）。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Source.QualifiedName == "use_type()::w" &&
+			r.Target.QualifiedName == "RealType"
+	})
+}
+
+// TestExtractorCppParenthesizedMacroCallUse 回归：`(RETURN_TYPE)(x)` 括号包裹的
+// 宏调用被识别为宏使用（USE→MACRO），不退化为指向外部 FUNCTION 的 CALL。
+func TestExtractorCppParenthesizedMacroCallUse(t *testing.T) {
+	const src = `
+#define RETURN_TYPE(x) ((x) + 1)
+
+int caller(int x) {
+    return (RETURN_TYPE)(x);
+}
+`
+	root, path := writeSourceToTemp(t, "pm.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "caller(int)" &&
+			r.Target.QualifiedName == "RETURN_TYPE" && r.Target.Kind == model.Macro
+	})
+	// 不得退化为指向外部 FUNCTION 的 CALL。
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source != nil && r.Source.QualifiedName == "caller(int)" &&
+			r.Target != nil && r.Target.Name == "RETURN_TYPE" {
+			t.Fatalf("括号包裹的宏调用不应产 CALL，得到 target=%q", r.Target.QualifiedName)
+		}
+	}
+}
+
+// TestExtractorCppNestedTemplateArgDedup 回归：嵌套模板实参按 (目标 QN + 原文)
+// 去重。`Pair<Box<X>, Box<X>>` 两个实参相同，内层 X 不应重复产出内容相同的 TYPE_ARG。
+func TestExtractorCppNestedTemplateArgDedup(t *testing.T) {
+	const src = `
+struct X {};
+template <typename T> struct Box {};
+template <typename A, typename B> struct Pair {};
+
+Pair<Box<X>, Box<X>> g_pair;
+`
+	root, path := writeSourceToTemp(t, "dedup.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	count := 0
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil && r.Target.QualifiedName == "X" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("TYPE_ARG -> X count = %d, want 1 (nested identical args must be deduped)", count)
+	}
+	// 防止用例空跑：外层 Box 仍应有 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Target != nil && r.Target.QualifiedName == "Box"
+	})
+}
+
+// TestExtractorCppNonTypeVariableTemplateArg 回归：模板实参以变量模板形式出现
+// （`Flag<eastl::is_nothrow_constructible_v<Foo>>`）时，用 BaseTypeName 剥去模板
+// 实参后能命中非类型符号，不产 TYPE_ARG。
+func TestExtractorCppNonTypeVariableTemplateArg(t *testing.T) {
+	const src = `
+namespace eastl {
+template <typename T> constexpr bool is_nothrow_constructible_v = true;
+}
+struct Foo {};
+template <bool B> struct Flag {};
+void use() {
+    Flag<eastl::is_nothrow_constructible_v<Foo>> flag;
+    (void)flag;
+}
+`
+	root, path := writeSourceToTemp(t, "ntvar.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil &&
+			strings.Contains(r.Target.QualifiedName, "is_nothrow_constructible_v") {
+			t.Errorf("non-type variable template arg produced TYPE_ARG -> %s", r.Target.QualifiedName)
+		}
+	}
+	// 防止用例空跑：外层 Flag 仍应有 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Target != nil && r.Target.QualifiedName == "Flag"
+	})
+}
+
+// TestExtractorCppVexingInitMacroUse 回归：vexing init 的实参命中函数式宏
+// （`T temp(EASTL_MOVE(a))`）时产 USE→MACRO，不退化为指向外部 FUNCTION 的 CALL。
+func TestExtractorCppVexingInitMacroUse(t *testing.T) {
+	const src = `
+#define EASTL_MOVE(x) ((x))
+struct T { T(void* p); };
+void f(void* a) {
+    T temp(EASTL_MOVE(a));
+    (void)temp;
+}
+`
+	root, path := writeSourceToTemp(t, "vexmacro.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "f(void*)" &&
+			r.Target.QualifiedName == "EASTL_MOVE" && r.Target.Kind == model.Macro
+	})
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source != nil && r.Source.QualifiedName == "f(void*)" &&
+			r.Target != nil && r.Target.Name == "EASTL_MOVE" {
+			t.Fatalf("vexing init macro arg should not produce CALL, got target=%q", r.Target.QualifiedName)
+		}
+	}
+}
