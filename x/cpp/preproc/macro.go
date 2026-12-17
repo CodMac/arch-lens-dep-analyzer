@@ -111,7 +111,6 @@ func moveEmptyDefineEOL(out []byte) []byte {
 							depth--
 							if depth == 0 {
 								sigEnd = j + 1
-								break
 							}
 						}
 						if depth == 0 && sigEnd == j+1 {
@@ -428,10 +427,7 @@ func normalizeDefineComments(src []byte) []byte {
 				for ; i < len(out) && out[i] != '\n'; i++ {
 					out[i] = '	'
 				}
-				if i < len(out) {
-					i-- // 外层循环回到换行符，下一轮处理行首
-				}
-				break
+				continue
 			}
 		}
 	}

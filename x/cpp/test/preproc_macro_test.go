@@ -1933,6 +1933,21 @@ func TestNormalizeMacroComments(t *testing.T) {
 	}
 }
 
+func TestNormalizeMacroLineCommentKeepsFollowingLine(t *testing.T) {
+	src := []byte("#define M 1 // macro comment\nint tail;\n")
+	out := preproc.NormalizeMacroComments(src)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("int tail;\n")) {
+		t.Errorf("line following macro comment lost: %q", out)
+	}
+	if bytes.Contains(out, []byte("macro comment")) {
+		t.Errorf("line comment in macro should be blanked: %q", out)
+	}
+}
+
 // TestNormalizeEmptyDefineCommentKeepsNextLine 回归：宏体只含注释的
 // `#define X /* comment */` 注释置空后必须立即结束，后续 #include 与声明
 // 不被 tree-sitter 吞进 preproc_arg；宏定义与后续行均保留、行数不变。
