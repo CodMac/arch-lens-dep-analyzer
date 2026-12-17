@@ -1460,6 +1460,11 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 		if name == "" {
 			continue
 		}
+		// C++17 类模板推导指引（`function(Args...) -> function<...>;`）：
+		// 无返回类型的函数声明器 + 尾置返回类型，不是变量也不是函数元素。
+		if node.ChildByFieldName("type") == nil && declaratorHasTrailingReturnType(d) {
+			continue
+		}
 		if isFunc, _ := classifyDeclarator(d, src); isFunc {
 			// most vexing parse：`T x(Y(a));` 在块/文件作用域实为变量构造，
 			// 不是函数声明（类体内不允许括号初始化成员，故只在此处重分类）。

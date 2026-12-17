@@ -561,6 +561,13 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 // 顶层实参各产一条 TYPE_ARG，并继续展开实参自身的模板实参，避免
 // `vector<shared_ptr<Batch<Dtype>>>` 只命中 shared_ptr 而丢失内层 Batch。
 func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node, raw string, tparams map[string]bool) []*model.DependencyRelation {
+	return e.extractTemplateArgRelsSeen(fCtx, gc, elem, node, raw, tparams, make(map[string]bool))
+}
+
+// extractTemplateArgRelsSeen 在递归展开中按 (目标 QN, 原文) 去重：
+// `pair<list<X>::iterator, list<X>::iterator>` 的两个实参相同，内层 X 会被
+// 展开两次，产出内容完全相同的 TYPE_ARG（无 Location 可区分出现次数）。
+func (e *Extractor) extractTemplateArgRelsSeen(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node, raw string, tparams map[string]bool, seen map[string]bool) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
 	for _, arg := range helper.TemplateArgs(raw) {
 		// 非类型实参（N - 1 / 1 / true / sizeof(T)）不是类型依赖。
@@ -572,17 +579,21 @@ func (e *Extractor) extractTemplateArgRels(fCtx core.FileContext, gc core.Global
 		}
 		// 精确 QN 命中非类型元素（如枚举常量 Enum::LAZY）：不是类型依赖。
 		// resolveTypeAt 对未知限定名会退化成外部 CLASS，需先用符号表判定。
-		if sym := lookupAnySymbol(gc, fCtx, arg); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+		if sym := lookupAnySymbol(gc, fCtx, helper.BaseTypeName(arg)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
 			continue
 		}
 		at := e.resolveTypeAt(gc, fCtx, node, arg)
 		if at != nil && isTypeDependencyTarget(at.Kind) {
-			rels = append(rels, &model.DependencyRelation{
-				Type: model.TypeArg, Source: elem, Target: at,
-				Mores: map[string]interface{}{constants.RelRawText: arg},
-			})
+			key := at.QualifiedName + "\x00" + arg
+			if !seen[key] {
+				seen[key] = true
+				rels = append(rels, &model.DependencyRelation{
+					Type: model.TypeArg, Source: elem, Target: at,
+					Mores: map[string]interface{}{constants.RelRawText: arg},
+				})
+			}
 		}
-		rels = append(rels, e.extractTemplateArgRels(fCtx, gc, elem, node, arg, tparams)...)
+		rels = append(rels, e.extractTemplateArgRelsSeen(fCtx, gc, elem, node, arg, tparams, seen)...)
 	}
 	return rels
 }
@@ -1443,6 +1454,17 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 	} else {
 		callee = ac.resolver.ResolveAction(ac.gc, ac.fCtx, typeNode, model.Call)
 	}
+	// 被调者是函数式宏（`Container temp(EASTL_MOVE(a))`）：解析器兜底为外部
+	// 函数时改判 USE→MACRO。
+	if callee == nil || callee.IsFormExternal {
+		if m := ac.lookupMacro(macroCallNameNode(typeNode)); m != nil {
+			ac.add(model.Use, source, m, typeNode, map[string]interface{}{
+				constants.RelRawText: helper.GetNodeContent(typeNode, src),
+				constants.RelAstKind: "call_expression",
+			})
+			callee = nil
+		}
+	}
 	if callee != nil {
 		ac.add(model.Call, source, callee, typeNode, map[string]interface{}{
 			constants.RelRawText: helper.GetNodeContent(typeNode, src),
@@ -1461,7 +1483,19 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 		// 函数调用实参 f(...)：tree-sitter 把它解析为「返回 f 的函数类型参数」
 		// （type + abstract_function_declarator），语义是 CALL f 而非 USE f。
 		if isCallShapedArg(p) {
-			if target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Call); target != nil {
+			target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Call)
+			// 函数式宏（`T temp(EASTL_MOVE(a))`）：解析器对未知调用兜底为外部
+			// 函数，故在外部兜底时改判 USE→MACRO，与普通调用表达式一致。
+			if target == nil || target.IsFormExternal {
+				if m := ac.lookupMacro(macroCallNameNode(argType)); m != nil {
+					ac.add(model.Use, source, m, argType, map[string]interface{}{
+						constants.RelRawText: helper.GetNodeContent(argType, src),
+						constants.RelAstKind: "call_expression",
+					})
+					continue
+				}
+			}
+			if target != nil {
 				ac.add(model.Call, source, target, argType, map[string]interface{}{
 					constants.RelRawText: helper.GetNodeContent(argType, src),
 					constants.RelAstKind: "call_expression",

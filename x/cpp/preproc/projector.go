@@ -175,9 +175,56 @@ func ProjectWithOptions(src []byte, opts Options) Result {
 	sortRegions(dropped)
 	sortRegions(dead)
 
+	// 必须在宏归一化之前：宏归一化会把行首 `operator=` 表达式改写为 `*this =`，
+	// 若先执行会破坏「返回类型换行 + operator=」声明的识别。
+	out = joinOperatorAssignLines(out)
 	out, anns := normalizeTypeMacros(out, opts.Macros, opts.GlobalMacros)
 
 	return Result{Source: out, Regions: regions, Dropped: dropped, Dead: dead, MacroAnns: anns}
+}
+
+// joinOperatorAssignLines 把「返回类型单独成行、下一行以 operator= 开头」的声明
+// 合并到一行：tree-sitter-cpp 无法解析换行分隔的返回类型与 operator=，
+// 会把 operator= 误解析为声明符，并提前闭合外围类，导致后续成员全部挂到
+// 伪函数作用域下（如 shared_ptr 的整套成员）。
+//
+// 变换保持字节数与换行数量不变：把返回类型行首缩进的首字节改为换行（该行前
+// 补出一个空行），把原分隔换行改为空格。返回类型行号后移一行，其余行号不变。
+func joinOperatorAssignLines(out []byte) []byte {
+	pos := 0
+	for pos < len(out) {
+		eol := bytes.IndexByte(out[pos:], '\n')
+		if eol < 0 {
+			break
+		}
+		eol += pos
+		// 下一行（operator= 候选）及其缩进。
+		ns := eol + 1
+		j := ns
+		for j < len(out) && (out[j] == ' ' || out[j] == '\t') {
+			j++
+		}
+		if j > ns && bytes.HasPrefix(out[j:], []byte("operator=")) {
+			// 当前行必须是缩进的、无语句分隔符的疑似返回类型。
+			k := pos
+			for k < eol && (out[k] == ' ' || out[k] == '\t') {
+				k++
+			}
+			if k > pos && k < eol {
+				line := out[k:eol]
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) > 0 && !bytes.ContainsAny(line, ";{}=()") &&
+					!bytes.HasPrefix(trimmed, []byte("//")) &&
+					!bytes.HasPrefix(trimmed, []byte("*")) &&
+					!bytes.HasPrefix(trimmed, []byte("#")) {
+					out[pos] = '\n' // 返回类型行前补空行（保留换行数量）
+					out[eol] = ' '  // 原分隔换行改为空格，合并到同一行
+				}
+			}
+		}
+		pos = eol + 1
+	}
+	return out
 }
 
 // MaxBranchCount 返回文件中单个条件组的最大分支数（无组时为 0）。

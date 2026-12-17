@@ -1065,6 +1065,13 @@ type macroTable struct {
 // 它们出现在声明符之后或类型之前，整段置空不改变语法。
 var builtinAttributeCalls = map[string]bool{
 	"__attribute__": true, "__attribute": true, "__declspec": true,
+	// EABase（EASTL 依赖，通常不在待分析仓库内）的声明说明符宏：
+	// `EA_CONSTEXPR`/`EA_NOEXCEPT_IF(...)`/`EA_PREFIX_ALIGN(...)` 等。
+	// 不置空会让 tree-sitter 把它们当成返回类型/命名空间段。
+	"EA_PREFIX_ALIGN": true, "EA_NOEXCEPT_IF": true, "EA_NOEXCEPT_EXPR": true,
+	"EA_DISABLE_GCC_WARNING": true, "EA_DISABLE_CLANG_WARNING": true,
+	"EA_DISABLE_VC_WARNING": true, "EA_RESTORE_GCC_WARNING": true,
+	"EA_RESTORE_CLANG_WARNING": true, "EA_RESTORE_VC_WARNING": true,
 }
 
 // builtinAttributeMacros 是常见平台 SDK 中未在本项目头文件集内定义的
@@ -1088,6 +1095,11 @@ var builtinAttributeMacros = map[string]bool{
 	"_In_z_": true, "_Out_z_": true, "_Inout_z_": true,
 	"_Reserved_": true, "_Check_return_": true, "_Success_": true,
 	"_Post_": true, "_Pre_": true,
+	// EABase 的 constexpr/inline 说明符：`inline EA_CONSTEXPR T f()`。
+	// 项目内通常不可见，按纯属性置空；保留真实返回类型 `T`。
+	"EA_CONSTEXPR": true, "EA_CONSTEXPR_OR_CONST": true,
+	"EA_CPP14_CONSTEXPR": true, "EA_CPP17_CONSTEXPR": true, "EA_CPP20_CONSTEXPR": true,
+	"EA_FORCE_INLINE": true, "EA_NO_INLINE": true,
 	// <inttypes.h> 的格式化串拼接宏（`"%" PRId64`）：置空后为合法字符串。
 	"PRId8": true, "PRId16": true, "PRId32": true, "PRId64": true, "PRIdMAX": true,
 	"PRIi8": true, "PRIi16": true, "PRIi32": true, "PRIi64": true, "PRIiMAX": true,
@@ -1602,6 +1614,18 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 					}
 				}
 				if table.isAttributeObject(name) {
+					// 属性对象宏被当作函数式宏使用（EABase 的 `EA_NOEXCEPT(expr)`，
+					// config.h 中却是对象式空宏）：连同实参一并置空，否则残留的
+					// `(expr)` 会被解析成参数列表，给函数 QN 追加伪形参。
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if open, end, ok := callSpan(line, i); ok && open == j {
+						blankRange(out, pos+s, pos+end)
+						i = end
+						continue
+					}
 					blankRange(out, pos+s, pos+i)
 					continue
 				}
@@ -1736,7 +1760,15 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 						// 它是同名函数定义（宏定义处于另一条件分支、当前位置未生效），
 						// 不能置空，否则函数名与参数丢失、只剩无体名函数。
 						followBlock := end > 0 && nextNonSpaceIs(src, pos+end, '{')
-						if end > 0 && ((attrCall && !followBlock) || (cfCall && followBlock)) {
+						// 后缀属性宏（`f(args) EA_NOEXCEPT_IF(pred) { body }`）：
+						// 宏名前是函数参数列表的 `)`，说明它是声明后缀而非同名函数
+						// 定义，即便后面跟块也应置空。
+						p := s - 1
+						for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+							p--
+						}
+						suffixAttr := attrCall && p >= 0 && line[p] == ')'
+						if end > 0 && ((attrCall && (!followBlock || suffixAttr)) || (cfCall && followBlock)) {
 							blankRange(out, pos+s, pos+end)
 							i = end
 						} else if end < 0 && attrCall {

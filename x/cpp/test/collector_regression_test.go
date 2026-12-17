@@ -417,3 +417,72 @@ func TestCollectorCppSALMacrosNoPhantomVariable(t *testing.T) {
 		t.Errorf("h raw_type = %v, want HANDLE", got)
 	}
 }
+
+// TestCollectorCppOperatorAssignSplitReturnTypeKeepsMembers 回归：类内「返回类型
+// 单独成行 + 下一行以 operator= 开头」的声明（EASTL shared_ptr 形态）合并后，
+// operator= 成为类成员，类体不被提前闭合，后续字段仍归属该类。
+func TestCollectorCppOperatorAssignSplitReturnTypeKeepsMembers(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_opassign.cpp": "struct S {\n" +
+			"    int value;\n" +
+			"    S &\n" +
+			"    operator=(const S &other) { return *this; }\n" +
+			"    int tail;\n" +
+			"};\n",
+	}, "case_opassign.cpp")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "S::operator=(const S&)", model.Method) == nil {
+		t.Errorf("operator= should be collected as member METHOD of S")
+	}
+	if !hasMemberNamed(fc, "S", "value") {
+		t.Errorf("field value should belong to S")
+	}
+	if !hasMemberNamed(fc, "S", "tail") {
+		t.Errorf("field tail should belong to S (class must not be closed early by operator=)")
+	}
+}
+
+// TestCollectorCppDeductionGuideNoPhantomVariable 回归：C++17 类模板推导指引
+// （`function(Args...) -> function<...>;`，无 type 字段 + 尾置返回类型）不应产生
+// 与类同名的幻影 VARIABLE。
+func TestCollectorCppDeductionGuideNoPhantomVariable(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_deduce.cpp": "template <typename... Args>\n" +
+			"struct function {};\n" +
+			"template <typename... Args>\n" +
+			"function(Args...) -> function<Args...>;\n",
+	}, "case_deduce.cpp")
+
+	assertNoParseError(t, sf)
+
+	if !hasTypeNamed(fc, "function") {
+		t.Errorf("class template function should be collected")
+	}
+	if findQN(fc, "function", model.Variable) != nil {
+		t.Errorf("deduction guide must not produce phantom VARIABLE named function")
+	}
+}
+
+// TestCollectorCppObjectMacroCallNoPhantomParam 回归：属性对象宏被函数式使用
+// （`f(int x) EA_NOEXCEPT(true)`，config.h 中定义为空对象宏）连同实参置空后，
+// 函数 QN 不追加伪形参，形参仍只有 x。
+func TestCollectorCppObjectMacroCallNoPhantomParam(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"eabase.h": "#pragma once\n#define EA_NOEXCEPT\n",
+		"case_nx.cpp": "#include \"eabase.h\"\n" +
+			"int f(int x) EA_NOEXCEPT(true) { return x; }\n",
+	}, "case_nx.cpp")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "f(int)", model.Function) == nil {
+		t.Errorf("f should have exactly one int parameter (no phantom from EA_NOEXCEPT args)")
+	}
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Variable && def.Element.Name == "true"
+	}) != nil {
+		t.Errorf("EA_NOEXCEPT(true) leaked a phantom VARIABLE named true")
+	}
+}

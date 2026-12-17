@@ -2146,3 +2146,114 @@ func bracketBalanceForTest(src []byte, from, to int) int {
 	}
 	return depth
 }
+
+// TestProjectJoinOperatorAssignLines 回归：类内「返回类型单独成行、下一行以
+// operator= 开头」的声明（EASTL shared_ptr 形态）被合并为一行，tree-sitter 不再
+// 把 operator= 误解析为声明符、提前闭合外围类。变换保持字节数与换行数不变。
+func TestProjectJoinOperatorAssignLines(t *testing.T) {
+	src := []byte("struct S {\n    S &\n    operator=(const S &o);\n};\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Count(out, []byte("\n")) != bytes.Count(src, []byte("\n")) {
+		t.Fatalf("newline count changed: %d -> %d",
+			bytes.Count(src, []byte("\n")), bytes.Count(out, []byte("\n")))
+	}
+	// 返回类型与 operator= 合并到同一行；不再存在单独成行的返回类型。
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if !bytes.Contains(line, []byte("operator=")) {
+			continue
+		}
+		if !bytes.Contains(line, []byte("S")) {
+			t.Errorf("operator= line lost return type: %q (out=%q)", line, out)
+		}
+	}
+	if bytes.Contains(out, []byte("    S &\n")) {
+		t.Errorf("return type line should be merged, still standalone: %q", out)
+	}
+}
+
+// TestNormalizeEABaseConstexprSpecifier 回归：EABase 的 constexpr/inline 说明符宏
+// （EA_CONSTEXPR 等）即使项目内不可见也按纯属性置空，真实返回类型 `int` 与函数名
+// `f` 保留，不会被并入函数名。
+func TestNormalizeEABaseConstexprSpecifier(t *testing.T) {
+	src := []byte("inline EA_CONSTEXPR int f() { return 1; }\n")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("EA_CONSTEXPR")) {
+		t.Errorf("EA_CONSTEXPR should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("int f()")) {
+		t.Errorf("return type/name must remain intact: %q", out)
+	}
+	for _, name := range []string{"EA_CPP14_CONSTEXPR", "EA_CPP17_CONSTEXPR", "EA_FORCE_INLINE", "EA_NO_INLINE"} {
+		in := []byte(name + " void g();\n")
+		o := preproc.NormalizeMacrosWith(in, nil, nil)
+		if len(o) != len(in) {
+			t.Fatalf("%s: length changed %d -> %d", name, len(in), len(o))
+		}
+		if bytes.Contains(o, []byte(name)) {
+			t.Errorf("%s should be blanked: %q", name, o)
+		}
+		if !bytes.Contains(o, []byte("void g()")) {
+			t.Errorf("%s: declaration must remain: %q", name, o)
+		}
+	}
+}
+
+// TestNormalizeEABaseSuffixNoexceptIf 回归：后缀属性宏 `f(args) EA_NOEXCEPT_IF(pred)
+// { body }` 出现在函数体之前也应整段置空（即便后面跟块），不残留伪参数/伪方法。
+func TestNormalizeEABaseSuffixNoexceptIf(t *testing.T) {
+	src := []byte("int f(int x) EA_NOEXCEPT_IF(true) { return x; }\n")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("EA_NOEXCEPT_IF")) {
+		t.Errorf("EA_NOEXCEPT_IF should be blanked: %q", out)
+	}
+	if bytes.Contains(out, []byte("true")) {
+		t.Errorf("attribute macro argument should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("int f(int x)")) {
+		t.Errorf("real signature lost: %q", out)
+	}
+	if !bytes.Contains(out, []byte("{ return x; }")) {
+		t.Errorf("function body lost: %q", out)
+	}
+}
+
+// TestNormalizeEABaseObjectMacroAsCall 回归：属性对象宏被函数式使用
+// （config.h 中 `#define EA_NOEXCEPT`，使用处 `EA_NOEXCEPT(expr)`）时连同实参置空，
+// 否则残余 `(expr)` 会被解析成参数列表。
+func TestNormalizeEABaseObjectMacroAsCall(t *testing.T) {
+	macros := map[string]preproc.MacroInfo{
+		"EA_NOEXCEPT": {
+			Name:  "EA_NOEXCEPT",
+			Kind:  preproc.MacroObject,
+			Body:  "",
+			Shape: preproc.ShapeEmpty,
+		},
+	}
+	src := []byte("void f() EA_NOEXCEPT(true);\n")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("EA_NOEXCEPT")) {
+		t.Errorf("EA_NOEXCEPT should be blanked: %q", out)
+	}
+	if bytes.Contains(out, []byte("(true)")) {
+		t.Errorf("object macro call argument should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("void f()")) {
+		t.Errorf("declaration must remain: %q", out)
+	}
+}

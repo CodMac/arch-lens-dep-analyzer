@@ -1579,3 +1579,87 @@ int caller(int x) {
 		}
 	}
 }
+
+// TestExtractorCppNestedTemplateArgDedup 回归：嵌套模板实参按 (目标 QN + 原文)
+// 去重。`Pair<Box<X>, Box<X>>` 两个实参相同，内层 X 不应重复产出内容相同的 TYPE_ARG。
+func TestExtractorCppNestedTemplateArgDedup(t *testing.T) {
+	const src = `
+struct X {};
+template <typename T> struct Box {};
+template <typename A, typename B> struct Pair {};
+
+Pair<Box<X>, Box<X>> g_pair;
+`
+	root, path := writeSourceToTemp(t, "dedup.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	count := 0
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil && r.Target.QualifiedName == "X" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("TYPE_ARG -> X count = %d, want 1 (nested identical args must be deduped)", count)
+	}
+	// 防止用例空跑：外层 Box 仍应有 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Target != nil && r.Target.QualifiedName == "Box"
+	})
+}
+
+// TestExtractorCppNonTypeVariableTemplateArg 回归：模板实参以变量模板形式出现
+// （`Flag<eastl::is_nothrow_constructible_v<Foo>>`）时，用 BaseTypeName 剥去模板
+// 实参后能命中非类型符号，不产 TYPE_ARG。
+func TestExtractorCppNonTypeVariableTemplateArg(t *testing.T) {
+	const src = `
+namespace eastl {
+template <typename T> constexpr bool is_nothrow_constructible_v = true;
+}
+struct Foo {};
+template <bool B> struct Flag {};
+void use() {
+    Flag<eastl::is_nothrow_constructible_v<Foo>> flag;
+    (void)flag;
+}
+`
+	root, path := writeSourceToTemp(t, "ntvar.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	for _, r := range rels {
+		if r.Type == model.TypeArg && r.Target != nil &&
+			strings.Contains(r.Target.QualifiedName, "is_nothrow_constructible_v") {
+			t.Errorf("non-type variable template arg produced TYPE_ARG -> %s", r.Target.QualifiedName)
+		}
+	}
+	// 防止用例空跑：外层 Flag 仍应有 TYPE_ARG。
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.TypeArg && r.Target != nil && r.Target.QualifiedName == "Flag"
+	})
+}
+
+// TestExtractorCppVexingInitMacroUse 回归：vexing init 的实参命中函数式宏
+// （`T temp(EASTL_MOVE(a))`）时产 USE→MACRO，不退化为指向外部 FUNCTION 的 CALL。
+func TestExtractorCppVexingInitMacroUse(t *testing.T) {
+	const src = `
+#define EASTL_MOVE(x) ((x))
+struct T { T(void* p); };
+void f(void* a) {
+    T temp(EASTL_MOVE(a));
+    (void)temp;
+}
+`
+	root, path := writeSourceToTemp(t, "vexmacro.cpp", src)
+	_, rels := RunExtraction(t, root, []string{path})
+
+	FindRel(t, rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "f(void*)" &&
+			r.Target.QualifiedName == "EASTL_MOVE" && r.Target.Kind == model.Macro
+	})
+	for _, r := range rels {
+		if r.Type == model.Call && r.Source != nil && r.Source.QualifiedName == "f(void*)" &&
+			r.Target != nil && r.Target.Name == "EASTL_MOVE" {
+			t.Fatalf("vexing init macro arg should not produce CALL, got target=%q", r.Target.QualifiedName)
+		}
+	}
+}

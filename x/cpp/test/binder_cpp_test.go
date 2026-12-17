@@ -199,3 +199,28 @@ func TestBinderCppUnnamedStructParam(t *testing.T) {
 			r.Target.QualifiedName == "S" && !r.Target.IsFormExternal
 	})
 }
+
+// TestBinderCppTypeKindFilterAvoidsBlockVar 回归：typedef 别名展开为短名后，
+// owner 作用域查找必须只接受类型元素。`segment_type` 展开为 `segment` 时，
+// 块内同名变量 `segment` 不得抢先命中，变量类型应解析到真实 struct n::segment。
+func TestBinderCppTypeKindFilterAvoidsBlockVar(t *testing.T) {
+	const src = `
+namespace n {
+struct segment {};
+
+struct Holder {
+    typedef segment segment_type;
+    void f() {
+        int segment = 0;
+        segment_type* p = nullptr;
+        (void)segment;
+        (void)p;
+    }
+};
+}
+`
+	root, path := writeSourceToTemp(t, "kindfilter.cpp", src)
+	gc, _ := RunExtraction(t, root, []string{path})
+
+	AssertMores(t, gc, "n::Holder::f()::p", constants.VariableTypeWithQN, "n::segment")
+}
