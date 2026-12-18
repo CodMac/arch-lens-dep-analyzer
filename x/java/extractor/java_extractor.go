@@ -378,6 +378,15 @@ func (e *Extractor) determinePreciseSource(n coreast.Node, fCtx core.FileContext
 			continue
 		}
 
+		// 首选：文件上下文提供字节区间索引时直接查询（与下方扫描同语义），
+		// 避免每个动作都复制同类定义切片并线性匹配。
+		if p, ok := fCtx.(interface {
+			BestNodeContainer(coreast.Node, []model.ElementKind) *model.CodeElement
+		}); ok {
+			if el := p.BestNodeContainer(matchNode, []model.ElementKind{k}); el != nil {
+				return el
+			}
+		}
 		if defs, ok := fCtx.FindByKind(k); ok {
 			// 首选：AST 节点区间包含匹配（最内层优先）。
 			// 同一行多个同类元素（如 stream 链式 filter+forEach 的 lambda、同行枚举常量）

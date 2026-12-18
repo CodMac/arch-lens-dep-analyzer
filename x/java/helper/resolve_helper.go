@@ -651,6 +651,16 @@ func GetBestElement(fc core.FileContext, node coreast.Node, kinds []model.Elemen
 	if node == nil {
 		return nil
 	}
+	// 首选：文件上下文提供容器区间索引时做 O(log n) 归属查找，
+	// 避免每次动作解析都复制并扫描全文件定义（见 context.containerIndex）。
+	if p, ok := fc.(interface {
+		BestContainer(coreast.Node, []model.ElementKind) *model.CodeElement
+	}); ok {
+		if el := p.BestContainer(node, kinds); el != nil {
+			return el
+		}
+	}
+	// 回退：未实现索引或索引无命中（如元素缺失 AST 节点）时按行号扫描。
 	parentOf := make(map[string]string, len(fc.Definitions()))
 	for _, entry := range fc.Definitions() {
 		parentOf[entry.Element.QualifiedName] = entry.ParentQN

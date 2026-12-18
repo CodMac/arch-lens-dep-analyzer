@@ -288,7 +288,14 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 	}
 
 	// ③ ChainResolver 沿链推导。
-	argCount, inferredTypes := r.collectArgs(gc, ctx.ExpressNode, fc)
+	// 仅调用/创建需要实参类型参与重载消歧；Use/Assign/Throw/Cast 的目标是
+	// 变量/字段/类型，不经过重载选择，跳过可避免对每个标识符做无用的
+	// 实参类型推断（该文件内热路径占 extractor CPU 约 16%）。
+	var argCount int
+	var inferredTypes []string
+	if relType == model.Call || relType == model.Create {
+		argCount, inferredTypes = r.collectArgs(gc, ctx.ExpressNode, fc)
+	}
 	chainResolver := resolver.NewChainResolver(gc, fc)
 	elem := chainResolver.ResolveChain(chain, relType, argCount, inferredTypes)
 	if elem == nil {
