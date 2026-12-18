@@ -1650,22 +1650,48 @@ func collectDeclarators(node coreast.Node) []coreast.Node {
 	typeNode := node.ChildByFieldName("type")
 	var out []coreast.Node
 	// `field_declaration` 的 `= 初始化表达式` 是直接子节点（不像 `declaration`
-	// 包在 init_declarator 内）。初始化表达式若是 identifier/qualified_identifier，
-	// 会被误当成额外声明器产出幻影字段（如 `static bool x = std::is_...::value;`
-	// 产出 `std::is_...::value` 字段）。遇到 `=` 后不再收集。
-	sawInit := false
+	// 包在 init_declarator 内），且多个声明器平铺在同一层：
+	// `float a = 1, b = 2, *c;` → [a, =, 1, ,, b, =, 2, ,, *c]。
+	// 必须在每个 `=` 后跳过初始化表达式，直到顶层 `,`/`;`，再继续收集后续
+	// 声明器；否则要么把初始化器当声明器（幻影字段），要么丢掉逗号后的字段。
+	if node.Kind() == "field_declaration" {
+		expectDecl := true
+		for i := 0; i < node.ChildCount(); i++ {
+			ch := node.Child(i)
+			if ch == nil {
+				continue
+			}
+			if !ch.IsNamed() {
+				switch ch.Kind() {
+				case "=":
+					expectDecl = false
+				case ",", ";":
+					expectDecl = true
+				}
+				continue
+			}
+			if !expectDecl {
+				continue
+			}
+			if typeNode != nil && ch.Equal(typeNode) {
+				continue
+			}
+			switch ch.Kind() {
+			case "storage_class_specifier", "type_qualifier", "attribute_declaration",
+				"attribute_specifier", "virtual_specifier", "alignas_qualifier", "ms_declspec_modifier":
+				continue
+			}
+			out = append(out, ch)
+			expectDecl = false
+		}
+		return out
+	}
 	for i := 0; i < node.ChildCount(); i++ {
 		ch := node.Child(i)
 		if ch == nil {
 			continue
 		}
 		if !ch.IsNamed() {
-			if ch.Kind() == "=" {
-				sawInit = true
-			}
-			continue
-		}
-		if sawInit {
 			continue
 		}
 		if typeNode != nil && ch.Equal(typeNode) {

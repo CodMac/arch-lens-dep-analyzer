@@ -1128,6 +1128,15 @@ func newMacroTable(src []byte, macros, global map[string]MacroInfo) *macroTable 
 			if skipKeywords && (declQualifierWords[name] || attributeWords[name] || builtinTypeWords[name]) {
 				continue
 			}
+			// 项目级并集还会把「普通小写标识符 → 关键字」的宏（如 zlib 的
+			// `#define local static`）套到无关文件，把该文件里的同名变量改写掉。
+			// 这类宏只在真正可见它的翻译单元（macros）中生效。
+			if skipKeywords && !isMacroLikeName(name) {
+				body := strings.TrimSpace(info.Body)
+				if declQualifierWords[body] || attributeWords[body] || builtinTypeWords[body] {
+					continue
+				}
+			}
 			if info.Kind == MacroFunction {
 				t.fn[name] = true
 				delete(t.obj, name)
@@ -2260,6 +2269,10 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 	name := string(src[s:i])
 	if !table.isFunction(name) && !isMacroLikeName(name) {
 		return
+	}
+	// 宏名与左括号之间允许空白（`JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (X)`）。
+	for i < eol && (src[i] == ' ' || src[i] == '\t') {
+		i++
 	}
 	if i >= eol || src[i] != '(' {
 		return

@@ -37,6 +37,12 @@ type SymbolResolver struct {
 	sortMu    sync.RWMutex
 	sortGC    core.GlobalContext
 	sortCache map[string][]*core.DefinitionEntry
+
+	// placeholderMu/placeholderPending 防止 auto/decltype 类型推导自引用导致
+	// 无限递归（initializer 的类型又依赖同一个变量）。同一变量在推导过程中
+	// 再次进入时直接返回 nil，由调用方按占位符兜底。
+	placeholderMu      sync.Mutex
+	placeholderPending map[*model.CodeElement]bool
 }
 
 // New 创建 C/C++ SymbolResolver。
@@ -1581,6 +1587,23 @@ func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.Fi
 	if v == nil || fc == nil {
 		return nil
 	}
+	// 自引用/间接自引用（auto x = f(x)）会让「推导初始化器类型 → 再次推导
+	// 同一变量」无限递归；推导中再次进入直接放弃。
+	r.placeholderMu.Lock()
+	if r.placeholderPending == nil {
+		r.placeholderPending = make(map[*model.CodeElement]bool)
+	}
+	if r.placeholderPending[v] {
+		r.placeholderMu.Unlock()
+		return nil
+	}
+	r.placeholderPending[v] = true
+	r.placeholderMu.Unlock()
+	defer func() {
+		r.placeholderMu.Lock()
+		delete(r.placeholderPending, v)
+		r.placeholderMu.Unlock()
+	}()
 	// 必须用文件作用域查找：初始化器 AST 节点只存在于当前文件的树。
 	// 全局索引按裸 QN 去重，同 QN 跨文件（同名函数/局部变量）会命中他文件的节点，
 	// 其字节偏移对当前文件源码越界（曾导致 slice bounds panic）。
@@ -1609,27 +1632,33 @@ func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.Fi
 
 // initializerNodeOf 在声明节点中定位名为 varName 的声明器的初始化表达式。
 func initializerNodeOf(node coreast.Node, varName string, src []byte) coreast.Node {
-	var found coreast.Node
-	var walk func(n coreast.Node)
-	walk = func(n coreast.Node) {
-		if n == nil || found != nil {
-			return
+	// 迭代式 DFS：JUCE 等库存在极深的表达式树（超长链式初始值），
+	// 递归实现会击穿 1GB goroutine 栈导致进程崩溃。
+	if node == nil {
+		return nil
+	}
+	stack := []coreast.Node{node}
+	const maxVisits = 1 << 20
+	for visits := 0; len(stack) > 0 && visits < maxVisits; visits++ {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if n == nil {
+			continue
 		}
 		if n.Kind() == "init_declarator" {
 			if d := n.ChildByFieldName("declarator"); d != nil &&
 				declaratorBaseName(helper.GetNodeContent(d, src)) == varName {
 				if val := n.ChildByFieldName("value"); val != nil {
-					found = val
-					return
+					return val
 				}
 			}
 		}
-		for i := 0; i < n.NamedChildCount(); i++ {
-			walk(n.NamedChild(i))
+		// 逆序压栈，保持与递归前序遍历一致的查找顺序。
+		for i := n.NamedChildCount() - 1; i >= 0; i-- {
+			stack = append(stack, n.NamedChild(i))
 		}
 	}
-	walk(node)
-	return found
+	return nil
 }
 
 // functionPointerTarget 解析函数指针变量调用：从初始化器取绑定的函数名。

@@ -1573,6 +1573,11 @@ func (ac *actionCtx) handleFieldInitializer(node coreast.Node) {
 		}
 	}
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, field, model.Assign)
+	// 基类初始化器（`StringObject(...) : String (str, n)`）不是对成员字段的赋值；
+	// 裸名兜底还可能把它误解析成同名枚举常量。仅保留真正解析到变量/字段的目标。
+	if !isAssignTargetKind(target) {
+		return
+	}
 	ac.add(model.Assign, source, target, field, map[string]interface{}{
 		constants.RelRawText:             helper.GetNodeContent(field, *ac.fCtx.SourceBytes()),
 		constants.RelAstKind:             "field_initializer",
