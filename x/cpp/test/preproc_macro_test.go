@@ -2479,3 +2479,170 @@ func TestProjectBlankInlinePragmaExpressions(t *testing.T) {
 		}
 	}
 }
+
+// TestProjectConstexprKeywordMacroAfterIf 回归：对象式宏展开体恰为 `constexpr`
+// （`#define CONSTEXPR constexpr`），调用点紧跟 `if`（`if CONSTEXPR(cond)`）时，
+// 只置空宏名而保留 `(cond)`，得到 `if      (cond)`；其它位置（`CONSTEXPR int y;`）
+// 仍整名置空。此前整段调用被置空会留下裸 `if` + 块，触发后续 struct 错误嵌套。
+// 判据：等长、换行数不变、`(x > 1)` 原样保留、仅宏名被空格覆盖。
+func TestProjectConstexprKeywordMacroAfterIf(t *testing.T) {
+	macros := map[string]preproc.MacroInfo{
+		"CONSTEXPR": {
+			Name:  "CONSTEXPR",
+			Kind:  preproc.MacroObject,
+			Body:  "constexpr",
+			Shape: preproc.ShapeAttribute,
+		},
+	}
+	src := []byte("void f() {\n" +
+		"    if CONSTEXPR(x > 1) { }\n" +
+		"    CONSTEXPR int y;\n" +
+		"}\n")
+	out := preproc.ProjectWithOptions(src, preproc.Options{
+		Pass: preproc.PassFirst, KeepIncludes: true, Macros: macros,
+	}).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+
+	lines := bytes.Split(out, []byte("\n"))
+	// if 后仅宏名被空格覆盖，`(x > 1)` 与块原样保留。
+	wantIf := []byte("    if " + strings.Repeat(" ", len("CONSTEXPR")) + "(x > 1) { }")
+	if !bytes.Equal(lines[1], wantIf) {
+		t.Errorf("`if CONSTEXPR(x > 1)` not normalized as expected:\n got %q\nwant %q", lines[1], wantIf)
+	}
+	// 非调用位置 `CONSTEXPR int y;` 仅宏名置空。
+	wantDecl := []byte("    " + strings.Repeat(" ", len("CONSTEXPR")) + " int y;")
+	if !bytes.Equal(lines[2], wantDecl) {
+		t.Errorf("`CONSTEXPR int y;` not name-blanked as expected:\n got %q\nwant %q", lines[2], wantDecl)
+	}
+	// 条件表达式必须原样存在，否则会退化为裸 `if`。
+	if !bytes.Contains(out, []byte("(x > 1)")) {
+		t.Errorf("if condition `(x > 1)` must be preserved, got %q", out)
+	}
+	if bytes.Contains(out, []byte("CONSTEXPR")) {
+		t.Errorf("macro name CONSTEXPR should be blanked, got %q", out)
+	}
+
+	// 边界：同一位置的非 constexpr 属性宏（`if ATTR(y)`）必须整段调用置空，
+	// 证明「仅置空名字」的特例只作用于展开体恰为 constexpr 的宏。
+	macros2 := map[string]preproc.MacroInfo{
+		"CONSTEXPR": macros["CONSTEXPR"],
+		"ATTR":      {Name: "ATTR", Kind: preproc.MacroObject, Body: "inline", Shape: preproc.ShapeAttribute},
+	}
+	src2 := []byte("void g() {\n    if ATTR(y) { }\n}\n")
+	out2 := preproc.ProjectWithOptions(src2, preproc.Options{
+		Pass: preproc.PassFirst, KeepIncludes: true, Macros: macros2,
+	}).Source
+	if len(out2) != len(src2) {
+		t.Fatalf("[non-constexpr] length changed: %d -> %d", len(src2), len(out2))
+	}
+	lines2 := bytes.Split(out2, []byte("\n"))
+	wantAttr := []byte("    if " + strings.Repeat(" ", len("ATTR(y)")) + " { }")
+	if !bytes.Equal(lines2[1], wantAttr) {
+		t.Errorf("`if ATTR(y)` should blank the whole call (not just name):\n got %q\nwant %q", lines2[1], wantAttr)
+	}
+}
+
+// TestProjectNormalizeTypeidKeyword 回归：`typeid(T)` 等长改写为 `sizeof(T)`，
+// 使 tree-sitter 能解析操作数；非调用形式（`typeid` 后不紧跟 '('）不得改写。
+func TestProjectNormalizeTypeidKeyword(t *testing.T) {
+	src := []byte("void f() {\n" +
+		"    typeid(void);\n" +
+		"    typeid(SomeType);\n" +
+		"    int typeid;\n" +
+		"}\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	lines := bytes.Split(out, []byte("\n"))
+	if !bytes.Equal(lines[1], []byte("    sizeof(void);")) {
+		t.Errorf("typeid(void) not rewritten to sizeof(void): %q", lines[1])
+	}
+	if !bytes.Equal(lines[2], []byte("    sizeof(SomeType);")) {
+		t.Errorf("typeid(SomeType) not rewritten to sizeof(SomeType): %q", lines[2])
+	}
+	// 非调用形式：`typeid` 后无 '(' 时保持原字节。
+	if !bytes.Equal(lines[3], []byte("    int typeid;")) {
+		t.Errorf("non-call `typeid` must not be rewritten: %q", lines[3])
+	}
+	if bytes.Contains(out, []byte("typeid(")) {
+		t.Errorf("all `typeid(` call forms should be rewritten: %q", out)
+	}
+}
+
+// TestProjectNormalizeUsingConversionOperator 回归：`using super::operator bool;`
+// 中 operator 与类型名之间的空白改写为 '_'（`operator_bool`），长度不变；
+// 普通转换运算符声明 `operator bool() const;` 必须保持原样。
+func TestProjectNormalizeUsingConversionOperator(t *testing.T) {
+	src := []byte("using super::operator bool;\n" +
+		"operator bool() const;\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	lines := bytes.Split(out, []byte("\n"))
+	if !bytes.Equal(lines[0], []byte("using super::operator_bool;")) {
+		t.Errorf("using conversion operator not rewritten to operator_bool: %q", lines[0])
+	}
+	if !bytes.Equal(lines[1], []byte("operator bool() const;")) {
+		t.Errorf("ordinary conversion operator declaration must be untouched: %q", lines[1])
+	}
+}
+
+// TestProjectNormalizeQualifiedOperatorCall 回归：语句级显式基类运算符调用
+// `Base::operator=(args);`（允许跨行实参）整条语句等长置空（保留换行）；
+// 类外定义 `T& X::operator=(const T&) { ... }` 必须逐字节保持原样。
+func TestProjectNormalizeQualifiedOperatorCall(t *testing.T) {
+	// 语句级调用：整段被置空，仅剩空格与换行。
+	src := []byte("void f() {\n" +
+		"    function::operator=(\n" +
+		"        int x\n" +
+		"    );\n" +
+		"}\n")
+	out := preproc.Project(src).Source
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if got, want := bytes.Count(out, []byte("\n")), bytes.Count(src, []byte("\n")); got != want {
+		t.Fatalf("newline count changed: %d -> %d", want, got)
+	}
+	lines := bytes.Split(out, []byte("\n"))
+	if !bytes.Equal(lines[0], []byte("void f() {")) {
+		t.Errorf("surrounding statement altered: %q", lines[0])
+	}
+	if !bytes.Equal(lines[4], []byte("}")) {
+		t.Errorf("closing brace altered: %q", lines[4])
+	}
+	// 语句体三行（实参跨行）应只剩空白。
+	for i := 1; i <= 3; i++ {
+		if len(bytes.TrimSpace(lines[i])) != 0 {
+			t.Errorf("qualified operator= statement line %d not blanked: %q", i, lines[i])
+		}
+	}
+	if bytes.Contains(out, []byte("operator=")) || bytes.Contains(out, []byte("function")) {
+		t.Errorf("qualified operator= call should be fully blanked, got %q", out)
+	}
+
+	// 类外定义：逐字节不变。
+	def := []byte("T& X::operator=(const T&) { return *this; }\n")
+	defOut := preproc.Project(def).Source
+	if !bytes.Equal(defOut, def) {
+		t.Errorf("class-external operator= definition must be byte-identical:\n got %q\nwant %q", defOut, def)
+	}
+
+	// 边界：`operator==` 比较调用不属于赋值运算符，不得被置空。
+	cmp := []byte("function::operator==(a);\n")
+	cmpOut := preproc.Project(cmp).Source
+	if !bytes.Equal(cmpOut, cmp) {
+		t.Errorf("`operator==` comparison must not be blanked:\n got %q\nwant %q", cmpOut, cmp)
+	}
+}

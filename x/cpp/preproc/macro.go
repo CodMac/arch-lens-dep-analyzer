@@ -1181,6 +1181,28 @@ func (t *macroTable) isAttributeObject(name string) bool {
 	return t.attributeObject(name, make(map[string]bool))
 }
 
+// isConstexprKeywordMacro 判断对象式宏展开体是否恰为 `constexpr`
+// （如 `#define ITLIB_RAND_DIST_CONSTEXPR constexpr`）。
+func (t *macroTable) isConstexprKeywordMacro(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroObject {
+		return false
+	}
+	return strings.TrimSpace(info.Body) == "constexpr"
+}
+
+// precededByIfKeyword 判断 from 之前的首个非空白 token 是否为 `if`。
+func precededByIfKeyword(line []byte, from int) bool {
+	p := from - 1
+	for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+		p--
+	}
+	if p < 1 || line[p] != 'f' || line[p-1] != 'i' {
+		return false
+	}
+	return p-1 == 0 || !isIdentChar(line[p-2])
+}
+
 // attributeObject 递归判定对象式宏的展开体是否为空/纯属性，或仅由另一个
 // 空/属性对象宏名构成（`#define A` / `#define B A` / `#define C B` 这类
 // 多级别名在条件编译下会产生非空 Body，直接看 Shape 会漏判）。
@@ -1722,6 +1744,14 @@ func blankAttributeObjectMacros(out, src []byte, table *macroTable) {
 						j++
 					}
 					if open, end, ok := callSpan(line, i); ok && open == j {
+						// `if MACRO(cond)` 且 MACRO 展开为 `constexpr`：
+						// 实参是 `if constexpr` 的条件，只置空宏名，保留 `(cond)`。
+						// 整体置空会留下没有条件的裸 `if` 与块，触发整段语法塌陷。
+						if table.isConstexprKeywordMacro(name) && precededByIfKeyword(line, s) {
+							blankRange(out, pos+s, pos+i)
+							i = end
+							continue
+						}
 						blankRange(out, pos+s, pos+end)
 						i = end
 						continue

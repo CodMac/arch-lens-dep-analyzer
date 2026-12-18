@@ -669,3 +669,26 @@ func TestCollectorCppLambdaTailMacroCallBecomesLambda(t *testing.T) {
 		t.Errorf("afterDrive() missing (scope collapsed past drive body)")
 	}
 }
+
+// TestCollectorCppConstexprKeywordMacroAfterIf 端到端回归：`#define CONSTEXPR constexpr`
+// 后 `if CONSTEXPR(true) { }` 只置空宏名并保留 `(true)`，因此 if 语句完整、
+// 不产生裸 `if` + 块，其后的 `struct S` 仍归属命名空间作用域。
+// 判据：存在 STRUCT `ns::S`，且不存在被错误嵌套的 `ns::f()::S`。
+func TestCollectorCppConstexprKeywordMacroAfterIf(t *testing.T) {
+	fc, sf := collectFromSource(t, map[string]string{
+		"case_constexpr_if.cpp": "#define CONSTEXPR constexpr\n" +
+			"namespace ns {\n" +
+			"void f(){ if CONSTEXPR(true) { } }\n" +
+			"struct S { int x; };\n" +
+			"}\n",
+	}, "case_constexpr_if.cpp")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "ns::S", model.Struct) == nil {
+		t.Fatalf("struct ns::S not collected at namespace scope (bare `if` collapsed scope)")
+	}
+	if findQN(fc, "ns::f()::S", model.Struct) != nil {
+		t.Errorf("struct S wrongly nested under ns::f() (if-block scope collapse)")
+	}
+}

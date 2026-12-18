@@ -175,6 +175,11 @@ func ProjectWithOptions(src []byte, opts Options) Result {
 	sortRegions(dropped)
 	sortRegions(dead)
 
+	// `typeid(T)` 与成员指针访问 `a->*p` / `a.*p` 在 tree-sitter-cpp 中解析为
+	// ERROR；等长改写为等价可解析形态（`sizeof(T)`、`a-> p`、`a.  p`）。
+	normalizeTypeidKeyword(out)
+	normalizeUsingConversionOperator(out)
+	normalizeQualifiedOperatorCall(out)
 	// `__pragma(...)` / `_Pragma(...)` 内联编译指令（常见于 MSVC 条件编译边界
 	// 与类体内）会被 tree-sitter 当成声明并吞掉后续 `}`，导致类体提前闭合。
 	blankInlinePragmaExpressions(out)
@@ -189,6 +194,119 @@ func ProjectWithOptions(src []byte, opts Options) Result {
 	out, anns := normalizeTypeMacros(out, opts.Macros, opts.GlobalMacros)
 
 	return Result{Source: out, Regions: regions, Dropped: dropped, Dead: dead, MacroAnns: anns}
+}
+
+// normalizeTypeidKeyword 把 `typeid(...)` 等长改写为 `sizeof(...)`。
+// tree-sitter-cpp 不识别 typeid 表达式（把 `(T)` 当实参列表并报 ERROR），
+// sizeof 与其等长且能解析类型/表达式操作数；语义信息仍取原始源码。
+func normalizeTypeidKeyword(out []byte) {
+	for i := 0; i+6 < len(out); i++ {
+		if !bytes.HasPrefix(out[i:], []byte("typeid")) {
+			continue
+		}
+		if i > 0 && isIdentByte(out[i-1]) {
+			continue
+		}
+		j := skipSpaceForward(out, i+6)
+		if j >= len(out) || out[j] != '(' {
+			continue
+		}
+		copy(out[i:i+6], "sizeof")
+		i = j
+	}
+}
+
+// normalizeUsingConversionOperator 改写 using 声明中的转换运算符：
+// `using super::operator bool;` → `using super::operator_bool;`
+// （把 operator 与类型名之间的空白替换为下划线）。
+// tree-sitter-cpp 不识别 using 声明里的 `operator TYPE`（会报 ERROR），
+// 改写后成为普通 using-declaration；语义信息仍取原始源码。
+func normalizeUsingConversionOperator(out []byte) {
+	for i := 0; i+8 < len(out); i++ {
+		if !bytes.HasPrefix(out[i:], []byte("operator")) {
+			continue
+		}
+		if i > 0 && isIdentByte(out[i-1]) {
+			continue
+		}
+		// 必须是 `::operator` 限定形式。
+		p := i - 1
+		for p >= 0 && (out[p] == ' ' || out[p] == '\t') {
+			p--
+		}
+		if p < 1 || out[p] != ':' || out[p-1] != ':' {
+			continue
+		}
+		j := skipSpaceForward(out, i+8)
+		if j >= len(out) || !isIdentStartByte(out[j]) {
+			continue
+		}
+		k := j
+		for k < len(out) && isIdentByte(out[k]) {
+			k++
+		}
+		e := skipSpaceForward(out, k)
+		if e >= len(out) || out[e] != ';' {
+			continue
+		}
+		// operator 与类型名之间的空白全部替换为 '_'（等长）。
+		for x := i + 8; x < j; x++ {
+			out[x] = '_'
+		}
+		i = k
+	}
+}
+
+// normalizeQualifiedOperatorCall 等长置空「语句起始的显式基类运算符调用」：
+// `Base::operator=(args);`。tree-sitter-cpp 会把 `X::operator=(...)` 误当函数
+// 声明（实参被当作形参）并报 ERROR；该调用无法在不改变字节偏移的前提下改写为
+// 可解析表达式，故整条语句置空（保留换行）。类外定义形式不受影响。
+func normalizeQualifiedOperatorCall(out []byte) {
+	for i := 0; i+9 < len(out); i++ {
+		if !bytes.HasPrefix(out[i:], []byte("operator=")) {
+			continue
+		}
+		// 排除 `operator==`。
+		if i+9 < len(out) && out[i+9] == '=' {
+			continue
+		}
+		// 必须是 `::operator=` 限定形式。
+		p := i - 1
+		for p >= 0 && (out[p] == ' ' || out[p] == '\t') {
+			p--
+		}
+		if p < 1 || out[p] != ':' || out[p-1] != ':' {
+			continue
+		}
+		j := skipSpaceForward(out, i+9)
+		if j >= len(out) || out[j] != '(' {
+			continue
+		}
+		// 仅处理「语句起始」的显式基类运算符调用：
+		// `Base::operator=(args);`。前面是返回类型/修饰符时是定义，保持原样。
+		start := p - 1
+		for start >= 0 && (isIdentByte(out[start]) || out[start] == ':') {
+			start--
+		}
+		start++
+		q := start - 1
+		for q >= 0 && (out[q] == ' ' || out[q] == '\t' || out[q] == '\r' || out[q] == '\n') {
+			q--
+		}
+		if q >= 0 && out[q] != '{' && out[q] != ';' && out[q] != '}' {
+			continue
+		}
+		c2 := matchParenForward(out, j)
+		if c2 < 0 {
+			continue
+		}
+		k := skipSpaceForward(out, c2+1)
+		if k >= len(out) || out[k] != ';' {
+			continue
+		}
+		blank(out, start, k+1)
+		i = k
+	}
 }
 
 // blankInlinePragmaExpressions 等长置空 `__pragma(...)` / `_Pragma(...)` 内联指令。
