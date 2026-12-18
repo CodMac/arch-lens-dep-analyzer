@@ -26,6 +26,10 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 )
 
+// maxASTDepth 是 AST 遍历的架构级深度上限。语法树深度由源码嵌套决定，
+// 正常代码远低于该值；超限说明遇到了异常/畸形树，直接停止下钻以避免栈溢出。
+const maxASTDepth = 512
+
 // Collector 实现 core.Collector。
 type Collector struct {
 	resolver core.SymbolResolver
@@ -225,7 +229,7 @@ func (c *Collector) collectDefinitions(src coreast.SourceFile, tr *profile.Trace
 	// Step 2: 递归收集定义
 	end = tr.Sub("collect.definitions")
 	nameOccurrence := make(map[string]int)
-	c.collectBasicDefinitions(root, fCtx, "", "", nil, nameOccurrence)
+	c.collectBasicDefinitions(root, fCtx, "", "", nil, nameOccurrence, 0)
 	end()
 
 	// Step 2b: 原始树补元素。投影树只保留每组一个分支，嵌套/其余分支的符号
@@ -237,7 +241,7 @@ func (c *Collector) collectDefinitions(src coreast.SourceFile, tr *profile.Trace
 	if rp, ok := src.(interface{ RawRoot() coreast.Node }); ok {
 		rawRoot = rp.RawRoot()
 		if rawRoot != nil {
-			c.collectBasicDefinitions(rawRoot, fCtx, "", "", nil, make(map[string]int))
+			c.collectBasicDefinitions(rawRoot, fCtx, "", "", nil, make(map[string]int), 0)
 		}
 	}
 	end()
@@ -268,10 +272,10 @@ func (c *Collector) collectDefinitions(src coreast.SourceFile, tr *profile.Trace
 			// 区间位于函数体/控制流块内时，块编号依赖整棵补充树的遍历顺序，
 			// 剪枝会导致 block$N 错位；此时退回整树遍历以保证 QN 一致。
 			if len(spans) == 0 || scopeIdx == nil || altSpansUnsafe(altRoot, spans) {
-				c.collectBasicDefinitions(altRoot, fCtx, "", "", nil, make(map[string]int))
+				c.collectBasicDefinitions(altRoot, fCtx, "", "", nil, make(map[string]int), 0)
 				continue
 			}
-			c.collectSpanned(altRoot, spans, fCtx, scopeIdx, seenAlt)
+			c.collectSpanned(altRoot, spans, fCtx, scopeIdx, seenAlt, 0)
 		}
 	}
 	end()
@@ -715,8 +719,8 @@ func (c *Collector) handleModuleDirective(node coreast.Node, fCtx core.FileConte
 
 // collectBasicDefinitions 递归收集定义。
 // currentQN 为当前作用域 QN；tmplParams 为模板参数原文。
-func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, occurrences map[string]int) {
-	if node == nil {
+func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, occurrences map[string]int, depth int) {
+	if node == nil || depth > maxASTDepth {
 		return
 	}
 	src := *fCtx.SourceBytes()
@@ -725,7 +729,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	// 不产类成员元素；但需记录友元目标（供 FRIEND 关系），并把友元函数声明
 	// 注册为命名空间级 FunctionDecl（它不是类成员）。
 	if node.Kind() == "friend_declaration" {
-		c.collectFriendDeclaration(node, fCtx, currentQN, tmplParams, specArgs)
+		c.collectFriendDeclaration(node, fCtx, currentQN, tmplParams, specArgs, depth)
 		return
 	}
 
@@ -756,7 +760,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	// for 初始化声明、range-for 循环变量都只在该语句内可见，必须挂到
 	// 语句主执行体的 ScopeBlock 下，否则会泄漏到外层函数并导致 USE 误绑定。
 	if isControlFlowScope(node.Kind()) {
-		if c.collectControlFlowScope(node, fCtx, currentQN, tmplParams, specArgs, occurrences) {
+		if c.collectControlFlowScope(node, fCtx, currentQN, tmplParams, specArgs, occurrences, depth) {
 			return
 		}
 	}
@@ -781,7 +785,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 			if childSpec == nil && params == "<>" {
 				childSpec = []string{}
 			}
-			c.collectBasicDefinitions(ch, fCtx, currentQN, params, childSpec, childOcc)
+			c.collectBasicDefinitions(ch, fCtx, currentQN, params, childSpec, childOcc, depth+1)
 		}
 		return
 	}
@@ -805,7 +809,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 
 	// C++17 嵌套 namespace（namespace a::b::c）：为每个前缀创建真实 namespace 元素，
 	// 否则只产最内层元素，层级边缺失且 Namespace→File 指向不存在的中间层。
-	if node.Kind() == "namespace_definition" && c.collectNestedNamespace(node, fCtx, currentQN, tmplParams, specArgs) {
+	if node.Kind() == "namespace_definition" && c.collectNestedNamespace(node, fCtx, currentQN, tmplParams, specArgs, depth) {
 		return
 	}
 
@@ -852,7 +856,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 				scopeQN := items[0].elem.QualifiedName
 				childOcc := make(map[string]int)
 				for i := 0; i < node.ChildCount(); i++ {
-					c.collectBasicDefinitions(node.Child(i), fCtx, scopeQN, tmplParams, specArgs, childOcc)
+					c.collectBasicDefinitions(node.Child(i), fCtx, scopeQN, tmplParams, specArgs, childOcc, depth+1)
 				}
 				return
 			}
@@ -863,7 +867,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 				for _, carrier := range carriers {
 					childOcc := make(map[string]int)
 					for i := 0; i < node.ChildCount(); i++ {
-						c.collectBasicDefinitions(node.Child(i), fCtx, carrier, tmplParams, specArgs, childOcc)
+						c.collectBasicDefinitions(node.Child(i), fCtx, carrier, tmplParams, specArgs, childOcc, depth+1)
 					}
 				}
 				return
@@ -872,7 +876,7 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 	}
 
 	for i := 0; i < node.ChildCount(); i++ {
-		c.collectBasicDefinitions(node.Child(i), fCtx, currentQN, tmplParams, specArgs, occurrences)
+		c.collectBasicDefinitions(node.Child(i), fCtx, currentQN, tmplParams, specArgs, occurrences, depth+1)
 	}
 }
 
@@ -1373,7 +1377,7 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 // collectNestedNamespace 处理 C++17 嵌套 namespace 语法（namespace a::b::c）。
 // 为每个前缀创建 namespace 元素（ParentQN 指向上一级），再以最内层 QN 递归子元素。
 // 返回 false 表示不是嵌套形态，交由通用流程处理。
-func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string) bool {
+func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, depth int) bool {
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil || nameNode.Kind() != "nested_namespace_specifier" {
 		return false
@@ -1416,7 +1420,7 @@ func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileCont
 		if ch.Kind() == "nested_namespace_specifier" {
 			continue
 		}
-		c.collectBasicDefinitions(ch, fCtx, innermost, tmplParams, specArgs, childOcc)
+		c.collectBasicDefinitions(ch, fCtx, innermost, tmplParams, specArgs, childOcc, depth+1)
 	}
 	return true
 }
@@ -2043,7 +2047,7 @@ func isBodyLike(kind string) bool {
 // collectControlFlowScope 把语句内的声明挂到主执行体的 ScopeBlock 下。
 // 先处理主执行体（创建语句体块，编号与原先一致），再把其余子节点按其性质
 // 分派：分支体/嵌套语句留在外层作用域，声明/参数/循环变量挂到块下。
-func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, occurrences map[string]int) bool {
+func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, occurrences map[string]int, depth int) bool {
 	body := primaryBody(node)
 	if body == nil {
 		return false
@@ -2052,7 +2056,7 @@ func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileCon
 	// 直接推出块 QN，避免依赖 Definitions 查找（跨树补元素时 AddDefinition
 	// 会按 QN 去重，第二棵树新建的块条目不会入库）。
 	before := occurrences["#block"]
-	c.collectBasicDefinitions(body, fCtx, currentQN, tmplParams, specArgs, occurrences)
+	c.collectBasicDefinitions(body, fCtx, currentQN, tmplParams, specArgs, occurrences, depth+1)
 	if occurrences["#block"] == before {
 		return false
 	}
@@ -2086,10 +2090,10 @@ func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileCon
 		if isBodyLike(ch.Kind()) {
 			// 分支体/嵌套语句仍属外层作用域，必须沿用外层 occurrences，
 			// 否则块序号会从 1 重新计数并与已有块 QN 冲突。
-			c.collectBasicDefinitions(ch, fCtx, currentQN, tmplParams, specArgs, occurrences)
+			c.collectBasicDefinitions(ch, fCtx, currentQN, tmplParams, specArgs, occurrences, depth+1)
 			continue
 		}
-		c.collectBasicDefinitions(ch, fCtx, blockQN, tmplParams, specArgs, childOcc)
+		c.collectBasicDefinitions(ch, fCtx, blockQN, tmplParams, specArgs, childOcc, depth+1)
 	}
 	return true
 }
@@ -2098,7 +2102,7 @@ func (c *Collector) collectControlFlowScope(node coreast.Node, fCtx core.FileCon
 //   - friend class/struct X;  → 记录友元类型文本
 //   - friend <decl>;          → 记录友元函数 "名(签名)"，并在命名空间作用域
 //     注册 FunctionDecl（友元函数不是类成员）
-func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string) {
+func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileContext, currentQN, tmplParams string, specArgs []string, depth int) {
 	src := *fCtx.SourceBytes()
 	var friendType, friendFunc, friendName string
 	var innerDecl coreast.Node
@@ -2139,7 +2143,7 @@ func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileCo
 	// 非限定友元函数声明注入最近的命名空间作用域（成为真实 FunctionDecl）；
 	// 限定友元（friend void Z::g();）声明的是别的类的成员，不能当自由函数注册。
 	if innerDecl != nil && friendName != "" && !strings.Contains(friendName, helper.QNSep) {
-		c.collectBasicDefinitions(innerDecl, fCtx, helper.PkgOf(currentQN), tmplParams, specArgs, make(map[string]int))
+		c.collectBasicDefinitions(innerDecl, fCtx, helper.PkgOf(currentQN), tmplParams, specArgs, make(map[string]int), depth+1)
 	}
 }
 
@@ -3857,7 +3861,10 @@ func offsetOf(lineStarts []int, line, col int) int {
 
 // collectSpanned 遍历补充树：仅处理完全落在 spans 内的节点。
 // 跨区间的祖先只向下递归；进入区间后从主树作用域索引恢复父级 QN。
-func (c *Collector) collectSpanned(node coreast.Node, spans [][2]int, fCtx core.FileContext, scopeIdx *scopeIndex, seen map[altNodeKey]bool) {
+func (c *Collector) collectSpanned(node coreast.Node, spans [][2]int, fCtx core.FileContext, scopeIdx *scopeIndex, seen map[altNodeKey]bool, depth int) {
+	if depth > maxASTDepth {
+		return
+	}
 	if node == nil || !overlapsSpans(node, spans) {
 		return
 	}
@@ -3868,11 +3875,11 @@ func (c *Collector) collectSpanned(node coreast.Node, spans [][2]int, fCtx core.
 		}
 		seen[key] = true
 		qn, tmpl, spec := scopeIdx.at(node.StartByte())
-		c.collectBasicDefinitions(node, fCtx, qn, tmpl, spec, make(map[string]int))
+		c.collectBasicDefinitions(node, fCtx, qn, tmpl, spec, make(map[string]int), depth)
 		return
 	}
 	for i := 0; i < node.ChildCount(); i++ {
-		c.collectSpanned(node.Child(i), spans, fCtx, scopeIdx, seen)
+		c.collectSpanned(node.Child(i), spans, fCtx, scopeIdx, seen, depth+1)
 	}
 }
 

@@ -37,12 +37,6 @@ type SymbolResolver struct {
 	sortMu    sync.RWMutex
 	sortGC    core.GlobalContext
 	sortCache map[string][]*core.DefinitionEntry
-
-	// placeholderMu/placeholderPending 防止 auto/decltype 类型推导自引用导致
-	// 无限递归（initializer 的类型又依赖同一个变量）。同一变量在推导过程中
-	// 再次进入时直接返回 nil，由调用方按占位符兜底。
-	placeholderMu      sync.Mutex
-	placeholderPending map[*model.CodeElement]bool
 }
 
 // New 创建 C/C++ SymbolResolver。
@@ -136,7 +130,7 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 		return nil
 	}
 
-	if elem := r.lookupTypeAt(gc, fc, node, base); elem != nil {
+	if elem := r.lookupTypeAt(newResolveCtx(r, gc, fc), node, base); elem != nil {
 		// lookupTypeAt 也服务于「接收者/成员宿主」查找，会返回 Namespace
 		// （如 sub::func 的 sub）。类型目标是严格语义：namespace 不是类型。
 		if elem.Kind == model.Namespace {
@@ -160,7 +154,7 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 		e.form = formMember
 		e.recv = &expr{form: formText, node: node, text: receiver}
 	}
-	return r.resolveValue(gc, fc, e)
+	return r.resolveValue(newResolveCtx(r, gc, fc), e)
 }
 
 // ResolveFunc 解析函数/方法。
@@ -174,7 +168,7 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 		e.form = formMember
 		e.recv = &expr{form: formText, node: node, text: receiver}
 	}
-	return r.resolveFunc(gc, fc, e)
+	return r.resolveFunc(newResolveCtx(r, gc, fc), e)
 }
 
 // ResolveBinaryOperator 解析二元运算符重载（实现 core.BinaryOperatorResolver）。
@@ -184,22 +178,23 @@ func (r *SymbolResolver) ResolveBinaryOperator(gc core.GlobalContext, fc core.Fi
 	if node == nil || op == "" {
 		return nil
 	}
+	rc := newResolveCtx(r, gc, fc)
 	src := *fc.SourceBytes()
 	name := "operator" + op
 	var leftType, rightType *model.CodeElement
 	if left := node.ChildByFieldName("left"); left != nil {
 		if e := r.normalize(left, src); e != nil {
-			leftType = r.typeOf(gc, fc, e)
+			leftType = r.typeOf(rc, e)
 		}
 	}
 	if leftType != nil && !leftType.IsFormExternal && leftType.Kind != model.Primitive {
-		if m := r.lookupMemberFunc(gc, fc, leftType, name, &callInfo{argc: 1}); m != nil {
+		if m := r.lookupMemberFunc(rc, leftType, name, &callInfo{argc: 1}); m != nil {
 			return m
 		}
 	}
 	if right := node.ChildByFieldName("right"); right != nil {
 		if e := r.normalize(right, src); e != nil {
-			rightType = r.typeOf(gc, fc, e)
+			rightType = r.typeOf(rc, e)
 		}
 	}
 	// 自由函数形式 operator+(A, B)：操作数至少一侧是源码类型才可能是重载，
@@ -208,7 +203,7 @@ func (r *SymbolResolver) ResolveBinaryOperator(gc core.GlobalContext, fc core.Fi
 	if !isSourceOperandType(leftType) && !isSourceOperandType(rightType) {
 		return nil
 	}
-	return r.lookupFreeBinaryOperator(gc, fc, node, name, leftType, rightType)
+	return r.lookupFreeBinaryOperator(rc, node, name, leftType, rightType)
 }
 
 // isSourceOperandType 判断操作数类型是否可能是源码内用户定义类型。
@@ -217,8 +212,8 @@ func isSourceOperandType(t *model.CodeElement) bool {
 }
 
 // lookupFreeBinaryOperator 查找 2 形参的自由函数运算符，并按形参类型近似匹配操作数。
-func (r *SymbolResolver) lookupFreeBinaryOperator(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, leftType, rightType *model.CodeElement) *model.CodeElement {
-	cand := r.lookupScopedFunc(gc, fc, node, name, &callInfo{argc: 2})
+func (r *SymbolResolver) lookupFreeBinaryOperator(rc *resolveCtx, node coreast.Node, name string, leftType, rightType *model.CodeElement) *model.CodeElement {
+	cand := r.lookupScopedFunc(rc, node, name, &callInfo{argc: 2})
 	if cand == nil || cand.Extra == nil {
 		return nil
 	}
@@ -249,7 +244,7 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 	if e == nil {
 		return nil
 	}
-	return r.resolveActionExpr(gc, fc, node, e, relType, false)
+	return r.resolveActionExpr(newResolveCtx(r, gc, fc), node, e, relType, false)
 }
 
 // ResolveActionWithArgs 与 ResolveAction 相同，但显式提供实参列表节点。
@@ -269,12 +264,18 @@ func (r *SymbolResolver) ResolveActionWithArgs(gc core.GlobalContext, fc core.Fi
 		e.args = namedChildren(args)
 		argsProvided = true
 	}
-	return r.resolveActionExpr(gc, fc, node, e, relType, argsProvided)
+	return r.resolveActionExpr(newResolveCtx(r, gc, fc), node, e, relType, argsProvided)
 }
 
 // resolveActionExpr 是 ResolveAction/ResolveActionWithArgs 的共享实现。
-func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileContext, node coreast.Node, e *expr, relType model.DependencyType, argsProvided bool) *model.CodeElement {
-	src := *fc.SourceBytes()
+func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e *expr, relType model.DependencyType, argsProvided bool) *model.CodeElement {
+	key := rc.key("action", node, "")
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
+	src := rc.src
 	switch relType {
 	case model.Call:
 		// static_cast<T>(x) 等显式转换：语义为 CAST 而非 CALL。
@@ -288,7 +289,7 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 			if t == nil || t.Kind == model.Primitive {
 				return nil
 			}
-			if elem := r.lookupMemberFunc(gc, fc, t, "operator()", r.callInfoFromNode(node)); elem != nil {
+			if elem := r.lookupMemberFunc(rc, t, "operator()", r.callInfoFromNode(node)); elem != nil {
 				return elem
 			}
 			if !t.IsFormExternal {
@@ -319,7 +320,7 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 				}
 			}
 		}
-		if elem := r.resolveExpr(gc, fc, e, wantFunc); elem != nil {
+		if elem := r.resolveExpr(rc, e, wantFunc); elem != nil {
 			return elem
 		}
 		// 函数指针字段调用（hooks->deallocate(...)）：成员是字段而非方法，
@@ -330,9 +331,9 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if e.recv != nil {
 			var recvType *model.CodeElement
 			if e.form == formScoped {
-				recvType = r.scopeReceiverType(gc, fc, e.recv)
+				recvType = r.scopeReceiverType(rc, e.recv)
 			} else {
-				recvType = r.memberReceiverType(gc, fc, e)
+				recvType = r.memberReceiverType(rc, e)
 			}
 			if recvType != nil && recvType.Kind != model.Namespace {
 				if f := r.lookupMember(gc, fc, recvType, e.name); f != nil && f.Kind == model.Field {
@@ -389,21 +390,21 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		if e.recv != nil {
 			var rt *model.CodeElement
 			if e.recv.form == formIdent || e.recv.form == formScoped {
-				rt = r.scopeReceiverType(gc, fc, e.recv)
+				rt = r.scopeReceiverType(rc, e.recv)
 			} else {
-				rt = r.memberReceiverType(gc, fc, e)
+				rt = r.memberReceiverType(rc, e)
 			}
 			if rt != nil && isTypeKind(rt.Kind) {
 				typeName = helper.BuildQN(rt.QualifiedName, e.name)
 			}
 		}
 		if t := r.lookupType(gc, fc, typeName); t != nil {
-			return r.lookupConstructor(gc, fc, t, callInfoOf(e))
+			return r.lookupConstructor(rc, t, callInfoOf(e))
 		}
 		// 接收者是变量/字段但静态类型未知（auto 推导失败等）：成员名不能拼成
 		// `var::method` 外部符号，变量名不是类型。
 		if e.recv != nil {
-			if v := r.resolveValue(gc, fc, e.recv); v != nil &&
+			if v := r.resolveValue(rc, e.recv); v != nil &&
 				(v.Kind == model.Variable || v.Kind == model.Field) {
 				return nil
 			}
@@ -424,19 +425,19 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 		return helper.NewExternalElement(model.Function, e.name, qn)
 
 	case model.Create, model.Cast:
-		return r.resolveExpr(gc, fc, e, wantType)
+		return r.resolveExpr(rc, e, wantType)
 
 	case model.Assign, model.Use:
-		return r.resolveExpr(gc, fc, e, wantValue)
+		return r.resolveExpr(rc, e, wantValue)
 
 	case model.Throw:
 		// throw new T() → 类型；throw f() → 函数；throw var → 变量声明类型。
 		switch e.form {
 		case formNew:
-			return r.resolveExpr(gc, fc, e, wantType)
+			return r.resolveExpr(rc, e, wantType)
 		case formCall:
 			// throw T(...)：被调用者是类型名时取类型（临时对象）。
-			if t := r.lookupTypeAt(gc, fc, e.node, e.name); t != nil {
+			if t := r.lookupTypeAt(rc, e.node, e.name); t != nil {
 				return t
 			}
 			// 兜底：按被调用者全名解析为类型（std::runtime_error(...) 等外部类型）。
@@ -447,11 +448,11 @@ func (r *SymbolResolver) resolveActionExpr(gc core.GlobalContext, fc core.FileCo
 			}
 			return r.externalTypeOf(raw)
 		default:
-			if t := r.typeOf(gc, fc, e); t != nil {
+			if t := r.typeOf(rc, e); t != nil {
 				return t
 			}
 			// 变量声明类型不在源码中（外部类型）时仍产出外部类型元素。
-			if v := r.resolveValue(gc, fc, e); v != nil && v.Extra != nil {
+			if v := r.resolveValue(rc, e); v != nil && v.Extra != nil {
 				for _, key := range []string{constants.VariableTypeWithQN, constants.FieldTypeWithQN} {
 					if raw, ok := v.Extra.Mores[key].(string); ok && raw != "" {
 						return r.ResolveTypeAt(gc, fc, e.node, raw, model.Class)
@@ -507,7 +508,11 @@ type expr struct {
 
 // normalize 将任意动作节点折叠为统一的 expr（段 1）。
 func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
-	if node == nil {
+	return r.normalizeDepth(node, src, 0)
+}
+
+func (r *SymbolResolver) normalizeDepth(node coreast.Node, src []byte, depth int) *expr {
+	if node == nil || depth > maxASTDepth {
 		return nil
 	}
 	switch node.Kind() {
@@ -525,7 +530,7 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		name := ""
 		switch field.Kind() {
 		case "template_function", "template_method", "dependent_name":
-			if ne := r.normalize(field, src); ne != nil && ne.name != "" {
+			if ne := r.normalizeDepth(field, src, depth+1); ne != nil && ne.name != "" {
 				name = ne.name
 			}
 		}
@@ -535,7 +540,7 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		return &expr{
 			form:  formMember,
 			node:  node,
-			recv:  r.normalize(node.ChildByFieldName("argument"), src),
+			recv:  r.normalizeDepth(node.ChildByFieldName("argument"), src, depth+1),
 			name:  name,
 			arrow: fieldExprArrow(node),
 		}
@@ -557,11 +562,11 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		// 但同样剥离内层的 `template` 与实参。
 		switch nameNode.Kind() {
 		case "template_function", "template_method", "dependent_name":
-			if ne := r.normalize(nameNode, src); ne != nil && ne.name != "" {
+			if ne := r.normalizeDepth(nameNode, src, depth+1); ne != nil && ne.name != "" {
 				name = ne.name
 			}
 		case "qualified_identifier":
-			if ne := r.normalize(nameNode, src); ne != nil {
+			if ne := r.normalizeDepth(nameNode, src, depth+1); ne != nil {
 				if full := flattenExprName(ne); full != "" {
 					name = full
 				}
@@ -575,7 +580,7 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		return &expr{
 			form:   formScoped,
 			node:   node,
-			recv:   r.normalize(node.ChildByFieldName("scope"), src),
+			recv:   r.normalizeDepth(node.ChildByFieldName("scope"), src, depth+1),
 			name:   name,
 			global: global,
 		}
@@ -587,13 +592,13 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 			return &expr{
 				form:  formMember,
 				node:  node,
-				recv:  r.normalize(node.ChildByFieldName("function"), src),
+				recv:  r.normalizeDepth(node.ChildByFieldName("function"), src, depth+1),
 				name:  opName,
 				arrow: true,
 			}
 		}
 		fnNode := node.ChildByFieldName("function")
-		callee := r.normalize(fnNode, src)
+		callee := r.normalizeDepth(fnNode, src, depth+1)
 		if callee == nil {
 			return nil
 		}
@@ -647,13 +652,13 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		for i := 0; i < node.NamedChildCount(); i++ {
 			ch := node.NamedChild(i)
 			if ch.Kind() == "template_function" || ch.Kind() == "template_method" {
-				if ne := r.normalize(ch, src); ne != nil {
+				if ne := r.normalizeDepth(ch, src, depth+1); ne != nil {
 					return ne
 				}
 			}
 		}
 		if n := node.NamedChildCount(); n > 0 {
-			return r.normalize(node.NamedChild(n-1), src)
+			return r.normalizeDepth(node.NamedChild(n-1), src, depth+1)
 		}
 		return nil
 
@@ -667,7 +672,7 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 			return &expr{form: formCast, node: node, typeText: castTemplateArg(node, src)}
 		}
 		if nameNode != nil {
-			return r.normalize(nameNode, src)
+			return r.normalizeDepth(nameNode, src, depth+1)
 		}
 		return nil
 
@@ -679,13 +684,13 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 				break
 			}
 		}
-		return r.normalize(arg, src)
+		return r.normalizeDepth(arg, src, depth+1)
 
 	case "subscript_expression":
 		// 保留下标形态：接收者类型是容器，静态类型需解包为元素类型
 		// （net_->input_blobs()[0]->cpu_data() 应解析到 Blob 的成员）。
 		if arg := node.ChildByFieldName("argument"); arg != nil {
-			return &expr{form: formSubscript, node: node, recv: r.normalize(arg, src)}
+			return &expr{form: formSubscript, node: node, recv: r.normalizeDepth(arg, src, depth+1)}
 		}
 		return nil
 
@@ -694,10 +699,10 @@ func (r *SymbolResolver) normalize(node coreast.Node, src []byte) *expr {
 		// 声明器链：`TypeX *n = ...` 的 init_declarator.declarator 是 pointer_declarator，
 		// 需取内层标识符，否则名称退化为 "*n" 导致初始化 ASSIGN 解析不到变量本身。
 		if inner := node.ChildByFieldName("declarator"); inner != nil {
-			return r.normalize(inner, src)
+			return r.normalizeDepth(inner, src, depth+1)
 		}
 		if node.NamedChildCount() > 0 {
-			return r.normalize(node.NamedChild(0), src)
+			return r.normalizeDepth(node.NamedChild(0), src, depth+1)
 		}
 		return nil
 
@@ -812,10 +817,16 @@ const (
 )
 
 // resolveExpr 按期望类别解析归一化表达式（段 2 入口）。
-func (r *SymbolResolver) resolveExpr(gc core.GlobalContext, fc core.FileContext, e *expr, want wantKind) *model.CodeElement {
+func (r *SymbolResolver) resolveExpr(rc *resolveCtx, e *expr, want wantKind) *model.CodeElement {
 	if e == nil {
 		return nil
 	}
+	key := rc.key("expr", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	switch e.form {
 	case formNew, formCast:
 		if e.typeText == "" {
@@ -825,16 +836,16 @@ func (r *SymbolResolver) resolveExpr(gc core.GlobalContext, fc core.FileContext,
 
 	case formCall:
 		if want == wantType {
-			return r.typeOf(gc, fc, e)
+			return r.typeOf(rc, e)
 		}
-		return r.resolveFunc(gc, fc, e)
+		return r.resolveFunc(rc, e)
 
 	case formIdent, formMember, formScoped, formText:
 		switch want {
 		case wantFunc:
-			return r.resolveFunc(gc, fc, e)
+			return r.resolveFunc(rc, e)
 		case wantType:
-			if t := r.typeOf(gc, fc, e); t != nil {
+			if t := r.typeOf(rc, e); t != nil {
 				return t
 			}
 			// 局部变量遮蔽同名类型：`(inner_dim) + x` 中 inner_dim 是变量，
@@ -850,17 +861,23 @@ func (r *SymbolResolver) resolveExpr(gc core.GlobalContext, fc core.FileContext,
 			}
 			return r.ResolveTypeAt(gc, fc, e.node, raw, model.Class)
 		default:
-			return r.resolveValue(gc, fc, e)
+			return r.resolveValue(rc, e)
 		}
 	}
 	return nil
 }
 
 // resolveFunc 解析函数/方法：接收者类型 → 成员方法；否则作用域链 → 自由函数。
-func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) resolveFunc(rc *resolveCtx, e *expr) *model.CodeElement {
 	if e == nil || e.name == "" {
 		return nil
 	}
+	key := rc.key("func", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	// 立即调用的 lambda（[](int v){...}(3)）：直接命中该 Lambda 元素。
 	// 匹配不到时返回 nil（不产关系），绝不把 lambda 源码原文当外部函数 QN。
 	if e.node != nil && e.node.Kind() == "lambda_expression" {
@@ -870,18 +887,18 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 	if e.recv != nil {
 		var recvType *model.CodeElement
 		if e.form == formScoped {
-			recvType = r.scopeReceiverType(gc, fc, e.recv)
+			recvType = r.scopeReceiverType(rc, e.recv)
 		} else {
-			recvType = r.memberReceiverType(gc, fc, e)
+			recvType = r.memberReceiverType(rc, e)
 		}
 		if recvType != nil {
-			if elem := r.lookupMemberFunc(gc, fc, recvType, e.name, call); elem != nil {
+			if elem := r.lookupMemberFunc(rc, recvType, e.name, call); elem != nil {
 				return elem
 			}
 			// 命名空间接收者：只在目标命名空间子树内查找（含 inline namespace），
 			// 不能退回全局短名，否则 `std::set` 会命中其它文件的同名方法。
 			if recvType.Kind == model.Namespace {
-				return r.lookupNamespaceFunc(gc, fc, recvType, e.name, call)
+				return r.lookupNamespaceFunc(rc, recvType, e.name, call)
 			}
 			// 函数指针字段调用（hooks->deallocate(...)）：字段同时建模为方法槽，
 			// CALL 目标指向方法槽（Target.Kind=METHOD），而非 FIELD。
@@ -897,7 +914,7 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			// 命中显式构造器时返回构造器；隐式构造无函数目标，返回 nil 不产 CALL，
 			// 避免把嵌套类型 QN 标成外部 METHOD。
 			if t := r.lookupType(gc, fc, helper.BuildQN(recvType.QualifiedName, e.name)); t != nil && isTypeKind(t.Kind) {
-				return r.lookupConstructor(gc, fc, t, call)
+				return r.lookupConstructor(rc, t, call)
 			}
 			// 外部接收者类型：产外部方法。
 			return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))
@@ -911,7 +928,7 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 	// 命中源码全局函数（如 `::GTestStreamToHelper`）时返回源码元素；
 	// 否则返回 nil，由调用方兜底为外部符号。
 	if e.global {
-		return r.lookupAbsoluteFunc(gc, fc, e.node, e.name, call)
+		return r.lookupAbsoluteFunc(rc, e.node, e.name, call)
 	}
 	// 局部变量遮蔽同名函数（C++ 名字查找）：`auto f = [](){}; f();` 的 f 是
 	// 变量而非函数，不能回退到其它文件的同名全局函数。命中变量后按
@@ -923,13 +940,13 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 					return entry.Element
 				}
 			}
-			if owner := r.declaredTypeOf(gc, fc, v); owner != nil {
-				if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", call); elem != nil {
+			if owner := r.declaredTypeOf(rc, v); owner != nil {
+				if elem := r.lookupMemberFunc(rc, owner, "operator()", call); elem != nil {
 					return elem
 				}
 			}
 			// 函数指针变量调用：fp(args)，按初始化器里绑定的函数解析。
-			if fp := r.functionPointerTarget(gc, fc, v, call); fp != nil {
+			if fp := r.functionPointerTarget(rc, v, call); fp != nil {
 				return fp
 			}
 		}
@@ -950,7 +967,7 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 	// 中 path 是外部类型，不能命中其它文件里同名的全局函数（gtest 的 FilePath::path）。
 	// 源码内函数目标按 QN 命中；源码内类型目标交给常规构造器解析。
 	if target := usingTarget(fc, e.name); target != "" {
-		if f := r.lookupScopedFunc(gc, fc, e.node, e.name, call); f != nil &&
+		if f := r.lookupScopedFunc(rc, e.node, e.name, call); f != nil &&
 			usingQNMatches(f.QualifiedName, target) {
 			return f
 		}
@@ -959,7 +976,7 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 		}
 		return helper.NewExternalElement(model.Function, helper.BaseTypeName(target), target)
 	}
-	if elem := r.lookupScopedFunc(gc, fc, e.node, e.name, call); elem != nil {
+	if elem := r.lookupScopedFunc(rc, e.node, e.name, call); elem != nil {
 		return elem
 	}
 	// 变量持有 lambda（auto f = [](){...}; f();）：解析到 Lambda 元素。
@@ -970,13 +987,13 @@ func (r *SymbolResolver) resolveFunc(gc core.GlobalContext, fc core.FileContext,
 			}
 		}
 		// 可调用对象（obj(args)）：解析到其类型的 operator() 重载。
-		if owner := r.declaredTypeOf(gc, fc, v); owner != nil {
-			if elem := r.lookupMemberFunc(gc, fc, owner, "operator()", call); elem != nil {
+		if owner := r.declaredTypeOf(rc, v); owner != nil {
+			if elem := r.lookupMemberFunc(rc, owner, "operator()", call); elem != nil {
 				return elem
 			}
 		}
 		// 函数指针变量调用：fp(args)，按初始化器里绑定的函数解析。
-		if fp := r.functionPointerTarget(gc, fc, v, call); fp != nil {
+		if fp := r.functionPointerTarget(rc, v, call); fp != nil {
 			return fp
 		}
 	}
@@ -1015,16 +1032,22 @@ func functionPointerFieldMethod(f *model.CodeElement, name string) *model.CodeEl
 }
 
 // resolveValue 解析变量/字段/枚举常量：接收者类型 → 成员；否则作用域链。
-func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) resolveValue(rc *resolveCtx, e *expr) *model.CodeElement {
 	if e == nil || e.name == "" {
 		return nil
 	}
+	key := rc.key("value", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	if e.recv != nil {
 		var recvType *model.CodeElement
 		if e.form == formScoped {
-			recvType = r.scopeReceiverType(gc, fc, e.recv)
+			recvType = r.scopeReceiverType(rc, e.recv)
 		} else {
-			recvType = r.memberReceiverType(gc, fc, e)
+			recvType = r.memberReceiverType(rc, e)
 		}
 		if recvType != nil {
 			if elem := r.lookupMember(gc, fc, recvType, e.name); elem != nil {
@@ -1050,26 +1073,38 @@ func (r *SymbolResolver) resolveValue(gc core.GlobalContext, fc core.FileContext
 // scopeReceiverType 解析限定名 `scope::name` 的 scope 类型。
 // 限定名左侧只能是命名空间/类（变量不能作嵌套名限定符），因此不能走
 // 「变量优先」的 typeOf，否则同名变量会遮蔽命名空间（如 db::GetDB 中的 db）。
-func (r *SymbolResolver) scopeReceiverType(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) scopeReceiverType(rc *resolveCtx, e *expr) *model.CodeElement {
 	if e == nil {
 		return nil
 	}
+	key := rc.key("scope", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	if e.form == formIdent {
 		if target := namespaceAliasTarget(fc, e.name); target != "" {
 			if t := r.lookupType(gc, fc, target); t != nil {
 				return r.expandAliasType(gc, fc, t)
 			}
 		}
-		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, helper.BaseTypeName(e.name)))
+		return r.expandAliasType(gc, fc, r.lookupTypeAt(rc, e.node, helper.BaseTypeName(e.name)))
 	}
-	return r.typeOf(gc, fc, e)
+	return r.typeOf(rc, e)
 }
 
 // typeOf 返回表达式的静态类型（链式接收者传播的递归入口）。
-func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *expr) (out *model.CodeElement) {
+func (r *SymbolResolver) typeOf(rc *resolveCtx, e *expr) (out *model.CodeElement) {
 	if e == nil {
 		return nil
 	}
+	key := rc.key("type", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	if e.typeResolved {
 		return e.typeElem
 	}
@@ -1081,7 +1116,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 	if e.node != nil && e.node.Kind() == "conditional_expression" {
 		for _, field := range []string{"consequence", "alternative"} {
 			if b := e.node.ChildByFieldName(field); b != nil {
-				if t := r.typeOf(gc, fc, r.normalize(b, *fc.SourceBytes())); t != nil {
+				if t := r.typeOf(rc, r.normalize(b, *fc.SourceBytes())); t != nil {
 					return t
 				}
 			}
@@ -1096,13 +1131,13 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		return r.expandAliasType(gc, fc, r.lookupType(gc, fc, helper.BaseTypeName(e.typeText)))
 
 	case formCall:
-		return r.returnTypeOf(gc, fc, r.resolveFunc(gc, fc, e))
+		return r.returnTypeOf(rc, r.resolveFunc(rc, e))
 
 	case formText:
-		return r.textType(gc, fc, e)
+		return r.textType(rc, e)
 
 	case formSubscript:
-		return r.elementTypeOf(gc, fc, e.recv)
+		return r.elementTypeOf(rc, e.recv)
 
 	case formScoped:
 		// 命名空间别名接收者（na::sub）：展开别名后按限定名查找。
@@ -1119,7 +1154,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 				return r.expandAliasType(gc, fc, t)
 			}
 		}
-		if t := r.declaredTypeOf(gc, fc, r.resolveValue(gc, fc, e)); t != nil {
+		if t := r.declaredTypeOf(rc, r.resolveValue(rc, e)); t != nil {
 			return t
 		}
 		return r.expandAliasType(gc, fc, r.lookupType(gc, fc, helper.BaseTypeName(e.name)))
@@ -1138,7 +1173,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 			}
 		}
 		// 裸标识符/成员作接收者时通常是变量（obj.method()），变量优先于同名类型。
-		if t := r.declaredTypeOf(gc, fc, r.resolveValue(gc, fc, e)); t != nil {
+		if t := r.declaredTypeOf(rc, r.resolveValue(rc, e)); t != nil {
 			return t
 		}
 		// 成员名不是类型名：obj.field 的接收者类型未知时不回退按成员名查类型。
@@ -1151,7 +1186,7 @@ func (r *SymbolResolver) typeOf(gc core.GlobalContext, fc core.FileContext, e *e
 		if base != "" && !strings.Contains(base, helper.QNSep) && r.templateParamAtElem(fc, e.node, base) {
 			return nil
 		}
-		return r.expandAliasType(gc, fc, r.lookupTypeAt(gc, fc, e.node, base))
+		return r.expandAliasType(gc, fc, r.lookupTypeAt(rc, e.node, base))
 	}
 	return nil
 }
@@ -1203,7 +1238,16 @@ func (r *SymbolResolver) testSuiteType(gc core.GlobalContext, fc core.FileContex
 }
 
 // textType 解析纯文本接收者的类型（公开 SPI 传入 receiver 字符串时）。
-func (r *SymbolResolver) textType(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) textType(rc *resolveCtx, e *expr) *model.CodeElement {
+	if e == nil {
+		return nil
+	}
+	key := rc.key("text", e.node, e.text)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	recv := strings.TrimSpace(e.text)
 	if recv == "" {
 		return nil
@@ -1214,16 +1258,22 @@ func (r *SymbolResolver) textType(gc core.GlobalContext, fc core.FileContext, e 
 	if t := r.lookupType(gc, fc, helper.BaseTypeName(recv)); t != nil {
 		return r.expandAliasType(gc, fc, t)
 	}
-	return r.declaredTypeOf(gc, fc, r.lookupScopedSymbol(gc, fc, e.node, recv))
+	return r.declaredTypeOf(rc, r.lookupScopedSymbol(gc, fc, e.node, recv))
 }
 
 // returnTypeOf 取函数元素的返回类型元素（优先 QN 版本，退回原始文本）。
 // 源码内类型优先；外部类型（std::string 等）也返回外部类型元素，
 // 使 `make().size()` 能按接收者类型解析为 std::string::size 而非 make()::size。
-func (r *SymbolResolver) returnTypeOf(gc core.GlobalContext, fc core.FileContext, fn *model.CodeElement) *model.CodeElement {
+func (r *SymbolResolver) returnTypeOf(rc *resolveCtx, fn *model.CodeElement) *model.CodeElement {
 	if fn == nil {
 		return nil
 	}
+	key := rc.key("ret", nil, fn.QualifiedName)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	// 构造器调用：返回类型为宿主类本身（构造器没有返回类型元数据）。
 	// 否则 `FilePath(p).RemoveExtension()` / `String(s).Compare()` 的链式
 	// 成员调用会因接收者类型未知退化为裸名外部方法。
@@ -1235,7 +1285,7 @@ func (r *SymbolResolver) returnTypeOf(gc core.GlobalContext, fc core.FileContext
 	// 外部类型方法：查内置返回类型表，恢复常见标准库方法的链式类型传播。
 	if fn.IsFormExternal {
 		if text, ok := builtinExternalReturnTypes[fn.QualifiedName]; ok {
-			return r.resolveReturnTypeText(gc, fc, text)
+			return r.resolveReturnTypeText(rc, text)
 		}
 		return nil
 	}
@@ -1294,7 +1344,13 @@ var builtinExternalReturnTypes = map[string]string{
 
 // resolveReturnTypeText 把返回类型文本解析为类型元素；基本类型返回 nil
 // （链式成员调用对基本类型无意义，避免误连 char::xxx 等外部方法）。
-func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.FileContext, text string) *model.CodeElement {
+func (r *SymbolResolver) resolveReturnTypeText(rc *resolveCtx, text string) *model.CodeElement {
+	key := rc.key("rettext", nil, text)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	base := helper.BaseTypeName(text)
 	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) || helper.IsPackExpansion(base) {
 		return nil
@@ -1307,8 +1363,17 @@ func (r *SymbolResolver) resolveReturnTypeText(gc core.GlobalContext, fc core.Fi
 
 // elementTypeOf 返回容器下标访问的元素类型（vector<T> -> T，map<K,V> -> V）。
 // 需要带模板实参的原始类型文本：type_with_qn 已剥离实参，无法解包。
-func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContext, container *expr) *model.CodeElement {
-	inner := r.containerElementText(gc, fc, container)
+func (r *SymbolResolver) elementTypeOf(rc *resolveCtx, container *expr) *model.CodeElement {
+	if container == nil {
+		return nil
+	}
+	key := rc.key("elem", container.node, container.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
+	inner := r.containerElementText(rc, container)
 	if inner == "" {
 		return nil
 	}
@@ -1322,7 +1387,7 @@ func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContex
 	// 必须按容器表达式所在作用域解析，否则会跨文件命中同名嵌套类。
 	var t *model.CodeElement
 	if container.node != nil {
-		t = r.lookupTypeAt(gc, fc, container.node, base)
+		t = r.lookupTypeAt(rc, container.node, base)
 	} else {
 		t = r.lookupType(gc, fc, base)
 	}
@@ -1334,8 +1399,16 @@ func (r *SymbolResolver) elementTypeOf(gc core.GlobalContext, fc core.FileContex
 
 // containerElementText 返回容器下标访问的元素类型原文（保留模板实参与指针/引用修饰）。
 // 例如 vector<shared_ptr<Blob<Dtype>>> -> "shared_ptr<Blob<Dtype>>"。
-func (r *SymbolResolver) containerElementText(gc core.GlobalContext, fc core.FileContext, container *expr) string {
-	raw := r.rawTypeTextOf(gc, fc, container)
+func (r *SymbolResolver) containerElementText(rc *resolveCtx, container *expr) string {
+	if container == nil {
+		return ""
+	}
+	key := rc.key("elemtext", container.node, container.name)
+	if !rc.enter(key) {
+		return ""
+	}
+	defer rc.leave(key)
+	raw := r.rawTypeTextOf(rc, container)
 	args := helper.TemplateArgs(raw)
 	if len(args) == 0 {
 		return ""
@@ -1355,13 +1428,18 @@ func (r *SymbolResolver) containerElementText(gc core.GlobalContext, fc core.Fil
 }
 
 // rawTypeTextOf 返回表达式的静态类型原文（含模板实参），用于解包容器元素类型。
-func (r *SymbolResolver) rawTypeTextOf(gc core.GlobalContext, fc core.FileContext, e *expr) string {
+func (r *SymbolResolver) rawTypeTextOf(rc *resolveCtx, e *expr) string {
 	if e == nil {
 		return ""
 	}
+	key := rc.key("raw", e.node, e.name)
+	if !rc.enter(key) {
+		return ""
+	}
+	defer rc.leave(key)
 	switch e.form {
 	case formCall:
-		fn := r.resolveFunc(gc, fc, e)
+		fn := r.resolveFunc(rc, e)
 		if fn == nil {
 			return ""
 		}
@@ -1377,7 +1455,7 @@ func (r *SymbolResolver) rawTypeTextOf(gc core.GlobalContext, fc core.FileContex
 		}
 		return ""
 	case formIdent, formMember, formScoped:
-		v := r.resolveValue(gc, fc, e)
+		v := r.resolveValue(rc, e)
 		raw := declaredTypeWithArgs(v)
 		// 容器别名（using Items = std::vector<Item>）的 type_with_qn 只保留
 		// 展开后的容器名，模板实参丢失；用源码别名原文找到别名元素，
@@ -1393,7 +1471,7 @@ func (r *SymbolResolver) rawTypeTextOf(gc core.GlobalContext, fc core.FileContex
 			}
 			for _, name := range names {
 				base := helper.BaseTypeName(name)
-				if t := r.lookupTypeAt(gc, fc, e.node, base); t != nil &&
+				if t := r.lookupTypeAt(rc, e.node, base); t != nil &&
 					t.Kind == model.Type && t.Extra != nil {
 					if u, ok := t.Extra.Mores[constants.TypeUnderlying].(string); ok &&
 						strings.Contains(u, "<") {
@@ -1457,7 +1535,16 @@ func declaredTypeText(v *model.CodeElement) string {
 // declaredTypeOf 取变量/字段元素的声明类型元素。
 // 源码内类型优先；外部类型（std::string 等）也返回外部类型元素，
 // 使 `s.size()` 能按接收者类型解析为 std::string::size 而非退化为 s::size。
-func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement) *model.CodeElement {
+func (r *SymbolResolver) declaredTypeOf(rc *resolveCtx, v *model.CodeElement) *model.CodeElement {
+	if v == nil {
+		return nil
+	}
+	key := rc.key("decl", nil, v.QualifiedName)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	raw := declaredTypeText(v)
 	if raw == "" {
 		return nil
@@ -1466,7 +1553,7 @@ func (r *SymbolResolver) declaredTypeOf(gc core.GlobalContext, fc core.FileConte
 	// auto / decltype 占位符：从初始化表达式推导声明类型。
 	// `auto s = make(); s.run()` 否则只能靠短名碰运气命中。
 	if base == "auto" || strings.HasPrefix(base, "decltype") {
-		if t := r.deducePlaceholderType(gc, fc, v); t != nil {
+		if t := r.deducePlaceholderType(rc, v); t != nil {
 			return t
 		}
 	}
@@ -1504,23 +1591,28 @@ func fieldExprArrow(node coreast.Node) bool {
 // memberReceiverType 解析成员访问的接收者类型。
 // `p->run()`（箭头）解包智能指针到内层类型；`p.reset()`（点号）访问的是包装
 // 类型自身的方法，不能解包，否则会把 `shared_ptr::reset` 误解析为内层类型的成员。
-func (r *SymbolResolver) memberReceiverType(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) memberReceiverType(rc *resolveCtx, e *expr) *model.CodeElement {
 	if e == nil || e.recv == nil {
 		return nil
 	}
-	t := r.typeOf(gc, fc, e.recv)
+	key := rc.key("recv", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	t := r.typeOf(rc, e.recv)
 	if t == nil {
 		return nil
 	}
 	if e.arrow {
 		// 下标元素为智能指针时（vector<shared_ptr<Blob>> 的 blobs_[i]->m()），
 		// typeOf 返回包装类型，需再解包一层到内层类型。
-		if w := r.arrowUnwrapTypeOf(gc, fc, e.recv); w != nil {
+		if w := r.arrowUnwrapTypeOf(rc, e.recv); w != nil {
 			return w
 		}
 		return t
 	}
-	if w := r.wrapperTypeOf(gc, fc, e.recv); w != nil {
+	if w := r.wrapperTypeOf(rc, e.recv); w != nil {
 		return w
 	}
 	return t
@@ -1528,13 +1620,18 @@ func (r *SymbolResolver) memberReceiverType(gc core.GlobalContext, fc core.FileC
 
 // arrowUnwrapTypeOf 若接收者的静态类型是智能指针/optional 包装，返回解包后的内层
 // 类型；否则返回 nil。用于 `->` 访问（含 `vec[i]->m()` 这类下标接收者）。
-func (r *SymbolResolver) arrowUnwrapTypeOf(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
+func (r *SymbolResolver) arrowUnwrapTypeOf(rc *resolveCtx, e *expr) *model.CodeElement {
 	if e == nil {
 		return nil
 	}
-	raw := r.rawTypeTextOf(gc, fc, e)
+	key := rc.key("arrow", e.node, e.name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	raw := r.rawTypeTextOf(rc, e)
 	if raw == "" && e.form == formSubscript {
-		raw = r.containerElementText(gc, fc, e.recv)
+		raw = r.containerElementText(rc, e.recv)
 	}
 	inner := unwrapPointerWrapper(raw)
 	if inner == "" {
@@ -1547,7 +1644,7 @@ func (r *SymbolResolver) arrowUnwrapTypeOf(gc core.GlobalContext, fc core.FileCo
 	// 按接收者所在作用域解析内层类型，使 using 声明（含传递 include 中的
 	// `using std::string;`）优先于全局短名，避免命中其它文件的同名类型
 	// （如 gtest 的 testing::internal::string）。
-	if t := r.lookupTypeAt(gc, fc, e.node, base); t != nil {
+	if t := r.lookupTypeAt(rc, e.node, base); t != nil {
 		return t
 	}
 	return helper.NewExternalElement(model.Class, base, base)
@@ -1555,8 +1652,17 @@ func (r *SymbolResolver) arrowUnwrapTypeOf(gc core.GlobalContext, fc core.FileCo
 
 // wrapperTypeOf 若接收者的声明类型是智能指针/optional 包装，返回包装类型本身
 // （如 boost::shared_ptr），否则返回 nil。
-func (r *SymbolResolver) wrapperTypeOf(gc core.GlobalContext, fc core.FileContext, e *expr) *model.CodeElement {
-	v := r.resolveValue(gc, fc, e)
+func (r *SymbolResolver) wrapperTypeOf(rc *resolveCtx, e *expr) *model.CodeElement {
+	key := rc.key("wrapper", nil, "")
+	if e != nil {
+		key = rc.key("wrapper", e.node, e.name)
+	}
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
+	v := r.resolveValue(rc, e)
 	if v == nil || v.Extra == nil {
 		return nil
 	}
@@ -1583,27 +1689,18 @@ func (r *SymbolResolver) wrapperTypeOf(gc core.GlobalContext, fc core.FileContex
 
 // deducePlaceholderType 从变量初始化表达式推导 auto/decltype 的声明类型。
 // 仅处理有初始化器的变量/字段；推导失败返回 nil，由调用方按占位符兜底。
-func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement) *model.CodeElement {
-	if v == nil || fc == nil {
+func (r *SymbolResolver) deducePlaceholderType(rc *resolveCtx, v *model.CodeElement) *model.CodeElement {
+	if v == nil || rc == nil || rc.fc == nil {
 		return nil
 	}
 	// 自引用/间接自引用（auto x = f(x)）会让「推导初始化器类型 → 再次推导
-	// 同一变量」无限递归；推导中再次进入直接放弃。
-	r.placeholderMu.Lock()
-	if r.placeholderPending == nil {
-		r.placeholderPending = make(map[*model.CodeElement]bool)
-	}
-	if r.placeholderPending[v] {
-		r.placeholderMu.Unlock()
+	// 同一变量」无限递归；同一 QN 在会话内再次进入直接放弃。
+	key := rc.key("auto", nil, v.QualifiedName)
+	if !rc.enter(key) {
 		return nil
 	}
-	r.placeholderPending[v] = true
-	r.placeholderMu.Unlock()
-	defer func() {
-		r.placeholderMu.Lock()
-		delete(r.placeholderPending, v)
-		r.placeholderMu.Unlock()
-	}()
+	defer rc.leave(key)
+	fc := rc.fc
 	// 必须用文件作用域查找：初始化器 AST 节点只存在于当前文件的树。
 	// 全局索引按裸 QN 去重，同 QN 跨文件（同名函数/局部变量）会命中他文件的节点，
 	// 其字节偏移对当前文件源码越界（曾导致 slice bounds panic）。
@@ -1619,7 +1716,7 @@ func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.Fi
 	// 元素类型由被遍历容器的元素类型决定。
 	if entry.Node.Kind() == "for_range_loop" {
 		if right := entry.Node.ChildByFieldName("right"); right != nil {
-			return r.elementTypeOf(gc, fc, r.normalize(right, src))
+			return r.elementTypeOf(rc, r.normalize(right, src))
 		}
 		return nil
 	}
@@ -1627,7 +1724,7 @@ func (r *SymbolResolver) deducePlaceholderType(gc core.GlobalContext, fc core.Fi
 	if init == nil {
 		return nil
 	}
-	return r.typeOf(gc, fc, r.normalize(init, src))
+	return r.typeOf(rc, r.normalize(init, src))
 }
 
 // initializerNodeOf 在声明节点中定位名为 varName 的声明器的初始化表达式。
@@ -1663,7 +1760,8 @@ func initializerNodeOf(node coreast.Node, varName string, src []byte) coreast.No
 
 // functionPointerTarget 解析函数指针变量调用：从初始化器取绑定的函数名。
 // 仅处理 `fp = foo` / `fp = &foo` 形态；后续赋值重绑定不追踪。
-func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.FileContext, v *model.CodeElement, call *callInfo) *model.CodeElement {
+func (r *SymbolResolver) functionPointerTarget(rc *resolveCtx, v *model.CodeElement, call *callInfo) *model.CodeElement {
+	fc := rc.fc
 	if v == nil || v.Extra == nil || v.Kind != model.Variable {
 		return nil
 	}
@@ -1688,7 +1786,7 @@ func (r *SymbolResolver) functionPointerTarget(gc core.GlobalContext, fc core.Fi
 	if name == "" {
 		return nil
 	}
-	return r.lookupScopedFunc(gc, fc, init, name, call)
+	return r.lookupScopedFunc(rc, init, name, call)
 }
 
 // referencedFuncName 取初始化表达式引用的函数名（foo / &foo / ns::foo）。
@@ -1901,7 +1999,13 @@ func namespaceAliasTarget(fc core.FileContext, name string) string {
 
 // lookupTypeAt 按使用位置查找类型：非限定名先沿词法作用域链查找，
 // 再退回全局 lookupType（限定名/文件短名/全局短名）。
-func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string) *model.CodeElement {
+func (r *SymbolResolver) lookupTypeAt(rc *resolveCtx, node coreast.Node, name string) *model.CodeElement {
+	key := rc.key("lookupType", node, name)
+	if !rc.enter(key) {
+		return nil
+	}
+	defer rc.leave(key)
+	gc, fc := rc.gc, rc.fc
 	if node != nil && !strings.Contains(name, helper.QNSep) {
 		for _, scope := range r.scopeChain(fc, node) {
 			// using 声明在声明所在作用域引入符号，优先于全局作用域（空 scope）。
@@ -1912,7 +2016,7 @@ func (r *SymbolResolver) lookupTypeAt(gc core.GlobalContext, fc core.FileContext
 					target = cppctx.TransitiveUsingTarget(gc, fc, name, namespaceAt(fc, node))
 				}
 				if target != "" && target != name {
-					if t := r.lookupTypeAt(gc, fc, node, target); t != nil {
+					if t := r.lookupTypeAt(rc, node, target); t != nil {
 						return t
 					}
 					// using 目标不在源码内：以目标限定名作为外部符号返回，
@@ -2138,7 +2242,8 @@ func (r *SymbolResolver) matchInjectedEnumConstant(gc core.GlobalContext, entrie
 }
 
 // lookupMemberFunc 在类型（含基类）中查找方法。
-func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement, name string, call *callInfo) *model.CodeElement {
+func (r *SymbolResolver) lookupMemberFunc(rc *resolveCtx, owner *model.CodeElement, name string, call *callInfo) *model.CodeElement {
+	gc, fc := rc.gc, rc.fc
 	for _, o := range r.typeChain(gc, fc, owner, 0) {
 		// 本文件内成员函数优先。
 		var localFuncs []*core.DefinitionEntry
@@ -2148,13 +2253,13 @@ func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileCon
 			}
 		}
 		if len(localFuncs) > 0 {
-			if e := r.pickOverload(gc, fc, localFuncs, call); e != nil {
+			if e := r.pickOverload(rc, localFuncs, call); e != nil {
 				return e.Element
 			}
 		}
 		qn := helper.BuildQN(o.QualifiedName, name)
 		if entries, ok := gc.FindOverloadCandidates(qn); ok {
-			if e := r.pickOverload(gc, fc, entries, call); e != nil {
+			if e := r.pickOverload(rc, entries, call); e != nil {
 				return e.Element
 			}
 		}
@@ -2164,7 +2269,8 @@ func (r *SymbolResolver) lookupMemberFunc(gc core.GlobalContext, fc core.FileCon
 
 // lookupConstructor 在类型中查找与实参个数匹配的构造器元素。
 // 仅 Class/Struct 有构造器语义；typedef（TYPE）等返回 nil。
-func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, fc core.FileContext, t *model.CodeElement, call *callInfo) *model.CodeElement {
+func (r *SymbolResolver) lookupConstructor(rc *resolveCtx, t *model.CodeElement, call *callInfo) *model.CodeElement {
+	gc := rc.gc
 	if t == nil || (t.Kind != model.Class && t.Kind != model.Struct) {
 		return nil
 	}
@@ -2182,7 +2288,7 @@ func (r *SymbolResolver) lookupConstructor(gc core.GlobalContext, fc core.FileCo
 			sameFile = append(sameFile, e)
 		}
 	}
-	if e := r.pickOverload(gc, fc, sameFile, call); e != nil {
+	if e := r.pickOverload(rc, sameFile, call); e != nil {
 		return e.Element
 	}
 	return nil
@@ -2211,9 +2317,19 @@ func (r *SymbolResolver) externalTypeOf(raw string) *model.CodeElement {
 
 // typeChain 返回类型自身及其基类链（广度优先，去环）。
 func (r *SymbolResolver) typeChain(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement, depth int) []*model.CodeElement {
+	return r.typeChainSeen(gc, fc, owner, depth, make(map[string]struct{}))
+}
+
+// typeChainSeen 是 typeChain 的实现：用已访问 QN 集合剪掉菱形/循环继承，
+// 深度上限仍保留作为兜底。继承链在合法源码中远短于上限。
+func (r *SymbolResolver) typeChainSeen(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement, depth int, seen map[string]struct{}) []*model.CodeElement {
 	if owner == nil || depth > 8 {
 		return nil
 	}
+	if _, ok := seen[owner.QualifiedName]; ok {
+		return nil
+	}
+	seen[owner.QualifiedName] = struct{}{}
 	out := []*model.CodeElement{owner}
 	if owner.Extra == nil {
 		return out
@@ -2224,7 +2340,7 @@ func (r *SymbolResolver) typeChain(gc core.GlobalContext, fc core.FileContext, o
 		if base == nil || base.IsFormExternal || base.QualifiedName == owner.QualifiedName {
 			continue
 		}
-		out = append(out, r.typeChain(gc, fc, base, depth+1)...)
+		out = append(out, r.typeChainSeen(gc, fc, base, depth+1, seen)...)
 	}
 	return out
 }
@@ -2475,12 +2591,13 @@ func (r *SymbolResolver) lookupNamespaceSymbol(gc core.GlobalContext, ns *model.
 
 // lookupNamespaceFunc 在命名空间接收者（ns::f）下查找函数。
 // 只看 QN 前缀为 ns 的候选，保留 inline namespace 成员，避免全局短名污染。
-func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, fc core.FileContext, ns *model.CodeElement, name string, call *callInfo) *model.CodeElement {
+func (r *SymbolResolver) lookupNamespaceFunc(rc *resolveCtx, ns *model.CodeElement, name string, call *callInfo) *model.CodeElement {
+	gc := rc.gc
 	if ns == nil || ns.QualifiedName == "" {
 		return nil
 	}
 	if entries, ok := gc.FindOverloadCandidates(helper.BuildQN(ns.QualifiedName, name)); ok {
-		if e := r.pickOverload(gc, fc, entries, call); e != nil {
+		if e := r.pickOverload(rc, entries, call); e != nil {
 			return e.Element
 		}
 	}
@@ -2492,7 +2609,7 @@ func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, fc core.File
 		}
 	}
 	if len(funcs) > 0 {
-		if e := r.pickOverload(gc, fc, sortedByQN(funcs), call); e != nil {
+		if e := r.pickOverload(rc, sortedByQN(funcs), call); e != nil {
 			return e.Element
 		}
 	}
@@ -2501,12 +2618,13 @@ func (r *SymbolResolver) lookupNamespaceFunc(gc core.GlobalContext, fc core.File
 
 // lookupAbsoluteFunc 按绝对 QN 查找函数（前导 `::` 限定全局作用域）。
 // 不做当前命名空间前缀补全，避免 `::f` 命中当前命名空间里的同名函数。
-func (r *SymbolResolver) lookupAbsoluteFunc(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, call *callInfo) *model.CodeElement {
+func (r *SymbolResolver) lookupAbsoluteFunc(rc *resolveCtx, node coreast.Node, name string, call *callInfo) *model.CodeElement {
+	gc, fc := rc.gc, rc.fc
 	if name == "" {
 		return nil
 	}
 	if entries, ok := gc.FindOverloadCandidates(name); ok {
-		if e := r.pickOverload(gc, fc, entries, call); e != nil {
+		if e := r.pickOverload(rc, entries, call); e != nil {
 			return e.Element
 		}
 	}
@@ -2519,7 +2637,7 @@ func (r *SymbolResolver) lookupAbsoluteFunc(gc core.GlobalContext, fc core.FileC
 		}
 	}
 	if len(funcs) > 0 {
-		if e := r.pickOverload(gc, fc, funcs, call); e != nil {
+		if e := r.pickOverload(rc, funcs, call); e != nil {
 			return e.Element
 		}
 	}
@@ -2527,12 +2645,13 @@ func (r *SymbolResolver) lookupAbsoluteFunc(gc core.GlobalContext, fc core.FileC
 }
 
 // lookupScopedFunc 沿作用域链查找函数/方法。
-func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileContext, node coreast.Node, name string, call *callInfo) *model.CodeElement {
+func (r *SymbolResolver) lookupScopedFunc(rc *resolveCtx, node coreast.Node, name string, call *callInfo) *model.CodeElement {
+	gc, fc := rc.gc, rc.fc
 	for _, scope := range r.scopeChain(fc, node) {
 		// using 声明在声明所在作用域引入符号，优先于全局作用域（空 scope）。
 		if scope == "" {
 			if target := usingTarget(fc, name); target != "" && target != name {
-				if elem := r.lookupScopedFunc(gc, fc, node, target, call); elem != nil {
+				if elem := r.lookupScopedFunc(rc, node, target, call); elem != nil {
 					return elem
 				}
 			}
@@ -2545,7 +2664,7 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 			}
 		}
 		if len(localFuncs) > 0 {
-			if e := r.pickOverload(gc, fc, localFuncs, call); e != nil {
+			if e := r.pickOverload(rc, localFuncs, call); e != nil {
 				return e.Element
 			}
 		}
@@ -2555,7 +2674,7 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 		}
 		qn := helper.BuildQN(scope, name)
 		if entries, ok := gc.FindOverloadCandidates(qn); ok {
-			if e := r.pickOverload(gc, fc, entries, call); e != nil {
+			if e := r.pickOverload(rc, entries, call); e != nil {
 				return e.Element
 			}
 		}
@@ -2569,7 +2688,7 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 			}
 		}
 		if len(funcs) > 0 {
-			if e := r.pickOverload(gc, fc, funcs, call); e != nil {
+			if e := r.pickOverload(rc, funcs, call); e != nil {
 				return e.Element
 			}
 		}
@@ -2583,7 +2702,7 @@ func (r *SymbolResolver) lookupScopedFunc(gc core.GlobalContext, fc core.FileCon
 		}
 	}
 	if len(funcs) > 0 {
-		if e := r.pickOverload(gc, fc, sortedByQN(funcs), call); e != nil {
+		if e := r.pickOverload(rc, sortedByQN(funcs), call); e != nil {
 			return e.Element
 		}
 	}
@@ -2668,7 +2787,7 @@ func parseTypeSig(raw, baseQN string) typeSig {
 // paramSigs 从函数元素的参数元数据提取形参签名。
 // 未限定的 base（如 `string`）按调用点上下文再解析一次：声明所在头文件的
 // 传递 include 中可能有 `using std::string;`，而该 using 不在本文件上下文里。
-func (r *SymbolResolver) paramSigs(gc core.GlobalContext, fc core.FileContext, node coreast.Node, e *model.CodeElement) []typeSig {
+func (r *SymbolResolver) paramSigs(rc *resolveCtx, node coreast.Node, e *model.CodeElement) []typeSig {
 	if e == nil || e.Extra == nil {
 		return nil
 	}
@@ -2695,7 +2814,7 @@ func (r *SymbolResolver) paramSigs(gc core.GlobalContext, fc core.FileContext, n
 		// 去掉前导 `::` 后再判断是否为单段名：binder 在声明文件上下文无法解析
 		// 的 `string` 会被锚成全局 `::string`，但调用点上下文可能通过 using 可见。
 		if lookupName != "" && !strings.Contains(lookupName, helper.QNSep) {
-			if t := r.lookupTypeAt(gc, fc, node, helper.BaseTypeName(lookupName)); t != nil && t.QualifiedName != "" {
+			if t := r.lookupTypeAt(rc, node, helper.BaseTypeName(lookupName)); t != nil && t.QualifiedName != "" {
 				baseQN = t.QualifiedName
 			}
 		}
@@ -2753,14 +2872,19 @@ func literalTypeSig(node coreast.Node, src []byte) (typeSig, bool) {
 }
 
 // typeSigOfArg 推断实参节点的静态类型。
-func (r *SymbolResolver) typeSigOfArg(gc core.GlobalContext, fc core.FileContext, node coreast.Node, src []byte) typeSig {
+func (r *SymbolResolver) typeSigOfArg(rc *resolveCtx, node coreast.Node, src []byte) typeSig {
 	if node == nil {
 		return typeSig{unknown: true}
 	}
+	key := rc.key("arg", node, "")
+	if !rc.enter(key) {
+		return typeSig{unknown: true}
+	}
+	defer rc.leave(key)
 	// most vexing parse 的实参列表被解析为参数声明：取 type 字段继续推导。
 	if node.Kind() == "parameter_declaration" {
 		if t := node.ChildByFieldName("type"); t != nil {
-			return r.typeSigOfArg(gc, fc, t, src)
+			return r.typeSigOfArg(rc, t, src)
 		}
 		return typeSig{unknown: true}
 	}
@@ -2776,7 +2900,7 @@ func (r *SymbolResolver) typeSigOfArg(gc core.GlobalContext, fc core.FileContext
 			op = strings.TrimSpace(o.Utf8Text(src))
 		}
 		arg := node.ChildByFieldName("argument")
-		sig := r.typeSigOfArg(gc, fc, arg, src)
+		sig := r.typeSigOfArg(rc, arg, src)
 		if sig.unknown {
 			return sig
 		}
@@ -2799,14 +2923,22 @@ func (r *SymbolResolver) typeSigOfArg(gc core.GlobalContext, fc core.FileContext
 	if e == nil {
 		return typeSig{unknown: true}
 	}
-	return r.typeSigOfExpr(gc, fc, e, src)
+	return r.typeSigOfExpr(rc, e, src)
 }
 
 // typeSigOfExpr 推断归一化表达式的静态类型。
-func (r *SymbolResolver) typeSigOfExpr(gc core.GlobalContext, fc core.FileContext, e *expr, src []byte) typeSig {
+func (r *SymbolResolver) typeSigOfExpr(rc *resolveCtx, e *expr, src []byte) typeSig {
+	if e == nil {
+		return typeSig{unknown: true}
+	}
+	key := rc.key("sig", e.node, e.name)
+	if !rc.enter(key) {
+		return typeSig{unknown: true}
+	}
+	defer rc.leave(key)
 	switch e.form {
 	case formIdent, formMember:
-		v := r.resolveValue(gc, fc, e)
+		v := r.resolveValue(rc, e)
 		if v == nil {
 			return typeSig{unknown: true}
 		}
@@ -2819,7 +2951,7 @@ func (r *SymbolResolver) typeSigOfExpr(gc core.GlobalContext, fc core.FileContex
 		}
 		return parseTypeSig(fullDeclTypeText(v), baseQNText(v))
 	case formCall:
-		fn := r.resolveFunc(gc, fc, e)
+		fn := r.resolveFunc(rc, e)
 		if fn == nil {
 			return typeSig{unknown: true}
 		}
@@ -2847,7 +2979,7 @@ func (r *SymbolResolver) typeSigOfExpr(gc core.GlobalContext, fc core.FileContex
 	case formCast:
 		return parseTypeSig(e.typeText, "")
 	case formSubscript:
-		return r.containerElementSig(gc, fc, e.recv, src)
+		return r.containerElementSig(rc, e.recv, src)
 	case formText:
 		return parseTypeSig(e.text, "")
 	}
@@ -2855,8 +2987,8 @@ func (r *SymbolResolver) typeSigOfExpr(gc core.GlobalContext, fc core.FileContex
 }
 
 // containerElementSig 返回下标表达式的元素类型签名（保留指针/引用修饰）。
-func (r *SymbolResolver) containerElementSig(gc core.GlobalContext, fc core.FileContext, recv *expr, src []byte) typeSig {
-	raw := r.rawTypeTextOf(gc, fc, recv)
+func (r *SymbolResolver) containerElementSig(rc *resolveCtx, recv *expr, src []byte) typeSig {
+	raw := r.rawTypeTextOf(rc, recv)
 	if raw == "" {
 		return typeSig{unknown: true}
 	}
@@ -2953,27 +3085,27 @@ func scoreCandidate(params []typeSig, sigs []typeSig, argc int) (int, bool) {
 }
 
 // callArgSigs 惰性计算并缓存实参类型签名。
-func (r *SymbolResolver) callArgSigs(gc core.GlobalContext, fc core.FileContext, call *callInfo) []typeSig {
+func (r *SymbolResolver) callArgSigs(rc *resolveCtx, call *callInfo) []typeSig {
 	if call.sigsReady {
 		return call.sigs
 	}
-	src := *fc.SourceBytes()
+	src := rc.src
 	call.sigs = make([]typeSig, len(call.args))
 	for i, n := range call.args {
-		call.sigs[i] = r.typeSigOfArg(gc, fc, n, src)
+		call.sigs[i] = r.typeSigOfArg(rc, n, src)
 	}
 	call.sigsReady = true
 	return call.sigs
 }
 
 // pickOverload 挑选重载：类型匹配优先，类型信息不足/并列时按实参个数兜底。
-func (r *SymbolResolver) pickOverload(gc core.GlobalContext, fc core.FileContext, entries []*core.DefinitionEntry, call *callInfo) *core.DefinitionEntry {
+func (r *SymbolResolver) pickOverload(rc *resolveCtx, entries []*core.DefinitionEntry, call *callInfo) *core.DefinitionEntry {
 	argc := 0
 	if call != nil {
 		argc = call.argc
 	}
 	if call != nil && len(call.args) > 0 {
-		sigs := r.callArgSigs(gc, fc, call)
+		sigs := r.callArgSigs(rc, call)
 		known := false
 		for _, s := range sigs {
 			if !s.unknown {
@@ -2985,7 +3117,7 @@ func (r *SymbolResolver) pickOverload(gc core.GlobalContext, fc core.FileContext
 			var best []*core.DefinitionEntry
 			bestScore := -1
 			for _, e := range sortedByQN(entries) {
-				score, ok := scoreCandidate(r.paramSigs(gc, fc, call.node, e.Element), sigs, argc)
+				score, ok := scoreCandidate(r.paramSigs(rc, call.node, e.Element), sigs, argc)
 				if !ok {
 					continue
 				}

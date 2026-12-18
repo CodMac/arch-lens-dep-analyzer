@@ -648,6 +648,10 @@ func (e *Extractor) lookupTypeQN(gc core.GlobalContext, fCtx core.FileContext, q
 // 动作关系
 // =============================================================================
 
+// maxASTDepth 是 AST 遍历的架构级深度上限。语法树深度由源码嵌套决定，
+// 正常代码远低于该值；超限说明遇到了异常/畸形树，直接停止下钻以避免栈溢出。
+const maxASTDepth = 512
+
 // actionCtx 描述一次动作提取的上下文。
 type actionCtx struct {
 	resolver core.SymbolResolver
@@ -715,7 +719,7 @@ func (e *Extractor) extractActions(fCtx core.FileContext, gc core.GlobalContext)
 	}
 
 	for _, root := range roots {
-		ac.walk(root)
+		ac.walk(root, 0)
 	}
 	// 补充树只需遍历其相对主树新增可见的分支体区间，避免全树重复解析。
 	for i, root := range alts {
@@ -723,19 +727,22 @@ func (e *Extractor) extractActions(fCtx core.FileContext, gc core.GlobalContext)
 		if i < len(altSpans) {
 			spans = altSpans[i]
 		}
-		ac.walkSpanned(root, spans)
+		ac.walkSpanned(root, spans, 0)
 	}
 	return ac.rels
 }
 
 // walkSpanned 遍历补充树：仅在 spans 覆盖的区间内解析动作。
 // 完全落在区间内的节点才处理；跨越区间边界的祖先节点只递归不下发动作。
-func (ac *actionCtx) walkSpanned(node coreast.Node, spans [][2]int) {
+func (ac *actionCtx) walkSpanned(node coreast.Node, spans [][2]int, depth int) {
+	if depth > maxASTDepth {
+		return
+	}
 	if node == nil {
 		return
 	}
 	if len(spans) == 0 {
-		ac.walk(node)
+		ac.walk(node, depth)
 		return
 	}
 	if !overlapsSpans(node, spans) {
@@ -745,7 +752,7 @@ func (ac *actionCtx) walkSpanned(node coreast.Node, spans [][2]int) {
 		ac.process(node)
 	}
 	for i := 0; i < node.ChildCount(); i++ {
-		ac.walkSpanned(node.Child(i), spans)
+		ac.walkSpanned(node.Child(i), spans, depth+1)
 	}
 }
 
@@ -787,7 +794,10 @@ func (ac *actionCtx) inDeadZone(node coreast.Node) bool {
 	return false
 }
 
-func (ac *actionCtx) walk(node coreast.Node) {
+func (ac *actionCtx) walk(node coreast.Node, depth int) {
+	if depth > maxASTDepth {
+		return
+	}
 	if node == nil {
 		return
 	}
@@ -802,7 +812,7 @@ func (ac *actionCtx) walk(node coreast.Node) {
 		if skipTemplateArgs && ch != nil && ch.Kind() == "template_argument_list" {
 			continue
 		}
-		ac.walk(ch)
+		ac.walk(ch, depth+1)
 	}
 }
 

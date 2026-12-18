@@ -131,7 +131,7 @@ func TestDeducePlaceholderTypeSelfReferenceGuard(t *testing.T) {
 	type result struct{ elem *model.CodeElement }
 	done := make(chan result, 1)
 	go func() {
-		done <- result{elem: r.deducePlaceholderType(gc, fc, v)}
+		done <- result{elem: r.deducePlaceholderType(newResolveCtx(r, gc, fc), v)}
 	}()
 
 	select {
@@ -148,13 +148,13 @@ func TestDeducePlaceholderTypeSelfReferenceGuard(t *testing.T) {
 // 空参数、文件内查不到定义、声明无初始化器时均应安全返回 nil，不触发推导。
 func TestDeducePlaceholderTypeEarlyReturns(t *testing.T) {
 	r := &SymbolResolver{}
-	if got := r.deducePlaceholderType(nil, nil, nil); got != nil {
+	if got := r.deducePlaceholderType(newResolveCtx(r, nil, nil), nil); got != nil {
 		t.Fatalf("nil 参数应返回 nil，实际为 %v", got)
 	}
 	src := []byte("auto x = x;\n")
 	fc := cppctx.NewFileContext("recursion_guard_test.cpp", nil, &src)
 	v := &model.CodeElement{Kind: model.Variable, Name: "x", QualifiedName: "x"}
-	if got := r.deducePlaceholderType(nil, fc, v); got != nil {
+	if got := r.deducePlaceholderType(newResolveCtx(r, nil, fc), v); got != nil {
 		t.Fatalf("文件内无定义时应返回 nil，实际为 %v", got)
 	}
 
@@ -174,14 +174,13 @@ func TestDeducePlaceholderTypeEarlyReturns(t *testing.T) {
 	fc2.AddDefinition(&core.DefinitionEntry{Element: y, ParentQN: "", Node: root.NamedChild(0)})
 	gc := cppctx.NewGlobalContext(r, nil)
 	gc.RegisterFileContext(fc2)
-	if got := r.deducePlaceholderType(gc, fc2, y); got != nil {
+	if got := r.deducePlaceholderType(newResolveCtx(r, gc, fc2), y); got != nil {
 		t.Fatalf("无初始化器的声明应返回 nil，实际为 %v", got)
 	}
 }
 
-// TestDeducePlaceholderTypePendingGuardShortCircuit 直接验证重入守卫语义：
-// 当变量已被标记为「推导中」（placeholderPending[v]=true）时，再次进入应
-// 立即返回 nil，不触碰文件上下文与全局上下文。
+// TestDeducePlaceholderTypePendingGuardShortCircuit 直接验证会话级重入守卫：
+// 同一变量已在 in-flight 集合中时，再次进入应短路返回 nil，不触碰文件上下文。
 func TestDeducePlaceholderTypePendingGuardShortCircuit(t *testing.T) {
 	src := []byte("auto x = x;\n")
 	v := &model.CodeElement{
@@ -195,14 +194,14 @@ func TestDeducePlaceholderTypePendingGuardShortCircuit(t *testing.T) {
 	fc := cppctx.NewFileContext("recursion_guard_test.cpp", nil, &src)
 
 	r := &SymbolResolver{}
-	r.placeholderPending = map[*model.CodeElement]bool{v: true}
+	rc := newResolveCtx(r, nil, fc)
+	key := rc.key("auto", nil, v.QualifiedName)
+	if !rc.enter(key) {
+		t.Fatalf("首次进入会话守卫应成功")
+	}
 
 	// fc 已可正常使用，但守卫应在查定义之前短路返回 nil。
-	if got := r.deducePlaceholderType(nil, fc, v); got != nil {
+	if got := r.deducePlaceholderType(rc, v); got != nil {
 		t.Fatalf("待推导中的变量再次进入应返回 nil，实际为 %v", got)
-	}
-	// 确认短路未清理其它条目的待推导状态（守卫返回不负责删除）。
-	if !r.placeholderPending[v] {
-		t.Fatalf("重入守卫短路返回后不应删除待推导标记")
 	}
 }

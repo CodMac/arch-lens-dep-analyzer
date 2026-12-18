@@ -32,7 +32,8 @@ func TestTypeOfCachesResolvedResult(t *testing.T) {
 	if e.typeResolved {
 		t.Fatalf("新建 expr 不应处于已解析状态")
 	}
-	if got := r.typeOf(nil, nil, e); got != nil {
+	rc := newResolveCtx(r, nil, nil)
+	if got := r.typeOf(rc, e); got != nil {
 		t.Fatalf("首次 typeOf(formNew, 空 typeText) = %v, 期望 nil", got)
 	}
 	if !e.typeResolved {
@@ -45,7 +46,7 @@ func TestTypeOfCachesResolvedResult(t *testing.T) {
 
 	// 多次调用均应稳定命中缓存，不被重新计算覆盖。
 	for i := 0; i < 10; i++ {
-		if got := r.typeOf(nil, nil, e); got != sentinel {
+		if got := r.typeOf(rc, e); got != sentinel {
 			t.Fatalf("第 %d 次 typeOf 应命中缓存返回哨兵而不重算；got %v, want cached sentinel", i+2, got)
 		}
 	}
