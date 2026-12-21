@@ -271,9 +271,41 @@ func (c *blankLineCtx) blankLeadingMacros() {
 	}
 	if c.cat.HasRole(word, RoleGuard) {
 		c.rewriteGuardMacroToIf(s, e)
+		if !c.IsClaimed(s) {
+			return
+		}
+		// 前缀守卫的语句体由调用点提供，保留改写后的 `if (args)`。自带语句/块的
+		// 守卫宏：跨行调用或后接 `;` 时保留实参表达式（`if (args)` / `if (args);`
+		// 语法合法，可继续提取 USE/CALL）；单行且后面没有 `;` 时改写结果会形成
+		// 悬空 if 吞掉后续语句/`}`，整段置空。
+		if c.cat.isPrefixGuard(word) {
+			return
+		}
+		if multiline, semi, comment := c.guardCallShape(e); semi || (multiline && !comment) {
+			return
+		}
+		c.blankGuardMacroCall(s, e)
 		return
 	}
 	c.blankStandaloneFunctionMacro(s, e)
+}
+
+// blankGuardMacroCall 整体置空自带语句/块的守卫宏调用（允许实参跨行）。
+// 保留换行，保证字节偏移与行号不变。
+func (c *blankLineCtx) blankGuardMacroCall(s, e int) {
+	i := e
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] != '(' {
+		c.blank(s, e)
+		return
+	}
+	if close := macroMatchParen(c.src, i); close >= 0 {
+		c.blank(s, close+1)
+		return
+	}
+	c.blank(s, e)
 }
 
 // qualifierFollowedByMacro 判断限定符之后（跳过空白）是否为宏名形态的标识符。
@@ -374,7 +406,7 @@ func (c *blankLineCtx) blankStandaloneFunctionMacro(s, e int) {
 	i := e
 	name := string(c.src[s:e])
 	if c.IsClaimed(s) {
-		// 已被高优先级规则（守卫宏改写为 if）处理，不能再置空整行。
+		// 守卫宏已在 blankLeadingMacros 中按展开体形态处理，不能再置空整行。
 		return
 	}
 	if !c.cat.isFunction(name) && !isMacroLikeName(name) {
@@ -481,6 +513,44 @@ func (c *blankLineCtx) blankStandaloneFunctionMacro(s, e int) {
 	c.blank(s, end)
 }
 
+// guardCallShape 返回守卫宏调用的形态：实参是否跨行、右括号后（同行）是否紧跟
+// `;`、是否只跟行注释。跨行或带 `;` 的调用改写为 `if (args)` / `if (args);`
+// 语法合法，可保留实参表达式；同行只剩注释时若保留会被下一行声明当作 if 体。
+func (c *blankLineCtx) guardCallShape(e int) (multiline, semi, comment bool) {
+	i := e
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] != '(' {
+		return false, false, false
+	}
+	close := macroMatchParen(c.src, i)
+	if close < 0 {
+		return false, false, false
+	}
+	multiline = close > c.eol
+	lineEnd := close + 1
+	if n := bytes.IndexByte(c.src[close+1:], '\n'); n >= 0 {
+		lineEnd = close + 1 + n
+	} else {
+		lineEnd = len(c.src)
+	}
+	j := close + 1
+	for j < lineEnd && (c.src[j] == ' ' || c.src[j] == '\t' || c.src[j] == '\r') {
+		j++
+	}
+	if j >= lineEnd {
+		return multiline, false, false
+	}
+	if c.src[j] == ';' {
+		return multiline, true, false
+	}
+	if c.src[j] == '/' && j+1 < lineEnd && (c.src[j+1] == '/' || c.src[j+1] == '*') {
+		return multiline, false, true
+	}
+	return multiline, false, false
+}
+
 // macroArgsContainTypeTag 判断宏实参区间内是否出现 struct/class/union/enum 类型标签。
 func macroArgsContainTypeTag(src []byte, start, end int) bool {
 	if start < 0 {
@@ -552,6 +622,11 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 			i++
 		}
 		name := string(c.src[s:i])
+		// 已被守卫宏规则改写为 `if` 的 token 不再是声明类型宏，跳过，
+		// 否则其条件实参会被当作类型宏实参置空（`if (cond) stmt` → `if       stmt`）。
+		if c.IsClaimed(s) {
+			continue
+		}
 		if !isAllCapsName(name) {
 			continue
 		}

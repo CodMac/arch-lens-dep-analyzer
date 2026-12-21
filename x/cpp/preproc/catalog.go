@@ -510,6 +510,70 @@ func (t *Catalog) controlFlowBody(body string, visiting map[string]bool) bool {
 	return false
 }
 
+// isPrefixGuard 判断守卫宏展开体是否为「前缀」形态：最后一个 if/for/while/switch
+// 只提供条件头，语句体由调用点提供（如 `dbg_ifb(x) stmt;`、`LOCK(...) { ... }`）。
+// 只有这类宏可等长改写为 `if`；展开体自带语句/块（`if (...) { return; }`）时必须
+// 整体置空，否则会丢掉宏体或让调用点后续的 `}`/语句错误地成为 if 体。
+func (t *Catalog) isPrefixGuard(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	b := info.Body
+	lastParen := -1
+	for i := 0; i < len(b); {
+		if !isIdentStartByte(b[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < len(b) && isIdentChar(b[i]) {
+			i++
+		}
+		switch b[s:i] {
+		case "if", "for", "while", "switch":
+		default:
+			continue
+		}
+		j := i
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
+			j++
+		}
+		if b[s:i] == "if" && strings.HasPrefix(b[j:], "constexpr") {
+			j += len("constexpr")
+			for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
+				j++
+			}
+		}
+		if j < len(b) && b[j] == '(' {
+			lastParen = j
+		}
+	}
+	if lastParen < 0 {
+		return false
+	}
+	depth := 0
+	end := -1
+	for k := lastParen; k < len(b); k++ {
+		switch b[k] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = k + 1
+			}
+		}
+		if end >= 0 {
+			break
+		}
+	}
+	if end < 0 {
+		return false
+	}
+	return strings.TrimSpace(b[end:]) == ""
+}
+
 // isTypeMacro 判定函数式宏展开后是否为类型（返回类型宏，如
 // BOOST_ASIO_INITFN_AUTO_RESULT_TYPE → ... → typename async_result<...>::return_type）。
 // expandsToIf 判定函数式宏的展开体是否以 `if` 语句开头（守卫宏）。
