@@ -318,9 +318,21 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 
 // resolveInScopeHierarchy 递归向上查找容器及继承链。
 func (r *SymbolResolver) resolveInScopeHierarchy(gc core.GlobalContext, fc core.FileContext, previousQN, symbol string, isStatic bool, container *model.CodeElement) *model.CodeElement {
+	return r.resolveInScopeHierarchyGuarded(gc, fc, previousQN, symbol, isStatic, container,
+		resolver.NewVisitGuard(resolver.MaxScopeChainDepth))
+}
+
+// resolveInScopeHierarchyGuarded 是作用域链回溯的实现：
+// 用 previousQN 作为身份，环重入或超过深度预算时停止回溯（返回 nil）。
+// ParentQN 正常是树；跨文件同名 QN 或 collector 重挂变量可能形成自环/互环。
+func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, fc core.FileContext, previousQN, symbol string, isStatic bool, container *model.CodeElement, guard *resolver.VisitGuard) *model.CodeElement {
 	if previousQN == "" {
 		return nil
 	}
+	if !guard.Enter(previousQN) {
+		return nil
+	}
+	defer guard.Leave(previousQN)
 
 	// 1. 当前层级直接匹配。
 	targetQN := r.BuildQualifiedName(previousQN, symbol)
@@ -346,14 +358,25 @@ func (r *SymbolResolver) resolveInScopeHierarchy(gc core.GlobalContext, fc core.
 	}
 
 	// 3. 递归上一级 Lexical Scope。
-	return r.resolveInScopeHierarchy(gc, fc, previousEntry.ParentQN, symbol, isStatic, container)
+	return r.resolveInScopeHierarchyGuarded(gc, fc, previousEntry.ParentQN, symbol, isStatic, container, guard)
 }
 
 // resolveFromInheritance 沿继承树查找字段/常量。
 func (r *SymbolResolver) resolveFromInheritance(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement, symbol string, isStatic bool, source *model.CodeElement) *model.CodeElement {
+	return r.resolveFromInheritanceGuarded(gc, fc, elem, symbol, isStatic, source,
+		resolver.NewVisitGuard(resolver.MaxInheritanceDepth))
+}
+
+// resolveFromInheritanceGuarded 是继承链回溯的实现。
+// 用类型 QN 作为身份，环重入或超过深度预算时停止（避免循环继承无限递归）。
+func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement, symbol string, isStatic bool, source *model.CodeElement, guard *resolver.VisitGuard) *model.CodeElement {
 	if elem == nil || elem.Extra == nil {
 		return nil
 	}
+	if !guard.Enter(elem.QualifiedName) {
+		return nil
+	}
+	defer guard.Leave(elem.QualifiedName)
 
 	var supers []string
 	if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
@@ -375,7 +398,7 @@ func (r *SymbolResolver) resolveFromInheritance(gc core.GlobalContext, fc core.F
 					}
 				}
 			}
-			if found := r.resolveFromInheritance(gc, fc, parent, symbol, isStatic, source); found != nil {
+			if found := r.resolveFromInheritanceGuarded(gc, fc, parent, symbol, isStatic, source, guard); found != nil {
 				return found
 			}
 		}

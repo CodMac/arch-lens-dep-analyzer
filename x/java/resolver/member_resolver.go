@@ -41,12 +41,19 @@ func (mr *MemberResolver) ResolveMethod(container *model.CodeElement, symbol str
 func (mr *MemberResolver) collectMethodCandidates(container *model.CodeElement, symbol string, isStaticCall bool) []*core.DefinitionEntry {
 	var out []*core.DefinitionEntry
 	seen := make(map[string]bool)
+	// guard 以容器 QN 为身份断环：循环继承（A extends B、B extends A）或
+	// 重复 QN 指向自身时，沿父类/接口的递归会无限展开。
+	guard := NewVisitGuard(MaxInheritanceDepth)
 
 	var visit func(elem *model.CodeElement)
 	visit = func(elem *model.CodeElement) {
 		if elem == nil || elem.Extra == nil {
 			return
 		}
+		if !guard.Enter(elem.QualifiedName) {
+			return
+		}
+		defer guard.Leave(elem.QualifiedName)
 
 		// 在当前容器查找同名方法。
 		prefix := mr.gc.BuildQualifiedName(elem.QualifiedName, symbol)
@@ -119,9 +126,18 @@ func (mr *MemberResolver) ResolveField(container *model.CodeElement, symbol stri
 
 // resolveFromInheritance 沿继承树查找字段。
 func (mr *MemberResolver) resolveFromInheritance(elem *model.CodeElement, symbol string, isStatic bool) *model.CodeElement {
+	return mr.resolveFromInheritanceGuarded(elem, symbol, isStatic, NewVisitGuard(MaxInheritanceDepth))
+}
+
+// resolveFromInheritanceGuarded 是字段继承回溯的实现；环重入或超深时停止。
+func (mr *MemberResolver) resolveFromInheritanceGuarded(elem *model.CodeElement, symbol string, isStatic bool, guard *VisitGuard) *model.CodeElement {
 	if elem == nil || elem.Extra == nil {
 		return nil
 	}
+	if !guard.Enter(elem.QualifiedName) {
+		return nil
+	}
+	defer guard.Leave(elem.QualifiedName)
 
 	var supers []string
 	if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
@@ -150,7 +166,7 @@ func (mr *MemberResolver) resolveFromInheritance(elem *model.CodeElement, symbol
 					}
 				}
 			}
-			if found := mr.resolveFromInheritance(parent, symbol, isStatic); found != nil {
+			if found := mr.resolveFromInheritanceGuarded(parent, symbol, isStatic, guard); found != nil {
 				return found
 			}
 		}

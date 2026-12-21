@@ -25,6 +25,10 @@ type Collector struct {
 	desugar  *collectordesugar.DeSugar
 }
 
+// maxASTDepth 是 AST 遍历的架构级深度上限。语法树深度由源码嵌套决定，
+// 正常代码远低于该值；超限说明遇到了异常/畸形树，停止下钻以避免栈溢出。
+const maxASTDepth = 512
+
 // New 创建 Java Collector。
 func New(resolver core.SymbolResolver) *Collector {
 	return &Collector{
@@ -56,7 +60,7 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 
 	// Step 2: 递归收集定义 (Building Tree)
 	nameOccurrence := make(map[string]int)
-	c.collectBasicDefinitions(root, fCtx, helper.PackageNameOf(fCtx), nameOccurrence)
+	c.collectBasicDefinitions(root, fCtx, helper.PackageNameOf(fCtx), nameOccurrence, 0)
 
 	// Step 3: 变量特殊作用域修正
 	c.refineVariableScopes(fCtx)
@@ -177,7 +181,10 @@ func setPackageName(fCtx core.FileContext, name string) {
 	}
 }
 
-func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileContext, currentQN string, occurrences map[string]int) {
+func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileContext, currentQN string, occurrences map[string]int, depth int) {
+	if node == nil || depth > maxASTDepth {
+		return
+	}
 	if node.IsNamed() {
 		if elems, kind := c.identifyElements(node, fCtx, currentQN); len(elems) > 0 {
 			for _, elem := range elems {
@@ -189,14 +196,14 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 			if helper.IsScopeContainer(kind) {
 				childOccurrences := make(map[string]int)
 				for i := 0; i < node.ChildCount(); i++ {
-					c.collectBasicDefinitions(node.Child(i), fCtx, elems[0].QualifiedName, childOccurrences)
+					c.collectBasicDefinitions(node.Child(i), fCtx, elems[0].QualifiedName, childOccurrences, depth+1)
 				}
 				return
 			}
 		}
 	}
 	for i := 0; i < node.ChildCount(); i++ {
-		c.collectBasicDefinitions(node.Child(i), fCtx, currentQN, occurrences)
+		c.collectBasicDefinitions(node.Child(i), fCtx, currentQN, occurrences, depth+1)
 	}
 }
 
