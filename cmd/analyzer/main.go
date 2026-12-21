@@ -383,5 +383,8 @@ var langExtensions = map[string][]string{
 	"java": {".java"},
 	"go":   {".go"},
 	"c":    {".c", ".h"},
-	"cpp":  {".cpp", ".hpp", ".cc", ".cxx", ".h"},
+	// C++ 语言族按超集扫描：纯 C 源（.c）用 c grammar 解析，模板实现常放在
+	// .inl/.ipp/.tpp，头文件另有 .hh/.hxx 变体；漏扫会在 C++ 仓库中丢失
+	// 整个编译单元或模板定义。
+	"cpp": {".cpp", ".hpp", ".cc", ".cxx", ".c", ".h", ".hh", ".hxx", ".inl", ".ipp", ".tpp"},
 }

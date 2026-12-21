@@ -75,6 +75,12 @@ func (c *Collector) collectBasicDefinitions(node coreast.Node, fCtx core.FileCon
 			// 特化：声明名含模板实参（Box<int> / Box<T*>）即为显式或偏特化，
 			// 其实参向下传递给成员，使成员可区分所属特化。
 			childSpec := declarator.SpecializationArgs(ch, src)
+			// 类外成员定义 `template<class T> void Box<T>::f()` 的声明名含 <T>，
+			// 但实参就是外层模板形参，属主模板定义而非偏特化；否则成员会被
+			// 错误标记为来自特化。
+			if allArgsAreTemplateParams(childSpec, params) {
+				childSpec = nil
+			}
 			if childSpec == nil && params == "<>" {
 				childSpec = []string{}
 			}

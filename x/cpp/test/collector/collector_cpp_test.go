@@ -618,6 +618,36 @@ func TestCollectorCppTemplate(t *testing.T) {
 	testsupport.AssertNoDef(t, gc, "explicit_inst_arg$2")
 }
 
+// TestCollectorCppTemplatePrimaryAndSpecialization 验证模板特化元数据的边界：
+//   - 主模板的类外成员定义 `template<class T> void Primary<T>::run(T)` 的实参列表
+//     只是外层模板形参，不得给方法/主模板标记 cpp.template.is_specialization，
+//     也不得写 cpp.template.specialization_args；
+//   - 显式特化 `identity<int>(int)` 仍标记为特化且实参为 ["int"]；
+//   - 偏特化 `Partial<T*>` 的成员仍标记为特化且实参为 ["T*"]。
+func TestCollectorCppTemplatePrimaryAndSpecialization(t *testing.T) {
+	gc := testsupport.CollectCpp(t, "template_primary_and_specialization")
+
+	// --- 主模板类外成员定义：不得被误判为特化 ---
+	testsupport.AssertDef(t, gc, "Primary", model.Struct)
+	testsupport.AssertNoMores(t, gc, "Primary", constants.TemplateIsSpecialization)
+	testsupport.AssertNoMores(t, gc, "Primary", constants.TemplateSpecializationArgs)
+	testsupport.AssertDef(t, gc, "Primary::run(T)", model.Method)
+	testsupport.AssertNoMores(t, gc, "Primary::run(T)", constants.TemplateIsSpecialization)
+	testsupport.AssertNoMores(t, gc, "Primary::run(T)", constants.TemplateSpecializationArgs)
+
+	// --- 显式特化函数：必须标记为特化并记录实参 ---
+	testsupport.AssertDef(t, gc, "identity(int)", model.Function)
+	testsupport.AssertMores(t, gc, "identity(int)", constants.TemplateIsSpecialization, true)
+	testsupport.AssertMores(t, gc, "identity(int)", constants.TemplateSpecializationArgs, []string{"int"})
+
+	// --- 偏特化类模板：成员标记为特化并记录实参，主模板成员不带标记 ---
+	testsupport.AssertMores(t, gc, "Partial::ptr", constants.TemplateIsSpecialization, true)
+	testsupport.AssertMores(t, gc, "Partial::ptr", constants.TemplateSpecializationArgs, []string{"T*"})
+	testsupport.AssertDef(t, gc, "Partial::value", model.Field)
+	testsupport.AssertNoMores(t, gc, "Partial::value", constants.TemplateIsSpecialization)
+	testsupport.AssertNoMores(t, gc, "Partial::value", constants.TemplateSpecializationArgs)
+}
+
 // =============================================================================
 // 8. 继承
 // =============================================================================
