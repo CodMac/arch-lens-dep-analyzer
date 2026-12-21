@@ -386,6 +386,10 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符/内置类型关键字，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`、`STRINGPIECE_BINARY_PREDICATE(<, <)` 展开为 `bool operator<`）置空；语句式宏（断言等）保留以维持调用关系；
   - 紧邻 `operator` 之前的对象式宏（`PUGIXML_FUNCTION operator&&`）置空；
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空；
+  - 声明位置的类型宏（`CK_LIST_ENTRY(T) field;`、`typedef PH_STAILQ_HEAD(a, b) name;`）**只置空实参、保留宏名作类型**；未展开时宏实参首个标识符会被当成元素名（字段名错成 `T`）或整段 typedef 退化 ERROR，别名元素丢失；
+  - 声明符末尾的对象式属性宏（`uint32_t seqno CK_CC_CACHELINE;`、`ph_job_t j CK_CC_CACHELINE;`）置空；否则整个成员/变量退化为 ERROR 而丢失。前一个 token 必须是标识符/`]`/`)`（不接受 `*`，避免把 `typedef int *PTI3;` 的全大写别名当属性宏），且前一词不是 `return` 等语句关键字（保护 `return __FUNCTION__;` 的预定义宏改写）；
+  - 初始化器中的对象构造宏（`static HEAD(...) v = LIST_HEAD_INIT(v);`）等长改写为 `= 0`，避免宏名被注册成幻影函数、真实变量丢失；
+  - 跨行宏实参含 `struct`/`class`/`union`/`enum` 类型标签（`CK_STACK_CONTAINER(struct T, st, cb)`）且展开后是独立声明时整段置空；否则 tree-sitter 把类型标签当声明并吞掉后续返回类型，下一个函数名退化为 `void`；
   - 函数式属性宏调用（展开体为空/纯属性，如 `CASABLANCA_DEPRECATED("..." "...")`）整段置空，**右括号跨行时**在整段源码上配平括号，避免属性宏残留在返回类型前劈裂整个 class（否则 `template<...> class X` 的 `class` 被吞进 ERROR，成员被上提为命名空间级函数）；
   - 行尾形如 `NAME(...)` 的函数式宏调用，若下一非空白字符是 `:`（构造器成员初始化列表），说明它是**声明符**（名称恰好形如宏名，如 `EXTENDED_OVERLAPPED(...)`），不置空，否则声明符被抹掉、`:` 成为悬空 ERROR；
   - 行首对象式宏只有当其展开体为空/纯属性、或该宏在本文件不可见（按宏名形态兜底）时才置空；已知且展开体是真实类型/值的宏（`#define __int64 long long`）保留，避免返回类型被误当可见性宏抹掉。属性对象宏的递归判定支持多级别名（`#define A` / `#define B A`），并内置常见平台调用约定（`CALLBACK`/`WINAPI`/`APIENTRY` 等）；宏展开体为 `throw()` 的动态异常规范也按纯属性处理。函数式属性宏的展开体若以标准属性 `[[...]]` 开头（如 `ABSL_DEPRECATE_AND_INLINE()` → `[[deprecated]] ABSL_REFACTOR_INLINE`），剥离属性块后递归判定其余别名是否为属性对象宏；

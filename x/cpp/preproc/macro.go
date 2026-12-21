@@ -575,6 +575,13 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 		blankObjectMacroBeforeOperator(out, src, pos, eol, table)
 		// 6) 函数声明符之后的尾随宏（`f(...) PUGIXML_NOEXCEPT {`）。
 		blankTrailingMacroAfterParen(out, src, pos, eol, table)
+		// 7) 声明位置的类型宏（`CK_LIST_ENTRY(T) field;` / `typedef HEAD(...) name;`）：
+		//    置空宏实参、保留宏名作类型，避免把宏首参当成元素名。
+		blankDeclarationTypeMacroArgs(out, src, pos, eol, table)
+		// 8) 声明符尾部的对象式属性宏（`uint32_t seqno CK_CC_CACHELINE;`）。
+		blankTrailingAttributeMacro(out, src, pos, eol, table)
+		// 9) 初始化器中的对象构造宏（`static T v = LIST_HEAD_INIT(v);`）。
+		blankInitializerMacroCall(out, src, pos, eol, table)
 		pos = eol + 1
 	}
 	return out
@@ -2229,13 +2236,22 @@ func blankQualifiedFunctionMacro(out, src []byte, pos, eol int, table *macroTabl
 	if end < 0 {
 		return
 	}
-	// 返回类型宏：保留宏名作返回类型，仅置空实参，使后续函数名正常解析。
-	if table.isTypeMacro(name) {
+	// 返回类型/类型宏：保留宏名作类型，仅置空实参，使后续声明符正常解析。
+	// 未登记的全大写宏也按此处理（如 `static CK_LIST_HEAD(a,b)` 紧跟变量名），
+	// 否则宏名连同实参被置空会使声明丢失类型、变量退化为 ERROR。
+	_, knownMacro := table.lookup(name)
+	if table.isTypeMacro(name) || (!knownMacro && isAllCapsName(name)) {
 		k := end
 		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
 			k++
 		}
 		if k < len(src) && isIdentChar(src[k]) {
+			// 跨行且实参含类型标签（`static CK_STACK_CONTAINER(struct T, ...)`）：
+			// 展开后是独立声明，保留宏名会与后续返回类型粘连，整段置空。
+			if end > eol && macroArgsContainTypeTag(src, i+1, end-1) {
+				blankRange(out, s, end)
+				return
+			}
 			blankRange(out, i, end)
 			return
 		}
@@ -2337,8 +2353,13 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		}
 	} else if multiline && !table.isDeclLike(name) {
 		// 跨行且非声明式：多为返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE），
-		// 置空会丢失返回类型，保留。
-		return
+		// 置空会丢失返回类型，保留。但实参里出现 struct/class/union/enum 类型标签
+		// 时（`CK_STACK_CONTAINER(struct X, st, cb)`），tree-sitter 会把类型标签
+		// 当作声明并吞掉后续返回类型，使下一个函数名退化为 `void`；这类宏展开后
+		// 是独立声明，整段置空。
+		if !macroArgsContainTypeTag(src, i+1, end-1) {
+			return
+		}
 	}
 	// 形如 `NAME(...)` 且行尾结束，但下一非空白字符是 `:`（构造器成员初始化
 	// 列表）时，它是声明符而非独立宏调用——名称恰好全大写含下划线
@@ -2364,6 +2385,209 @@ func blankStandaloneFunctionMacro(out, src []byte, pos, eol int, table *macroTab
 		return
 	}
 	blankRange(out, s, end)
+}
+
+// macroArgsContainTypeTag 判断宏实参区间内是否出现 struct/class/union/enum 类型标签。
+func macroArgsContainTypeTag(src []byte, start, end int) bool {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(src) {
+		end = len(src)
+	}
+	for i := start; i < end; {
+		if !isIdentStartByte(src[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < end && isIdentChar(src[i]) {
+			i++
+		}
+		switch string(src[s:i]) {
+		case "struct", "class", "union", "enum":
+			return true
+		}
+	}
+	return false
+}
+
+// blankDeclarationTypeMacroArgs 置空「声明位置的类型宏」实参，保留宏名作类型。
+//
+// 例：
+//
+//	CK_LIST_ENTRY(ph_thread) pool_ent;            → CK_LIST_ENTRY            pool_ent;
+//	typedef PH_STAILQ_HEAD(a, b)                  → typedef PH_STAILQ_HEAD
+//	  affine_list_t;                                   affine_list_t;
+//
+// 未展开时 tree-sitter 会把宏实参里的首个标识符当成声明符名（字段名错成
+// `ph_thread`），或把整个 typedef 退化为 ERROR 导致别名元素丢失。
+// 仅当宏调用后（可跨行）紧跟「标识符 + `; , [ ) =`」时处理，避免误伤
+// 表达式中的普通函数调用。
+func blankDeclarationTypeMacroArgs(out, src []byte, pos, eol int, table *macroTable) {
+	for i := pos; i < eol; {
+		if !isIdentStartByte(src[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < eol && isIdentChar(src[i]) {
+			i++
+		}
+		name := string(src[s:i])
+		if !isAllCapsName(name) {
+			continue
+		}
+		// 前一个非空白字符为 `=`/`.`/`->` 时是初始化器或成员调用，不是声明类型。
+		p := s - 1
+		for p >= pos && (src[p] == ' ' || src[p] == '\t') {
+			p--
+		}
+		if p >= pos && (src[p] == '=' || src[p] == '.' || src[p] == '>') {
+			continue
+		}
+		j := i
+		for j < eol && (src[j] == ' ' || src[j] == '\t') {
+			j++
+		}
+		if j >= eol || src[j] != '(' {
+			continue
+		}
+		close := macroMatchParen(src, j)
+		if close < 0 {
+			continue
+		}
+		k := close + 1
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+			k++
+		}
+		if k >= len(src) || !isIdentStartByte(src[k]) {
+			continue
+		}
+		for k < len(src) && isIdentChar(src[k]) {
+			k++
+		}
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t') {
+			k++
+		}
+		if k >= len(src) {
+			continue
+		}
+		switch src[k] {
+		case ';', ',', '[', ')', '=':
+			blankRange(out, j, close+1)
+		}
+	}
+}
+
+// blankTrailingAttributeMacro 置空声明符末尾的对象式属性宏。
+//
+// 例：`uint32_t seqno CK_CC_CACHELINE;` → `uint32_t seqno               ;`
+// 未展开时 tree-sitter 会把尾随宏解析成声明的一部分并使整个成员退化为 ERROR，
+// Collector 因而丢失该字段/变量。
+func blankTrailingAttributeMacro(out, src []byte, pos, eol int, table *macroTable) {
+	end := eol
+	for end > pos && (src[end-1] == ' ' || src[end-1] == '\t' || src[end-1] == '\r') {
+		end--
+	}
+	for end > pos && (src[end-1] == ';' || src[end-1] == ',') {
+		e := end - 2
+		for e > pos && (src[e] == ' ' || src[e] == '\t') {
+			e--
+		}
+		idEnd := e + 1
+		for e >= pos && isIdentChar(src[e]) {
+			e--
+		}
+		idStart := e + 1
+		if idStart >= idEnd {
+			return
+		}
+		name := string(src[idStart:idEnd])
+		if !isAllCapsName(name) {
+			return
+		}
+		if _, known := table.lookup(name); known && !table.isAttributeObject(name) {
+			return
+		}
+		p := idStart - 1
+		for p >= pos && (src[p] == ' ' || src[p] == '\t') {
+			p--
+		}
+		// 前一个 token 必须是已完成的声明符（标识符 / 数组 `]` / 函数 `)`）。
+		// 不能接受 `*`：`typedef int *PTI3;` 里的全大写别名不是属性宏。
+		if p < pos || !(isIdentChar(src[p]) || src[p] == ']' || src[p] == ')') {
+			return
+		}
+		// `return __FUNCTION__;` 这类语句尾不是声明，前一个词是语句关键字。
+		q := p
+		for q >= pos && isIdentChar(src[q]) {
+			q--
+		}
+		if statementKeyword[string(src[q+1:p+1])] {
+			return
+		}
+		blankRange(out, idStart, idEnd)
+		end = idStart
+	}
+}
+
+// statementKeyword 是语句前导关键字：其后的全大写标识符是表达式（如
+// `return __FUNCTION__`），不是声明符尾部的属性宏。
+var statementKeyword = map[string]bool{
+	"return": true, "case": true, "sizeof": true, "goto": true,
+	"throw": true, "co_return": true, "co_yield": true, "co_await": true,
+	"delete": true, "new": true, "else": true, "do": true,
+	"if": true, "while": true, "switch": true, "for": true,
+}
+
+// blankInitializerMacroCall 把初始化器中的全大写对象构造宏替换为 `0`。
+//
+// 例：`static HEAD(...) v = CK_LIST_HEAD_INITIALIZER(v);`
+// tree-sitter 把宏调用当成声明符，导致真实变量丢失、宏名被误注册为函数。
+// 置为 `= 0` 只影响解析，宏展开语义本就不建模。
+func blankInitializerMacroCall(out, src []byte, pos, eol int, table *macroTable) {
+	for i := pos; i < eol; i++ {
+		if src[i] != '=' {
+			continue
+		}
+		j := i + 1
+		for j < eol && (src[j] == ' ' || src[j] == '\t') {
+			j++
+		}
+		s := j
+		for j < eol && isIdentChar(src[j]) {
+			j++
+		}
+		name := string(src[s:j])
+		if !isAllCapsName(name) {
+			continue
+		}
+		if _, known := table.lookup(name); known && !table.isAttributeObject(name) {
+			continue
+		}
+		k := j
+		for k < eol && (src[k] == ' ' || src[k] == '\t') {
+			k++
+		}
+		if k >= eol || src[k] != '(' {
+			continue
+		}
+		close := macroMatchParen(src, k)
+		if close < 0 {
+			continue
+		}
+		t := close + 1
+		for t < len(src) && (src[t] == ' ' || src[t] == '\t' || src[t] == '\r') {
+			t++
+		}
+		if t < len(src) && src[t] != '\n' && src[t] != ';' && src[t] != ',' {
+			continue
+		}
+		blankRange(out, s, close+1)
+		out[s] = '0'
+		i = close
+	}
 }
 
 // blankControlFlowMacroFirstArg 处理「首个实参是控制流语句」的独立宏调用。
@@ -2855,6 +3079,21 @@ func isTypeKeyword(s string) bool {
 		return true
 	}
 	return false
+}
+
+// isAllCapsName 判定是否全大写标识符（允许无下划线，如 HEAD/API）。
+// 用于「声明位置的类型宏」等上下文：这些名字几乎只可能是宏。
+func isAllCapsName(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func isMacroLikeName(s string) bool {

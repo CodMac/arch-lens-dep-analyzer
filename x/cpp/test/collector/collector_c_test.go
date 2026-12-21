@@ -586,3 +586,40 @@ func TestCollectorConditional(t *testing.T) {
 	testsupport.AssertMores(t, gc, "cond_c", constants.Condition, "#else")
 	testsupport.AssertMores(t, gc, "cond_d()", constants.Condition, "#ifndef BAZ")
 }
+
+// TestCollectorCUnixAttributeTypeMacros 回归：ck 风格的类型宏/属性宏不展开时，
+// Collector 必须保留真实声明符名，不能把宏实参当元素名或整段丢弃。
+//   - `CK_LIST_ENTRY(T) field;`     → FIELD field（不是 FIELD T）
+//   - `typedef HEAD(a,b) name;`     → TYPE name
+//   - `T v CK_CC_CACHELINE;`        → FIELD/VARIABLE v（尾随属性宏被剔除）
+//   - `static HEAD(...) v = INIT(v);` → VARIABLE v（初始化构造宏被剔除）
+//   - `CK_STACK_CONTAINER(struct T, ...)` 后紧跟的函数名不得退化为 void。
+func TestCollectorCUnixAttributeTypeMacros(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/unix_attribute_type_macros")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "thread::pool_ent", model.Field) == nil {
+		t.Errorf("FIELD thread::pool_ent missing (CK_LIST_ENTRY macro arg used as field name)")
+	}
+	if findQN(fc, "thread_list_t", model.Type) == nil {
+		t.Errorf("TYPE thread_list_t missing (multiline typedef type macro)")
+	}
+	if findQN(fc, "block::seqno", model.Field) == nil {
+		t.Errorf("FIELD block::seqno missing (trailing CK_CC_CACHELINE dropped declaration)")
+	}
+	if findQN(fc, "pool::consumer", model.Field) == nil {
+		t.Errorf("FIELD pool::consumer missing (trailing attribute macro dropped declaration)")
+	}
+	if findQN(fc, "all_pools", model.Variable) == nil {
+		t.Errorf("VARIABLE all_pools missing (initializer constructor macro dropped declaration)")
+	}
+	if findQN(fc, "after_container()", model.Function) == nil {
+		t.Errorf("FUNCTION after_container() missing (CK_STACK_CONTAINER corrupted following function)")
+	}
+	for _, bad := range []string{"thread::thread", "block::block", "pool::pool", "void()"} {
+		if findQN(fc, bad, model.Field) != nil || findQN(fc, bad, model.Function) != nil {
+			t.Errorf("phantom element %s should not exist", bad)
+		}
+	}
+}
