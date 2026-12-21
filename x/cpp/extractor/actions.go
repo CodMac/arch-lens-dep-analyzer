@@ -5,6 +5,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
+	relenricher "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/enricher/rel"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/symbol_resolver"
@@ -26,6 +27,8 @@ type actionCtx struct {
 	// sources / scopes 是按文件预构建的区间索引，避免每个动作节点重复扫描全部定义。
 	sources []spanEntry
 	scopes  []spanEntry
+	// rel 负责把动作关系骨架的元数据写入 Mores。
+	rel *relenricher.Enricher
 }
 
 // resolveTypeAt 按使用位置解析类型（动作上下文版本）。
@@ -56,6 +59,7 @@ func (e *Extractor) extractActions(fCtx core.FileContext, gc core.GlobalContext)
 		fCtx:     fCtx,
 		gc:       gc,
 		seen:     make(map[actionKey]bool),
+		rel:      relenricher.New(),
 	}
 	ac.sources, ac.scopes = buildSpanIndexes(fCtx)
 
@@ -207,7 +211,7 @@ func (ac *actionCtx) process(node coreast.Node) {
 	}
 }
 
-func (ac *actionCtx) add(relType model.DependencyType, source, target *model.CodeElement, node coreast.Node, mores map[string]interface{}) {
+func (ac *actionCtx) add(relType model.DependencyType, source, target *model.CodeElement, node coreast.Node, meta relenricher.Meta) {
 	if source == nil || target == nil {
 		return
 	}
@@ -231,8 +235,8 @@ func (ac *actionCtx) add(relType model.DependencyType, source, target *model.Cod
 		Source:   source,
 		Target:   target,
 		Location: helper.ExtractLocation(node, ac.fCtx.FilePath()),
-		Mores:    mores,
 	}
+	ac.rel.Enrich(rel, meta)
 	ac.rels = append(ac.rels, rel)
 }
 

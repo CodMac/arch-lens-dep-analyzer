@@ -6,6 +6,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
+	relenricher "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/enricher/rel"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/symbol_resolver"
 )
@@ -43,9 +44,9 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 		inner := fn.NamedChild(0)
 		if t := ac.resolver.ResolveAction(ac.gc, ac.fCtx, inner, model.Cast); t != nil &&
 			isTypeElementKind(t.Kind) && !t.IsFormExternal {
-			ac.add(model.Cast, source, t, inner, map[string]interface{}{
-				constants.RelRawText: helper.GetNodeContent(inner, *ac.fCtx.SourceBytes()),
-				constants.RelAstKind: "call_expression",
+			ac.add(model.Cast, source, t, inner, relenricher.Meta{
+				RawText: helper.GetNodeContent(inner, *ac.fCtx.SourceBytes()),
+				AstKind: "call_expression",
 			})
 			return
 		}
@@ -54,9 +55,9 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	if isCastCall(fn, *ac.fCtx.SourceBytes()) {
 		target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, fn, model.Call)
 		if target != nil && target.Kind != model.Primitive {
-			ac.add(model.Cast, source, target, fn, map[string]interface{}{
-				constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
-				constants.RelAstKind: "call_expression",
+			ac.add(model.Cast, source, target, fn, relenricher.Meta{
+				RawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
+				AstKind: "call_expression",
 			})
 		}
 		return
@@ -64,9 +65,9 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, resolveNode, model.Call)
 	// 目标解析为类型：说明这是转换/typedef 构造（如 const_cast<T>(x)），语义为 CAST。
 	if target != nil && isTypeElementKind(target.Kind) {
-		ac.add(model.Cast, source, target, resolveNode, map[string]interface{}{
-			constants.RelRawText: helper.GetNodeContent(resolveNode, *ac.fCtx.SourceBytes()),
-			constants.RelAstKind: "call_expression",
+		ac.add(model.Cast, source, target, resolveNode, relenricher.Meta{
+			RawText: helper.GetNodeContent(resolveNode, *ac.fCtx.SourceBytes()),
+			AstKind: "call_expression",
 		})
 		return
 	}
@@ -74,24 +75,18 @@ func (ac *actionCtx) handleCall(node coreast.Node) {
 	// 宏不展开，但「使用了哪个宏」是真实依赖。
 	if target == nil || target.IsFormExternal {
 		if m := ac.lookupMacro(macroCallNameNode(fn)); m != nil {
-			ac.add(model.Use, source, m, fn, map[string]interface{}{
-				constants.RelRawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
-				constants.RelAstKind: "call_expression",
+			ac.add(model.Use, source, m, fn, relenricher.Meta{
+				RawText: helper.GetNodeContent(fn, *ac.fCtx.SourceBytes()),
+				AstKind: "call_expression",
 			})
 			return
 		}
 	}
-	callMores := map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(resolveNode, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "call_expression",
-	}
-	// 经函数指针字段的间接调用：目标为方法槽，标记便于展示层区分直接/间接调用。
-	if target != nil && target.Extra != nil {
-		if slot, _ := target.Extra.Mores[constants.MethodIsFunctionPointerSlot].(bool); slot {
-			callMores[constants.RelCallIsIndirect] = true
-		}
-	}
-	ac.add(model.Call, source, target, resolveNode, callMores)
+	// 间接调用标记由 rel.CallEnricher 依据目标方法槽补充。
+	ac.add(model.Call, source, target, resolveNode, relenricher.Meta{
+		RawText: helper.GetNodeContent(resolveNode, *ac.fCtx.SourceBytes()),
+		AstKind: "call_expression",
+	})
 	ac.emitCallTemplateArgs(source, fn)
 }
 
@@ -149,9 +144,9 @@ func (ac *actionCtx) handleBinaryOp(node coreast.Node) {
 	if target == nil {
 		return
 	}
-	ac.add(model.Call, source, target, node, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "binary_expression",
+	ac.add(model.Call, source, target, node, relenricher.Meta{
+		RawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
+		AstKind: "binary_expression",
 	})
 }
 
@@ -265,8 +260,8 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 		if target == nil || !isTypeDependencyTarget(target.Kind) {
 			continue
 		}
-		ac.add(model.TypeArg, source, target, arg, map[string]interface{}{
-			constants.RelRawText: raw,
+		ac.add(model.TypeArg, source, target, arg, relenricher.Meta{
+			RawText: raw,
 		})
 	}
 }

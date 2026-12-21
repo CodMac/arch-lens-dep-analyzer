@@ -6,6 +6,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
+	relenricher "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/enricher/rel"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
@@ -53,9 +54,9 @@ func (ac *actionCtx) handleUsingDecl(node coreast.Node) {
 	default:
 		return
 	}
-	ac.add(model.Use, source, target, node, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(qual, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "using_declaration",
+	ac.add(model.Use, source, target, node, relenricher.Meta{
+		RawText: helper.GetNodeContent(qual, *ac.fCtx.SourceBytes()),
+		AstKind: "using_declaration",
 	})
 }
 
@@ -101,9 +102,9 @@ func (ac *actionCtx) handleUsingNamespace(node coreast.Node) {
 		return
 	}
 	target := ac.resolveNamespaceTarget(source, name)
-	ac.add(model.Use, source, target, node, map[string]interface{}{
-		constants.RelRawText: name,
-		constants.RelAstKind: "using_declaration",
+	ac.add(model.Use, source, target, node, relenricher.Meta{
+		RawText: name,
+		AstKind: "using_declaration",
 	})
 }
 
@@ -188,9 +189,9 @@ func (ac *actionCtx) handleNamespaceAlias(node coreast.Node) {
 	} else {
 		target = helper.NewExternalElement(model.Namespace, name, name)
 	}
-	ac.add(model.Use, source, target, node, map[string]interface{}{
-		constants.RelRawText: name,
-		constants.RelAstKind: "namespace_alias_definition",
+	ac.add(model.Use, source, target, node, relenricher.Meta{
+		RawText: name,
+		AstKind: "namespace_alias_definition",
 	})
 }
 

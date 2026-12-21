@@ -7,6 +7,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
+	relenricher "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/enricher/rel"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
@@ -34,10 +35,12 @@ func (ac *actionCtx) handleAssign(node coreast.Node) {
 	if o := node.ChildByFieldName("operator"); o != nil {
 		op = o.Utf8Text(*ac.fCtx.SourceBytes())
 	}
-	ac.add(model.Assign, source, target, left, map[string]interface{}{
-		constants.RelRawText:        helper.GetNodeContent(left, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind:        "assignment_expression",
-		constants.RelAssignOperator: op,
+	ac.add(model.Assign, source, target, left, relenricher.Meta{
+		RawText: helper.GetNodeContent(left, *ac.fCtx.SourceBytes()),
+		AstKind: "assignment_expression",
+		Data: map[string]interface{}{
+			constants.RelAssignOperator: op,
+		},
 	})
 }
 
@@ -97,10 +100,12 @@ func (ac *actionCtx) handleInit(node coreast.Node) {
 		return
 	}
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, decl, model.Assign)
-	ac.add(model.Assign, source, target, decl, map[string]interface{}{
-		constants.RelRawText:             helper.GetNodeContent(decl, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind:             "init_declarator",
-		constants.RelAssignIsInitializer: true,
+	ac.add(model.Assign, source, target, decl, relenricher.Meta{
+		RawText: helper.GetNodeContent(decl, *ac.fCtx.SourceBytes()),
+		AstKind: "init_declarator",
+		Data: map[string]interface{}{
+			constants.RelAssignIsInitializer: true,
+		},
 	})
 
 	// 栈对象构造：T x(args) / T x{args} 调用构造器（与 new T(...) 同语义）。
@@ -120,9 +125,9 @@ func (ac *actionCtx) handleInit(node coreast.Node) {
 		return
 	}
 	if ctor := ac.constructorOf(typ, value.NamedChildCount()); ctor != nil {
-		ac.add(model.Call, source, ctor, node, map[string]interface{}{
-			constants.RelRawText: typ.Name,
-			constants.RelAstKind: "init_declarator",
+		ac.add(model.Call, source, ctor, node, relenricher.Meta{
+			RawText: typ.Name,
+			AstKind: "init_declarator",
 		})
 	}
 }
@@ -160,17 +165,17 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 	// 函数时改判 USE→MACRO。
 	if callee == nil || callee.IsFormExternal {
 		if m := ac.lookupMacro(macroCallNameNode(typeNode)); m != nil {
-			ac.add(model.Use, source, m, typeNode, map[string]interface{}{
-				constants.RelRawText: helper.GetNodeContent(typeNode, src),
-				constants.RelAstKind: "call_expression",
+			ac.add(model.Use, source, m, typeNode, relenricher.Meta{
+				RawText: helper.GetNodeContent(typeNode, src),
+				AstKind: "call_expression",
 			})
 			callee = nil
 		}
 	}
 	if callee != nil {
-		ac.add(model.Call, source, callee, typeNode, map[string]interface{}{
-			constants.RelRawText: helper.GetNodeContent(typeNode, src),
-			constants.RelAstKind: "vexing_init",
+		ac.add(model.Call, source, callee, typeNode, relenricher.Meta{
+			RawText: helper.GetNodeContent(typeNode, src),
+			AstKind: "vexing_init",
 		})
 	}
 	for i := 0; i < args.NamedChildCount(); i++ {
@@ -190,25 +195,25 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 			// 函数，故在外部兜底时改判 USE→MACRO，与普通调用表达式一致。
 			if target == nil || target.IsFormExternal {
 				if m := ac.lookupMacro(macroCallNameNode(argType)); m != nil {
-					ac.add(model.Use, source, m, argType, map[string]interface{}{
-						constants.RelRawText: helper.GetNodeContent(argType, src),
-						constants.RelAstKind: "call_expression",
+					ac.add(model.Use, source, m, argType, relenricher.Meta{
+						RawText: helper.GetNodeContent(argType, src),
+						AstKind: "call_expression",
 					})
 					continue
 				}
 			}
 			if target != nil {
-				ac.add(model.Call, source, target, argType, map[string]interface{}{
-					constants.RelRawText: helper.GetNodeContent(argType, src),
-					constants.RelAstKind: "call_expression",
+				ac.add(model.Call, source, target, argType, relenricher.Meta{
+					RawText: helper.GetNodeContent(argType, src),
+					AstKind: "call_expression",
 				})
 			}
 			continue
 		}
 		if target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, argType, model.Use); target != nil {
-			ac.add(model.Use, source, target, argType, map[string]interface{}{
-				constants.RelRawText: helper.GetNodeContent(argType, src),
-				constants.RelAstKind: "identifier",
+			ac.add(model.Use, source, target, argType, relenricher.Meta{
+				RawText: helper.GetNodeContent(argType, src),
+				AstKind: "identifier",
 			})
 		}
 	}
@@ -243,9 +248,9 @@ func (ac *actionCtx) handleThrow(node coreast.Node) {
 		return
 	}
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, arg, model.Throw)
-	ac.add(model.Throw, source, target, arg, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(arg, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "throw_statement",
+	ac.add(model.Throw, source, target, arg, relenricher.Meta{
+		RawText: helper.GetNodeContent(arg, *ac.fCtx.SourceBytes()),
+		AstKind: "throw_statement",
 	})
 }
 
@@ -266,9 +271,9 @@ func (ac *actionCtx) handleFieldInitializer(node coreast.Node) {
 		if classQN, className, ok := classScopeOfCtor(source); ok &&
 			strings.TrimSpace(field.Utf8Text(*ac.fCtx.SourceBytes())) == className {
 			if target := ac.resolveDelegatingCtor(classQN, className, node); target != nil {
-				ac.add(model.Call, source, target, node, map[string]interface{}{
-					constants.RelRawText: helper.GetNodeContent(field, *ac.fCtx.SourceBytes()),
-					constants.RelAstKind: "field_initializer",
+				ac.add(model.Call, source, target, node, relenricher.Meta{
+					RawText: helper.GetNodeContent(field, *ac.fCtx.SourceBytes()),
+					AstKind: "field_initializer",
 				})
 			}
 			return
@@ -280,10 +285,12 @@ func (ac *actionCtx) handleFieldInitializer(node coreast.Node) {
 	if !isAssignTargetKind(target) {
 		return
 	}
-	ac.add(model.Assign, source, target, field, map[string]interface{}{
-		constants.RelRawText:             helper.GetNodeContent(field, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind:             "field_initializer",
-		constants.RelAssignIsInitializer: true,
+	ac.add(model.Assign, source, target, field, relenricher.Meta{
+		RawText: helper.GetNodeContent(field, *ac.fCtx.SourceBytes()),
+		AstKind: "field_initializer",
+		Data: map[string]interface{}{
+			constants.RelAssignIsInitializer: true,
+		},
 	})
 }
 
@@ -368,10 +375,12 @@ func (ac *actionCtx) handleDesignatedInit(node coreast.Node) {
 		return
 	}
 	source := ac.sourceOf(node)
-	ac.add(model.Assign, source, target.Element, designator, map[string]interface{}{
-		constants.RelRawText:             helper.GetNodeContent(designator, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind:             "initializer_pair",
-		constants.RelAssignIsInitializer: true,
+	ac.add(model.Assign, source, target.Element, designator, relenricher.Meta{
+		RawText: helper.GetNodeContent(designator, *ac.fCtx.SourceBytes()),
+		AstKind: "initializer_pair",
+		Data: map[string]interface{}{
+			constants.RelAssignIsInitializer: true,
+		},
 	})
 }
 

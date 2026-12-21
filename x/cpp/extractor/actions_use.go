@@ -7,6 +7,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
+	relenricher "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/enricher/rel"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
@@ -22,9 +23,9 @@ func (ac *actionCtx) handleUse(node coreast.Node) {
 	if target == nil {
 		// 对象式宏的使用：链接到 MACRO 元素。
 		if m := ac.lookupObjectMacro(node); m != nil {
-			ac.add(model.Use, source, m, node, map[string]interface{}{
-				constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
-				constants.RelAstKind: "identifier",
+			ac.add(model.Use, source, m, node, relenricher.Meta{
+				RawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
+				AstKind: "identifier",
 			})
 		}
 		return
@@ -34,9 +35,9 @@ func (ac *actionCtx) handleUse(node coreast.Node) {
 	default:
 		return
 	}
-	ac.add(model.Use, source, target, node, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "identifier",
+	ac.add(model.Use, source, target, node, relenricher.Meta{
+		RawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
+		AstKind: "identifier",
 	})
 }
 
@@ -63,9 +64,9 @@ func (ac *actionCtx) handleUseComposite(node coreast.Node) {
 	if source.QualifiedName == target.QualifiedName {
 		return
 	}
-	ac.add(model.Use, source, target, node, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: node.Kind(),
+	ac.add(model.Use, source, target, node, relenricher.Meta{
+		RawText: helper.GetNodeContent(node, *ac.fCtx.SourceBytes()),
+		AstKind: node.Kind(),
 	})
 }
 

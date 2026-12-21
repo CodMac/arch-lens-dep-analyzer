@@ -5,6 +5,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
+	relenricher "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/enricher/rel"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
@@ -18,17 +19,17 @@ func (ac *actionCtx) handleNew(node coreast.Node) {
 		return
 	}
 	target := ac.resolver.ResolveAction(ac.gc, ac.fCtx, t, model.Create)
-	ac.add(model.Create, source, target, t, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(t, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "new_expression",
+	ac.add(model.Create, source, target, t, relenricher.Meta{
+		RawText: helper.GetNodeContent(t, *ac.fCtx.SourceBytes()),
+		AstKind: "new_expression",
 	})
 	// new Foo(...) 的构造器调用：仅当存在真实构造器元素时才产 CALL。
 	if args := node.ChildByFieldName("arguments"); args != nil {
 		if target != nil {
 			if ctor := ac.constructorOf(target, args.NamedChildCount()); ctor != nil {
-				ac.add(model.Call, source, ctor, node, map[string]interface{}{
-					constants.RelRawText: target.Name,
-					constants.RelAstKind: "new_expression",
+				ac.add(model.Call, source, ctor, node, relenricher.Meta{
+					RawText: target.Name,
+					AstKind: "new_expression",
 				})
 			}
 		}
@@ -121,9 +122,9 @@ func (ac *actionCtx) handleCast(node coreast.Node) {
 	if target != nil && target.QualifiedName == "void" {
 		return
 	}
-	ac.add(model.Cast, source, target, t, map[string]interface{}{
-		constants.RelRawText: helper.GetNodeContent(t, *ac.fCtx.SourceBytes()),
-		constants.RelAstKind: "cast_expression",
+	ac.add(model.Cast, source, target, t, relenricher.Meta{
+		RawText: helper.GetNodeContent(t, *ac.fCtx.SourceBytes()),
+		AstKind: "cast_expression",
 	})
 }
 
