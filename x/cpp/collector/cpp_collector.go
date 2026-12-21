@@ -22,6 +22,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/declarator"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 )
@@ -56,7 +57,7 @@ func New(resolver core.SymbolResolver) *Collector {
 // NormalizeDefinitions 实现 core.PostCollectNormalizer。
 //
 // 单文件收集时，类外/跨文件定义 `int ns::f(...)` 的声明器限定名含 `::`，
-// isMethodContext 无法区分「namespace 限定」与「类限定」，一律暂判为
+// declarator.IsMethodContext 无法区分「namespace 限定」与「类限定」，一律暂判为
 // Method/MethodDecl。全量定义可见后，若该函数的直接父级是 namespace
 // （而非类型），则归正为 Function/FunctionDecl。
 //
@@ -593,9 +594,6 @@ var moduleDirectiveRe = regexp.MustCompile(`^(?:export[ \t]+)?(import|module)\b[
 
 // moduleNameRe 校验具名模块名（a.b.c / a:b），避免把 `module = 1;` 这类同名变量误判。
 var moduleNameRe = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::[A-Za-z_]\w*)?$`)
-
-// elaboratedTypeRe 匹配参数签名中的 elaborated-type 关键字前缀（struct/enum/union/class）。
-var elaboratedTypeRe = regexp.MustCompile(`\b(?:struct|class|enum|union)[ \t]+`)
 
 // friendClassDeclRe 从被降级解析为 declaration 的友元类声明文本中提取目标类型
 // （`friend class a::b::C;` → `a::b::C`）。语法错误/宏污染下 tree-sitter 会把它
@@ -1140,9 +1138,9 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			return nil, ""
 		}
 		decl := node.ChildByFieldName("declarator")
-		name, _ := declaratorFullName(decl, src)
+		name, _ := declarator.FullName(decl, src)
 		kind := model.Function
-		if isMethodContext(node, decl, src) {
+		if declarator.IsMethodContext(node, decl, src) {
 			kind = model.Method
 		}
 		elem := newElem(kind, name, tmplParams)
@@ -1151,22 +1149,22 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		if node.ChildByFieldName("body") == nil {
 			elem.GetMores()[constants.IsDeclaration] = true
 		}
-		return []identified{{elem: elem, declNode: decl, sig: paramSignature(decl, src)}}, kind
+		return []identified{{elem: elem, declNode: decl, sig: declarator.ParamSignature(decl, src)}}, kind
 
 	case "declaration":
 		return c.identifyDeclaration(node, fCtx, tmplParams)
 
 	case "field_declaration":
 		decl := node.ChildByFieldName("declarator")
-		if isFunc, _ := classifyDeclarator(decl, src); isFunc {
-			name, _ := declaratorFullName(decl, src)
+		if isFunc, _ := declarator.Classify(decl, src); isFunc {
+			name, _ := declarator.FullName(decl, src)
 			elem := newElem(model.MethodDecl, name, tmplParams)
 			elem.GetMores()[constants.FunctionIsDeclaration] = true
-			return []identified{{elem: elem, declNode: decl, sig: paramSignature(decl, src), isDecl: true}}, model.MethodDecl
+			return []identified{{elem: elem, declNode: decl, sig: declarator.ParamSignature(decl, src), isDecl: true}}, model.MethodDecl
 		}
 		var out []identified
-		for _, d := range collectDeclarators(node) {
-			name, _ := declaratorFullName(d, src)
+		for _, d := range declarator.Declarators(node) {
+			name, _ := declarator.FullName(d, src)
 			if name == "" {
 				continue
 			}
@@ -1200,11 +1198,11 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			// 匿名 struct：不产独立元素，字段挂承载实体（决策 #2）。
 			return nil, ""
 		}
-		if isTypeReference(node) {
+		if declarator.IsTypeReference(node) {
 			// 局部/字段声明中的类型引用（struct Node n;）不是定义。
 			return nil, ""
 		}
-		name := normalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
+		name := declarator.NormalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
 		return []identified{newTypeIdentified(model.Struct, name, tmplParams,
 			node.ChildByFieldName("body") == nil)}, model.Struct
 
@@ -1212,10 +1210,10 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		if node.ChildByFieldName("name") == nil {
 			return nil, ""
 		}
-		if isTypeReference(node) {
+		if declarator.IsTypeReference(node) {
 			return nil, ""
 		}
-		name := normalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
+		name := declarator.NormalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
 		return []identified{newTypeIdentified(model.Class, name, tmplParams,
 			node.ChildByFieldName("body") == nil)}, model.Class
 
@@ -1223,17 +1221,17 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		if node.ChildByFieldName("name") == nil {
 			return nil, ""
 		}
-		if isTypeReference(node) {
+		if declarator.IsTypeReference(node) {
 			return nil, ""
 		}
 		// `enum : T { ... }`（匿名枚举 + typedef 作底层类型）：tree-sitter 不支持
 		// 非内置类型作底层类型，会把 `:` 解析成 ERROR，并把底层类型 T 填进 name
 		// 字段。若 enum 关键字与 name 之间存在 `:`，说明该 name 是底层类型而非
 		// 枚举名，按匿名枚举处理，枚举常量挂当前容器。
-		if enumNameIsUnderlyingType(node, node.ChildByFieldName("name"), src) {
+		if declarator.EnumNameIsUnderlyingType(node, node.ChildByFieldName("name"), src) {
 			return nil, ""
 		}
-		name := normalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
+		name := declarator.NormalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
 		// 匿名 enum（`enum : int { A, B };`）：tree-sitter-cpp 会给出一个文本为空的
 		// type_identifier（非 nil），归一化后为空串。空名不能作为 QN 段，否则产出
 		// `ns::` 与 `ns::::A`。按匿名处理：不产 Enum 元素，枚举常量挂当前容器。
@@ -1254,8 +1252,8 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 	case "type_definition":
 		// typedef 可含多个声明器：typedef int TI1, TI2; / typedef struct {...} A, *B;
 		var out []identified
-		for _, d := range collectDeclarators(node) {
-			name, _ := declaratorFullName(d, src)
+		for _, d := range declarator.Declarators(node) {
+			name, _ := declarator.FullName(d, src)
 			if name == "" {
 				continue
 			}
@@ -1340,10 +1338,10 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 	case "parameter_declaration", "optional_parameter_declaration", "variadic_parameter_declaration":
 		// 函数指针类型里的形参名（`void (*f)(size_t sz);` 的 sz）是类型的一部分，
 		// 不是可引用变量；继续下钻会产出 `Struct::sz` 这类幽灵 Variable。
-		if isFunctionPointerParameter(node) {
+		if declarator.IsFunctionPointerParameter(node) {
 			return nil, ""
 		}
-		name := paramName(node, src)
+		name := declarator.ParamName(node, src)
 		if name == "" {
 			return nil, ""
 		}
@@ -1352,7 +1350,7 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 	case "for_range_loop":
 		// range-for 的循环变量不在 declaration 节点内（type/declarator 直接挂 for_range_loop）。
 		decl := node.ChildByFieldName("declarator")
-		name, _ := declaratorFullName(decl, src)
+		name, _ := declarator.FullName(decl, src)
 		if name == "" {
 			return nil, ""
 		}
@@ -1434,7 +1432,7 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 	if isMacroStatementDeclaration(node, src) {
 		return nil, ""
 	}
-	decls := collectDeclarators(node)
+	decls := declarator.Declarators(node)
 	if len(decls) == 0 {
 		return nil, ""
 	}
@@ -1442,7 +1440,7 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 	// 逗号表达式，tree-sitter 会把逗号后的内容误解析为同一声明的其余声明器
 	// （如 `static_cast<...>(h)` 被当成函数声明）。带尾置返回类型的函数声明
 	// 不可能再有第二个声明器，故只保留首个，避免产出假函数元素。
-	if len(decls) > 1 && declaratorHasTrailingReturnType(decls[0]) {
+	if len(decls) > 1 && declarator.HasTrailingReturnType(decls[0]) {
 		decls = decls[:1]
 	}
 
@@ -1460,16 +1458,16 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 			}
 			continue
 		}
-		name, _ := declaratorFullName(d, src)
+		name, _ := declarator.FullName(d, src)
 		if name == "" {
 			continue
 		}
 		// C++17 类模板推导指引（`function(Args...) -> function<...>;`）：
 		// 无返回类型的函数声明器 + 尾置返回类型，不是变量也不是函数元素。
-		if node.ChildByFieldName("type") == nil && declaratorHasTrailingReturnType(d) {
+		if node.ChildByFieldName("type") == nil && declarator.HasTrailingReturnType(d) {
 			continue
 		}
-		if isFunc, _ := classifyDeclarator(d, src); isFunc {
+		if isFunc, _ := declarator.Classify(d, src); isFunc {
 			// most vexing parse：`T x(Y(a));` 在块/文件作用域实为变量构造，
 			// 不是函数声明（类体内不允许括号初始化成员，故只在此处重分类）。
 			// 条件表达式初始化器（`T x(cond ? a : b)`）同样被解析成函数声明。
@@ -1477,12 +1475,12 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 			exprInit := helper.IsExpressionInitializedDecl(d, src)
 			if !vexing && !exprInit {
 				k := model.FunctionDecl
-				if isMethodContext(node, d, src) {
+				if declarator.IsMethodContext(node, d, src) {
 					k = model.MethodDecl
 				}
 				elem := newElem(k, name, tmplParams)
 				elem.GetMores()[constants.FunctionIsDeclaration] = true
-				out = append(out, identified{elem: elem, declNode: d, sig: paramSignature(d, src), isDecl: true})
+				out = append(out, identified{elem: elem, declNode: d, sig: declarator.ParamSignature(d, src), isDecl: true})
 				if kind == "" {
 					kind = k
 				}
@@ -1505,7 +1503,7 @@ func (c *Collector) identifyDeclaration(node coreast.Node, fCtx core.FileContext
 func structuredBindingNames(decl coreast.Node, src []byte) []string {
 	d := decl
 	if d != nil && d.Kind() == "init_declarator" {
-		d = innerDeclarator(d)
+		d = declarator.Inner(d)
 	}
 	if d == nil || d.Kind() != "structured_binding_declarator" {
 		return nil
@@ -1559,7 +1557,7 @@ func (c *Collector) assignQN(it *identified, currentQN string, occurrences map[s
 
 	// 限定声明器（out-of-line 定义/类外变量）：相对限定名按当前命名空间补全前缀。
 	if it.declNode != nil {
-		if full, ok := declaratorFullName(it.declNode, src); ok && strings.Contains(full, helper.QNSep) {
+		if full, ok := declarator.FullName(it.declNode, src); ok && strings.Contains(full, helper.QNSep) {
 			resolved := resolveRelativeQN(full, currentQN)
 			elem.QualifiedName = resolved + it.sig
 			it.parentQN = helper.PkgOf(resolved)
@@ -1648,359 +1646,6 @@ func isFunctionKind(k model.ElementKind) bool {
 // =============================================================================
 // 声明器工具
 // =============================================================================
-
-// collectDeclarators 返回声明节点中的全部声明器（跳过类型/存储类/限定符/初始化器）。
-func collectDeclarators(node coreast.Node) []coreast.Node {
-	typeNode := node.ChildByFieldName("type")
-	var out []coreast.Node
-	// `field_declaration` 的 `= 初始化表达式` 是直接子节点（不像 `declaration`
-	// 包在 init_declarator 内），且多个声明器平铺在同一层：
-	// `float a = 1, b = 2, *c;` → [a, =, 1, ,, b, =, 2, ,, *c]。
-	// 必须在每个 `=` 后跳过初始化表达式，直到顶层 `,`/`;`，再继续收集后续
-	// 声明器；否则要么把初始化器当声明器（幻影字段），要么丢掉逗号后的字段。
-	if node.Kind() == "field_declaration" {
-		expectDecl := true
-		for i := 0; i < node.ChildCount(); i++ {
-			ch := node.Child(i)
-			if ch == nil {
-				continue
-			}
-			if !ch.IsNamed() {
-				switch ch.Kind() {
-				case "=":
-					expectDecl = false
-				case ",", ";":
-					expectDecl = true
-				}
-				continue
-			}
-			if !expectDecl {
-				continue
-			}
-			if typeNode != nil && ch.Equal(typeNode) {
-				continue
-			}
-			switch ch.Kind() {
-			case "storage_class_specifier", "type_qualifier", "attribute_declaration",
-				"attribute_specifier", "virtual_specifier", "alignas_qualifier", "ms_declspec_modifier":
-				continue
-			}
-			out = append(out, ch)
-			expectDecl = false
-		}
-		return out
-	}
-	for i := 0; i < node.ChildCount(); i++ {
-		ch := node.Child(i)
-		if ch == nil {
-			continue
-		}
-		if !ch.IsNamed() {
-			continue
-		}
-		if typeNode != nil && ch.Equal(typeNode) {
-			continue
-		}
-		switch ch.Kind() {
-		case "storage_class_specifier", "type_qualifier", "attribute_declaration",
-			"attribute_specifier", "virtual_specifier", "alignas_qualifier", "ms_declspec_modifier":
-			continue
-		}
-		out = append(out, ch)
-	}
-	return out
-}
-
-// classifyDeclarator 判定声明器是否为函数形态。
-// 函数指针变量（int (*fp)(int)）的 function_declarator 内层为 parenthesized_declarator
-// 且括号内无函数声明器，不视为函数；
-// 返回函数指针/数组指针的函数（int (*rfp(int))(int) / int (*rap(void))[5]）括号内有
-// 函数声明器，仍视为函数。
-func classifyDeclarator(decl coreast.Node, src []byte) (bool, string) {
-	if decl == nil {
-		return false, ""
-	}
-	switch decl.Kind() {
-	case "function_declarator":
-		// `T v(static_cast<U&&>(x));` 中 tree-sitter 会把转换表达式当成参数类型，
-		// 解析为函数声明。转换表达式不是合法类型，该声明实为变量构造。
-		if hasCastExpressionParameter(decl, src) {
-			return false, ""
-		}
-		inner := decl.ChildByFieldName("declarator")
-		if inner != nil && inner.Kind() == "parenthesized_declarator" {
-			if findFunctionDeclaratorInParens(inner) == nil {
-				return false, ""
-			}
-		}
-		name, _ := declaratorFullName(inner, src)
-		return true, name
-	case "pointer_declarator", "reference_declarator", "init_declarator", "array_declarator":
-		return classifyDeclarator(innerDeclarator(decl), src)
-	case "parenthesized_declarator":
-		if findFunctionDeclaratorInParens(decl) == nil {
-			return false, ""
-		}
-		name, _ := declaratorFullName(decl, src)
-		return true, name
-	case "operator_cast":
-		// 转换运算符（operator bool / operator int）本身即函数形态。
-		name, _ := declaratorFullName(decl, src)
-		return true, name
-	}
-	return false, ""
-}
-
-// hasCastExpressionParameter 判断函数声明器的参数列表是否含类型转换表达式。
-// 形态：parameter_declaration 的类型为 `static_cast<...>` 等（不是合法类型），
-// 说明该声明实为 `T v(static_cast<U&&>(x));` 形式的变量构造。
-func hasCastExpressionParameter(fd coreast.Node, src []byte) bool {
-	pl := fd.ChildByFieldName("parameters")
-	if pl == nil {
-		return false
-	}
-	for i := 0; i < pl.NamedChildCount(); i++ {
-		p := pl.NamedChild(i)
-		if p.Kind() != "parameter_declaration" {
-			continue
-		}
-		t := p.ChildByFieldName("type")
-		if t == nil {
-			continue
-		}
-		text := strings.TrimSpace(t.Utf8Text(src))
-		for _, kw := range []string{"static_cast", "reinterpret_cast", "const_cast", "dynamic_cast"} {
-			if strings.HasPrefix(text, kw) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// innerDeclarator 返回声明器的内层声明器。
-// tree-sitter-cpp 中 pointer_declarator/init_declarator/array_declarator 用 declarator 字段，
-// 但 reference_declarator（`D& f()` / `operator=`）没有该字段，内层声明器直接作为命名子节点。
-func innerDeclarator(decl coreast.Node) coreast.Node {
-	if decl == nil {
-		return nil
-	}
-	if d := decl.ChildByFieldName("declarator"); d != nil {
-		return d
-	}
-	for i := 0; i < decl.NamedChildCount(); i++ {
-		ch := decl.NamedChild(i)
-		switch ch.Kind() {
-		case "function_declarator", "pointer_declarator", "reference_declarator",
-			"array_declarator", "parenthesized_declarator", "qualified_identifier",
-			"identifier", "type_identifier", "field_identifier", "operator_name",
-			"destructor_name", "template_function", "attributed_declarator",
-			"variadic_declarator":
-			return ch
-		}
-	}
-	return nil
-}
-
-// declaratorFullName 提取声明器的名称（剥指针/引用/数组/函数外层）。
-// 第二个返回值为 true 表示名称为限定名（含 ::）。
-func declaratorFullName(decl coreast.Node, src []byte) (string, bool) {
-	if decl == nil {
-		return "", false
-	}
-	switch decl.Kind() {
-	case "pointer_declarator", "reference_declarator", "init_declarator",
-		"array_declarator", "attributed_declarator", "variadic_declarator",
-		"pointer_type_declarator":
-		return declaratorFullName(innerDeclarator(decl), src)
-	case "function_declarator":
-		return declaratorFullName(innerDeclarator(decl), src)
-	case "parenthesized_declarator":
-		for i := 0; i < decl.NamedChildCount(); i++ {
-			if n, ok := declaratorFullName(decl.NamedChild(i), src); n != "" {
-				return n, ok
-			}
-		}
-		return "", false
-	case "structured_binding_declarator":
-		// 结构化绑定（auto [a, b] = ...）：无单一名称，由 identifyDeclaration 展开。
-		return "", false
-	case "qualified_identifier":
-		// 类外运算符（Holder::operator Target / Holder::operator delete）的 name
-		// 是 operator_cast / operator_name，其文本含空格；整体 normalizeQualified
-		// 会去空白拼成 operatorTarget()const / operatordelete，破坏运算符身份。
-		// 按 scope/name 结构化拼接，名称部分交给对应分支归一化。
-		if name := decl.ChildByFieldName("name"); name != nil &&
-			(name.Kind() == "operator_cast" || name.Kind() == "operator_name") {
-			n, _ := declaratorFullName(name, src)
-			if scope := decl.ChildByFieldName("scope"); scope != nil {
-				s, _ := declaratorFullName(scope, src)
-				if s == "" {
-					s = normalizeQualified(helper.GetNodeContent(scope, src))
-				}
-				return s + helper.QNSep + n, true
-			}
-			return n, true
-		}
-		// 成员函数指针（int (Svc::*pm)(void)）的 qualified_identifier 形态为
-		// `Svc::*pm`：scope=Svc、name=pointer_type_declarator(*pm)。`*` 是指针语义
-		// 而非作用域分隔，被声明实体名是 `pm`，需递归取内层名称，不能整体当限定名。
-		if name := decl.ChildByFieldName("name"); name != nil && name.Kind() == "pointer_type_declarator" {
-			return declaratorFullName(name, src)
-		}
-		return normalizeQualified(decl.Utf8Text(src)), true
-	case "template_function":
-		// 函数模板显式特化（template <> void f<int>(...)）的名称节点：
-		// 取 name 字段（f），剥离模板实参。
-		return declaratorFullName(decl.ChildByFieldName("name"), src)
-	case "operator_cast":
-		// 转换运算符（operator bool / operator int）：名称由 operator + 目标类型组成。
-		// 目标类型若是模板（operator ParamGenerator<T>），按 QN 契约剥离实参。
-		// 目标类型后的指针/引用限定符（operator S& / operator S*）也属于运算符身份，
-		// 否则二者 QN 相同会被 QN|Kind|Path 去重合并。
-		t := ""
-		if tn := decl.ChildByFieldName("type"); tn != nil {
-			t = normalizeParamType(helper.GetNodeContent(tn, src))
-		}
-		t = joinReturnQualifiers(t, decl, src)
-		return normalizeTypeText("operator " + t), false
-	case "operator_name":
-		return canonicalOperatorName(decl.Utf8Text(src)), false
-	case "destructor_name", "field_identifier", "identifier", "type_identifier":
-		return strings.TrimSpace(decl.Utf8Text(src)), false
-	}
-	return "", false
-}
-
-// canonicalOperatorName 归一化运算符名称的空白：
-// `operator ()` → `operator()`、`operator =` → `operator=`。
-// C++ 允许 operator 与运算符符号之间任意空白，两种写法是同一个运算符；
-// 若 QN 保留原文空白，声明与定义的签名会不一致，导致 ImplLink 丢失。
-// 字面运算符（operator new / operator delete）必须保留一个分隔空格，
-// 否则会拼成 `operatornew`。
-func canonicalOperatorName(text string) string {
-	s := strings.TrimSpace(text)
-	if !strings.HasPrefix(s, "operator") {
-		return s
-	}
-	rest := strings.TrimSpace(s[len("operator"):])
-	if rest == "" {
-		return s
-	}
-	if c := rest[0]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
-		return "operator " + rest
-	}
-	return "operator" + rest
-}
-
-// normalizeDeclaredTypeName 归一化类型定义的名称节点：剥离模板实参。
-// 模板特化（template <> struct Box<int>）的 name 是 template_type，其文本含实参；
-// QN 契约要求剥离（Box<int> → Box），与类外定义 Box<int>::run 的归一化一致。
-func normalizeDeclaredTypeName(nameNode coreast.Node, src []byte) string {
-	if nameNode == nil {
-		return ""
-	}
-	text := helper.GetNodeContent(nameNode, src)
-	if nameNode.Kind() == "template_type" {
-		if n := nameNode.ChildByFieldName("name"); n != nil {
-			text = helper.GetNodeContent(n, src)
-		}
-	}
-	// 类外/跨行定义的嵌套类型名可能跨行（`Outer<T>::\n    Inner`），
-	// 先去掉空白再剥离模板实参，否则 QN 段会带换行/缩进，并传染其全部成员。
-	for _, sep := range [...]string{" ", "\t", "\n", "\r"} {
-		text = strings.ReplaceAll(text, sep, "")
-	}
-	// 用 KeepSuffix 而非 StripTemplateArgs：后者遇到首个 `<` 即截断，
-	// 会把类外定义的模板嵌套类 `Outer<T>::Inner` 截成 `Outer`，丢失 `::Inner`
-	// 后缀，导致嵌套类 QN 错误、其成员被挂到外层类。
-	return helper.StripTemplateArgsKeepSuffix(text)
-}
-
-// normalizeQualified 归一化限定名文本：去掉空白与各段的模板实参。
-// 例：app::Box<int>::run -> app::Box::run
-//
-// 必须先整体剥离模板实参再按 :: 切分：模板实参内部可能含 ::（如
-// Matcher<const std::string&>），先切分会把实参劈成两段，剥离失效。
-func normalizeQualified(s string) string {
-	s = strings.ReplaceAll(s, " ", "")
-	s = strings.ReplaceAll(s, "\t", "")
-	s = strings.ReplaceAll(s, "\n", "")
-	s = strings.ReplaceAll(s, "\r", "")
-	s = helper.StripTemplateArgsKeepSuffix(s)
-	// 全局作用域限定符 `::Foo` 不是 QN 的一部分（QN 用相对/绝对命名空间前缀表达），
-	// 生成代码（protobuf .pb.cc）大量使用 `::ns::Type`，前导 `::` 会产出空首段。
-	s = strings.TrimPrefix(s, helper.QNSep)
-	return s
-}
-
-// isMethodContext 判定函数是否属于类/结构体方法。
-func isMethodContext(node, decl coreast.Node, src []byte) bool {
-	if decl != nil {
-		if full, ok := declaratorFullName(decl, src); ok && strings.Contains(full, helper.QNSep) {
-			return true
-		}
-	}
-	for curr := node.Parent(); curr != nil; curr = curr.Parent() {
-		switch curr.Kind() {
-		case "friend_declaration":
-			// 友元函数是命名空间级函数，不是类成员。
-			return false
-		case "field_declaration_list":
-			p := curr.Parent()
-			if p != nil && (p.Kind() == "class_specifier" || p.Kind() == "struct_specifier" || p.Kind() == "union_specifier") {
-				return true
-			}
-		case "function_definition", "translation_unit":
-			return false
-		}
-	}
-	return false
-}
-
-// enumNameIsUnderlyingType 判定 enum_specifier 的 name 字段是否其实是
-// 「匿名枚举 `enum : T`」的底层类型 T（tree-sitter 对非内置底层类型解析出错时
-// 会把 T 填进 name）。依据：enum 关键字到 name 之间出现 `:`。
-func enumNameIsUnderlyingType(node, nameNode coreast.Node, src []byte) bool {
-	start, end := node.StartByte(), nameNode.StartByte()
-	if end <= start || end > len(src) {
-		return false
-	}
-	for i := start; i < end; i++ {
-		if src[i] == ':' {
-			return true
-		}
-	}
-	return false
-}
-
-// isTypeReference 判定 struct/class/enum 说明符是否为「类型引用」而非定义。
-// 无 body 且父节点为声明/字段/参数/typedef 时是引用（struct Node n; / struct Fwd; 除外）。
-func isTypeReference(node coreast.Node) bool {
-	if node.ChildByFieldName("body") != nil {
-		return false
-	}
-	p := node.Parent()
-	if p == nil {
-		return false
-	}
-	switch p.Kind() {
-	case "translation_unit", "declaration_list":
-		// 顶层/命名空间内的前向声明：保留为元素（记 is_declaration）。
-		return false
-	case "template_declaration":
-		// 模板前向声明（template <typename T> class Foo;）：保留为元素。
-		// 有 body 的模板定义已在函数开头返回 false。
-		return false
-	case "field_declaration":
-		// 类内 `class Foo;`（无 declarator）是嵌套前向声明，保留为元素；
-		// `struct Foo bar;`（有 declarator）才是类型引用。
-		if p.ChildByFieldName("declarator") == nil {
-			return false
-		}
-	}
-	return true
-}
 
 // isBlockScope 判定 compound_statement 是否应作为独立作用域块。
 // 函数体/Lambda 体的块由函数/Lambda 自身承载，不重复建块。
@@ -2114,17 +1759,17 @@ func (c *Collector) collectFriendDeclaration(node coreast.Node, fCtx core.FileCo
 		}
 		switch ch.Kind() {
 		case "type_identifier", "qualified_identifier":
-			friendType = normalizeQualified(helper.GetNodeContent(ch, src))
+			friendType = declarator.NormalizeQualified(helper.GetNodeContent(ch, src))
 		case "declaration":
 			innerDecl = ch
-			for _, decl := range collectDeclarators(ch) {
+			for _, decl := range declarator.Declarators(ch) {
 				// 第二返回值表示「是否限定名」，不是成功标志。
-				name, _ := declaratorFullName(decl, src)
+				name, _ := declarator.FullName(decl, src)
 				if name == "" {
 					continue
 				}
 				friendName = name
-				friendFunc = name + paramSignature(decl, src)
+				friendFunc = name + declarator.ParamSignature(decl, src)
 				break
 			}
 		}
@@ -2204,343 +1849,6 @@ func isBlockScope(node coreast.Node) bool {
 	return true
 }
 
-// paramSignature 返回函数参数类型签名 "(int,char*)"。
-func paramSignature(decl coreast.Node, src []byte) string {
-	fd := findFunctionDeclarator(decl)
-	if fd == nil {
-		return "()" + signatureQualifier(decl, src)
-	}
-	pNode := fd.ChildByFieldName("parameters")
-	if pNode == nil {
-		return "()" + signatureQualifier(decl, src)
-	}
-	var types []string
-	for i := 0; i < pNode.NamedChildCount(); i++ {
-		t := paramTypeText(pNode.NamedChild(i), src, true)
-		if t == "" {
-			continue
-		}
-		types = append(types, t)
-	}
-	// C++ grammar 把可变参数的 `...` 作为匿名 token（非具名子节点），
-	// 需单独补入签名；C grammar 的 variadic_parameter 已是具名节点。
-	if hasVariadicToken(pNode) && (len(types) == 0 || types[len(types)-1] != "...") {
-		types = append(types, "...")
-	}
-	// f(void) 等价于无参。
-	if len(types) == 1 && types[0] == "void" {
-		types = nil
-	}
-	return "(" + strings.Join(types, ",") + ")" + signatureQualifier(decl, src)
-}
-
-// signatureQualifier 返回成员函数的 cv/ref 限定符后缀（如 " const"、" const &"）。
-// 限定符是 C++ 函数签名的一部分：`int& f(int)` 与 `const int& f(int) const`
-// 是不同重载，若不计入 QN 会因 QN+Kind 相同被去重合并。
-func signatureQualifier(decl coreast.Node, src []byte) string {
-	fd := findSignatureCarrier(decl)
-	if fd == nil {
-		return ""
-	}
-	var parts []string
-	for i := 0; i < fd.ChildCount(); i++ {
-		ch := fd.Child(i)
-		switch ch.Kind() {
-		case "type_qualifier", "ref_qualifier":
-			if t := strings.TrimSpace(ch.Utf8Text(src)); t != "" {
-				parts = append(parts, t)
-			}
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return " " + strings.Join(parts, " ")
-}
-
-// findOperatorCast 在声明器链中查找转换运算符节点（operator_cast）。
-func findOperatorCast(decl coreast.Node) coreast.Node {
-	for decl != nil {
-		switch decl.Kind() {
-		case "operator_cast":
-			return decl
-		case "qualified_identifier":
-			decl = decl.ChildByFieldName("name")
-		case "function_declarator":
-			decl = decl.ChildByFieldName("declarator")
-		case "pointer_declarator", "reference_declarator", "init_declarator", "array_declarator":
-			decl = innerDeclarator(decl)
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
-// findSignatureCarrier 定位承载 cv/ref 限定符的声明器节点：
-// 普通函数是 function_declarator；转换运算符是 operator_cast 内的
-// abstract_function_declarator（类外定义外面还包一层 qualified_identifier）。
-func findSignatureCarrier(decl coreast.Node) coreast.Node {
-	for decl != nil {
-		switch decl.Kind() {
-		case "function_declarator", "abstract_function_declarator":
-			return decl
-		case "operator_cast":
-			decl = decl.ChildByFieldName("declarator")
-		case "qualified_identifier":
-			decl = decl.ChildByFieldName("name")
-		case "pointer_declarator", "reference_declarator", "init_declarator", "array_declarator":
-			decl = innerDeclarator(decl)
-		case "parenthesized_declarator":
-			return findFunctionDeclaratorInParens(decl)
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
-// findFunctionDeclarator 沿声明器链找到「被声明实体自身」的 function_declarator。
-// 返回函数指针的函数（int (*rfp(int))(int)）外层 function_declarator 描述的是返回类型，
-// 需穿透 parenthesized_declarator 找到内层 rfp 的 function_declarator。
-func findFunctionDeclarator(decl coreast.Node) coreast.Node {
-	for decl != nil {
-		switch decl.Kind() {
-		case "function_declarator":
-			inner := decl.ChildByFieldName("declarator")
-			if inner != nil && inner.Kind() == "parenthesized_declarator" {
-				if fd := findFunctionDeclaratorInParens(inner); fd != nil {
-					return fd
-				}
-			}
-			return decl
-		case "pointer_declarator", "reference_declarator", "init_declarator", "array_declarator":
-			decl = innerDeclarator(decl)
-		case "parenthesized_declarator":
-			return findFunctionDeclaratorInParens(decl)
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
-// declaratorHasTrailingReturnType 判断声明器链上的函数声明器是否带尾置返回类型。
-func declaratorHasTrailingReturnType(decl coreast.Node) bool {
-	fd := findFunctionDeclarator(decl)
-	if fd == nil {
-		return false
-	}
-	for i := 0; i < fd.NamedChildCount(); i++ {
-		if fd.NamedChild(i).Kind() == "trailing_return_type" {
-			return true
-		}
-	}
-	return false
-}
-
-// findFunctionDeclaratorInParens 在括号声明器内查找函数声明器（穿透指针/引用/数组）。
-func findFunctionDeclaratorInParens(paren coreast.Node) coreast.Node {
-	if paren == nil {
-		return nil
-	}
-	for i := 0; i < paren.NamedChildCount(); i++ {
-		if fd := findFunctionDeclarator(paren.NamedChild(i)); fd != nil {
-			return fd
-		}
-	}
-	return nil
-}
-
-// paramTypeText 提取参数的类型文本（含 const/指针/引用/数组语义）。
-// stripTpl 为 true 时剥离模板实参（用于 QN 签名）；为 false 时保留原文（用于展示）。
-func paramTypeText(p coreast.Node, src []byte, stripTpl bool) string {
-	if p == nil {
-		return ""
-	}
-	// 注释是具名节点，会出现在参数列表的 NamedChild 中，但不是参数。
-	if p.Kind() == "comment" {
-		return ""
-	}
-	if p.Kind() == "variadic_parameter" {
-		return "..."
-	}
-	norm := normalizeTypeText
-	if stripTpl {
-		norm = normalizeParamType
-	}
-	// 参数包展开（template <typename... T> void f(T... v)）：
-	// variadic_parameter_declaration 的 type 字段是包元素类型，声明器带 `...`。
-	// 签名按「包元素类型 + ...」记（T...），与 C 的 `...` 区分。
-	if p.Kind() == "variadic_parameter_declaration" {
-		t := ""
-		if tn := p.ChildByFieldName("type"); tn != nil {
-			t = helper.GetNodeContent(tn, src)
-		}
-		if decl := p.ChildByFieldName("declarator"); decl != nil {
-			t += declaratorTypeSuffix(decl)
-		}
-		return norm(t + "...")
-	}
-	// optional_parameter_declaration 是带默认实参的形参（int b = 2），
-	// 与 parameter_declaration 结构一致，但默认值不能进入 QN 签名。
-	if p.Kind() != "parameter_declaration" && p.Kind() != "optional_parameter_declaration" {
-		return norm(helper.GetNodeContent(p, src))
-	}
-	var parts []string
-	for i := 0; i < p.ChildCount(); i++ {
-		ch := p.Child(i)
-		if ch.Kind() == "type_qualifier" {
-			parts = append(parts, helper.GetNodeContent(ch, src))
-		}
-	}
-	if t := p.ChildByFieldName("type"); t != nil {
-		parts = append(parts, helper.GetNodeContent(t, src))
-	}
-	decl := p.ChildByFieldName("declarator")
-	if decl != nil {
-		if findFunctionDeclarator(decl) != nil {
-			parts = append(parts, "(*)")
-		} else {
-			parts = append(parts, declaratorTypeSuffix(decl))
-		}
-	}
-	return norm(strings.Join(parts, " "))
-}
-
-// declaratorTypeSuffix 返回声明器上的指针/引用/数组标记。
-func declaratorTypeSuffix(decl coreast.Node) string {
-	var sb strings.Builder
-	for decl != nil {
-		switch decl.Kind() {
-		case "pointer_declarator", "abstract_pointer_declarator":
-			sb.WriteString("*")
-			decl = decl.ChildByFieldName("declarator")
-		case "reference_declarator", "abstract_reference_declarator":
-			// 右值引用（int&&）与左值引用（int&）在 QN 中必须区分。
-			if countChildToken(decl, "&&") > 0 {
-				sb.WriteString("&&")
-			} else {
-				sb.WriteString("&")
-			}
-			decl = innerDeclarator(decl)
-		case "array_declarator", "abstract_array_declarator":
-			sb.WriteString("[]")
-			decl = innerDeclarator(decl)
-		default:
-			return sb.String()
-		}
-	}
-	return sb.String()
-}
-
-// hasVariadicToken 判断参数列表中是否出现 `...`。
-// tree-sitter-cpp 把可变参数的 `...` 作为匿名 token 子节点（不是 variadic_parameter）。
-func hasVariadicToken(params coreast.Node) bool {
-	if params == nil {
-		return false
-	}
-	for i := 0; i < params.ChildCount(); i++ {
-		if params.Child(i).Kind() == "..." {
-			return true
-		}
-	}
-	return false
-}
-
-// countChildToken 统计声明器直接子节点中指定运算符 token 的出现次数。
-func countChildToken(decl coreast.Node, token string) int {
-	n := 0
-	for i := 0; i < decl.ChildCount(); i++ {
-		if decl.Child(i).Kind() == token {
-			n++
-		}
-	}
-	return n
-}
-
-// normalizeTypeText 归一化类型文本：去掉 * & 前空格。
-// 用于记录「原文类型」的 Mores（raw type / underlying / 基类），保留模板实参。
-func normalizeTypeText(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.ReplaceAll(s, " *", "*")
-	s = strings.ReplaceAll(s, " &", "&")
-	s = strings.Join(strings.Fields(s), " ")
-	s = strings.ReplaceAll(s, " [", "[")
-	return s
-}
-
-// normalizeParamType 归一化**参数签名**中的类型文本：
-//   - 剥离模板实参并保留其后的指针/引用/数组后缀（Blob<Dtype>* → Blob*）；
-//   - 压缩空白、去掉 * & 与 [ 前的空格（const char * → const char*）。
-//
-// 关键字间的空格（const char、unsigned int）按规范保留。
-func normalizeParamType(s string) string {
-	s = helper.StripTemplateArgsKeepSuffix(s)
-	s = normalizeTypeText(s)
-	// 依赖类型前缀 typename 不是签名的一部分（typename T::type -> T::type）；
-	// const/volatile 是类型限定符，必须保留。
-	s = strings.ReplaceAll(s, "typename ", "")
-	// elaborated-type 关键字（struct/enum/union/class）不是类型名的一部分：
-	// 声明侧 `struct SigPoint` 与定义侧 `SigPoint` 必须得到相同签名 QN（§8.3）。
-	return elaboratedTypeRe.ReplaceAllString(s, "")
-}
-
-// isFunctionPointerParameter 判定参数节点是否属于「函数指针类型」的形参列表，
-// 而非被声明函数自身的形参。
-//
-// 例：`void (*fp)(size_t sz);` 的 `sz` 是 fp 的类型签名，不是变量；
-// 而 `void g(void (*cb)(int sz));` 的 `cb` 是 g 的真实形参，`sz` 才是类型签名。
-// 判据：找到包含该参数的 function_declarator，沿声明器包装上溯到首个
-// 声明类节点；function_definition 说明是真实函数形参，field_declaration /
-// declaration / parameter_declaration 说明是函数指针类型。
-func isFunctionPointerParameter(node coreast.Node) bool {
-	var fd coreast.Node
-	for n := node.Parent(); n != nil; n = n.Parent() {
-		if n.Kind() == "function_declarator" || n.Kind() == "abstract_function_declarator" {
-			fd = n
-			break
-		}
-	}
-	if fd == nil {
-		return false
-	}
-	cur := fd
-	for {
-		p := cur.Parent()
-		if p == nil {
-			return false
-		}
-		switch p.Kind() {
-		case "pointer_declarator", "reference_declarator", "parenthesized_declarator",
-			"attributed_declarator", "init_declarator", "array_declarator",
-			"abstract_pointer_declarator", "abstract_reference_declarator":
-			cur = p
-		case "function_definition":
-			return false
-		case "field_declaration", "declaration", "parameter_declaration",
-			"optional_parameter_declaration", "variadic_parameter_declaration":
-			return true
-		default:
-			return false
-		}
-	}
-}
-
-// paramName 提取参数名。
-func paramName(p coreast.Node, src []byte) string {
-	if p == nil {
-		return ""
-	}
-	switch p.Kind() {
-	case "parameter_declaration", "optional_parameter_declaration", "variadic_parameter_declaration":
-	default:
-		return ""
-	}
-	name, _ := declaratorFullName(p.ChildByFieldName("declarator"), src)
-	return name
-}
-
 // =============================================================================
 // 元数据增强
 // =============================================================================
@@ -2596,7 +1904,7 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 		case model.Type:
 			c.enrichType(elem, node, src)
 		case model.Namespace:
-			if countChildToken(node, "inline") > 0 {
+			if declarator.CountChildToken(node, "inline") > 0 {
 				mores[constants.NamespaceIsInline] = true
 			}
 		}
@@ -2628,7 +1936,7 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 
 	// 返回类型
 	if t := node.ChildByFieldName("type"); t != nil {
-		mores[constants.FunctionReturnType] = normalizeTypeText(helper.GetNodeContent(t, src))
+		mores[constants.FunctionReturnType] = declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 	}
 	// 尾置返回类型（auto f() -> T）：语义返回类型取 `->` 后的类型，覆盖占位符 auto。
 	if tr := trailingReturnTypeText(decl, src); tr != "" {
@@ -2636,9 +1944,9 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 	}
 	// 转换运算符 `operator T()`：语法上无返回类型，转换目标 T 由 operator_cast
 	// 的 type 字段给出，作为返回类型建模（下游据此产 RETURN 关系）。
-	if oc := findOperatorCast(decl); oc != nil {
+	if oc := declarator.FindOperatorCast(decl); oc != nil {
 		if t := oc.ChildByFieldName("type"); t != nil {
-			mores[constants.FunctionReturnType] = normalizeTypeText(helper.GetNodeContent(t, src))
+			mores[constants.FunctionReturnType] = declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 		}
 	}
 	// 完整返回类型：基类型 + 声明器中位于函数名之外的指针/引用限定符（含 cv）。
@@ -2654,11 +1962,11 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 	}
 
 	// 参数列表
-	fd := findFunctionDeclarator(decl)
+	fd := declarator.FindFunctionDeclarator(decl)
 	if fd != nil {
 		if pNode := fd.ChildByFieldName("parameters"); pNode != nil {
 			var params []string
-			variadic := hasVariadicToken(pNode)
+			variadic := declarator.HasVariadicToken(pNode)
 			for i := 0; i < pNode.NamedChildCount(); i++ {
 				p := pNode.NamedChild(i)
 				if p.Kind() == "variadic_parameter" {
@@ -2668,11 +1976,11 @@ func (c *Collector) enrichFunction(elem *model.CodeElement, node coreast.Node, s
 					continue
 				}
 				// 展示用参数列表保留原文（含模板实参），与 QN 签名口径分离。
-				t := paramTypeText(p, src, false)
+				t := declarator.ParamTypeText(p, src, false)
 				if t == "" {
 					continue
 				}
-				if n := paramName(p, src); n != "" {
+				if n := declarator.ParamName(p, src); n != "" {
 					params = append(params, t+" "+n)
 				} else {
 					params = append(params, t)
@@ -2794,7 +2102,7 @@ func scanModifiers(node coreast.Node, src []byte, mods *[]string, isVirtual *boo
 func (c *Collector) enrichVariable(elem *model.CodeElement, node coreast.Node, src []byte) {
 	mores := elem.GetMores()
 	if t := node.ChildByFieldName("type"); t != nil {
-		raw := normalizeTypeText(helper.GetNodeContent(t, src))
+		raw := declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 		mores[constants.VariableRawType] = raw
 		if args := helper.TemplateArgs(raw); len(args) > 0 {
 			mores[constants.TemplateArgs] = args
@@ -2974,20 +2282,20 @@ func returnDeclTypeText(node coreast.Node, src []byte) string {
 	if tr := trailingReturnTypeText(decl, src); tr != "" {
 		return tr
 	}
-	if oc := findOperatorCast(decl); oc != nil {
+	if oc := declarator.FindOperatorCast(decl); oc != nil {
 		base := ""
 		if t := oc.ChildByFieldName("type"); t != nil {
-			base = normalizeTypeText(helper.GetNodeContent(t, src))
+			base = declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 		}
-		return joinReturnQualifiers(base, oc, src)
+		return declarator.JoinReturnQualifiers(base, oc, src)
 	}
-	return joinReturnQualifiers(declaredBaseType(node, src), decl, src)
+	return declarator.JoinReturnQualifiers(declaredBaseType(node, src), decl, src)
 }
 
 // trailingReturnTypeText 提取尾置返回类型（`auto f() -> T` 中的 T）。
 // 无尾置返回类型时返回空串。
 func trailingReturnTypeText(decl coreast.Node, src []byte) string {
-	return trailingReturnTypeOfDeclarator(findFunctionDeclarator(decl), src)
+	return trailingReturnTypeOfDeclarator(declarator.FindFunctionDeclarator(decl), src)
 }
 
 // trailingReturnTypeOfDeclarator 从函数声明符提取尾置返回类型。
@@ -3001,90 +2309,15 @@ func trailingReturnTypeOfDeclarator(fd coreast.Node, src []byte) string {
 			continue
 		}
 		if td := ch.ChildByFieldName("type"); td != nil {
-			return normalizeTypeText(helper.GetNodeContent(td, src))
+			return declarator.NormalizeTypeText(helper.GetNodeContent(td, src))
 		}
 		for j := 0; j < ch.NamedChildCount(); j++ {
 			if td := ch.NamedChild(j); td.Kind() == "type_descriptor" {
-				return normalizeTypeText(helper.GetNodeContent(td, src))
+				return declarator.NormalizeTypeText(helper.GetNodeContent(td, src))
 			}
 		}
 	}
 	return ""
-}
-
-// joinReturnQualifiers 沿声明器链收集位于函数声明器之外的指针/引用限定符文本。
-func joinReturnQualifiers(base string, decl coreast.Node, src []byte) string {
-	var prefix strings.Builder
-	for cur := decl; cur != nil; {
-		switch cur.Kind() {
-		case "function_declarator", "abstract_function_declarator":
-			cur = nil
-		case "pointer_declarator", "reference_declarator",
-			"abstract_pointer_declarator", "abstract_reference_declarator":
-			inner := returnDeclaratorInner(cur)
-			if inner == nil {
-				cur = nil
-				continue
-			}
-			prefix.WriteString(returnQualifierText(string(src[cur.StartByte():inner.StartByte()])))
-			cur = inner
-		case "operator_cast":
-			cur = returnDeclaratorInner(cur)
-		case "attributed_declarator", "init_declarator":
-			cur = innerDeclarator(cur)
-		default:
-			cur = nil
-		}
-	}
-	return normalizeTypeText(base + prefix.String())
-}
-
-// returnQualifierText 从声明器间隙提取指针/引用与 cv 限定符。
-// 归一化会把宏调用括号等字节置空，但 Collector 读的是原始源码，间隙里可能
-// 残留 `)` 等非类型字符（如 `CJSON_PUBLIC(const char*)` 归一化后间隙为 `*) `）。
-// 只保留语义 token（* / & / const / volatile），避免污染完整返回类型。
-func returnQualifierText(s string) string {
-	var toks []string
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == '*' || c == '&':
-			toks = append(toks, string(c))
-			i++
-		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
-			j := i
-			for j < len(s) && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z') {
-				j++
-			}
-			if w := s[i:j]; w == "const" || w == "volatile" {
-				toks = append(toks, w)
-			}
-			i = j
-		default:
-			i++
-		}
-	}
-	return strings.Join(toks, " ")
-}
-
-// returnDeclaratorInner 取声明器的内层声明器，兼容 abstract_*_declarator 与 operator_cast。
-func returnDeclaratorInner(d coreast.Node) coreast.Node {
-	if d == nil {
-		return nil
-	}
-	if x := d.ChildByFieldName("declarator"); x != nil {
-		return x
-	}
-	for i := 0; i < d.NamedChildCount(); i++ {
-		switch ch := d.NamedChild(i); ch.Kind() {
-		case "function_declarator", "abstract_function_declarator",
-			"pointer_declarator", "reference_declarator",
-			"abstract_pointer_declarator", "abstract_reference_declarator",
-			"parenthesized_declarator", "array_declarator", "attributed_declarator":
-			return ch
-		}
-	}
-	return nil
 }
 
 // declaredBaseType 返回声明节点的类型说明符文本，前置 cv 限定符（const/volatile）。
@@ -3094,7 +2327,7 @@ func declaredBaseType(node coreast.Node, src []byte) string {
 	}
 	base := ""
 	if t := node.ChildByFieldName("type"); t != nil {
-		base = normalizeTypeText(helper.GetNodeContent(t, src))
+		base = declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 	}
 	var quals []string
 	for i := 0; i < node.ChildCount(); i++ {
@@ -3125,7 +2358,7 @@ func isNonTypeQualifier(q string) bool {
 
 // findDeclaratorByName 在声明节点中查找名称匹配的声明器（多声明器场景）。
 func findDeclaratorByName(node coreast.Node, name string, src []byte) coreast.Node {
-	for _, d := range collectDeclarators(node) {
+	for _, d := range declarator.Declarators(node) {
 		if nn := declaratorNameNode(d); nn != nil &&
 			strings.TrimSpace(nn.Utf8Text(src)) == name {
 			return d
@@ -3146,7 +2379,7 @@ func declaratorNameNode(d coreast.Node) coreast.Node {
 			d = d.ChildByFieldName("declarator")
 		case "pointer_declarator", "reference_declarator", "init_declarator",
 			"array_declarator", "attributed_declarator", "pointer_type_declarator":
-			d = innerDeclarator(d)
+			d = declarator.Inner(d)
 		case "parenthesized_declarator":
 			if d.NamedChildCount() == 0 {
 				return nil
@@ -3166,7 +2399,7 @@ func declaratorNameNode(d coreast.Node) coreast.Node {
 
 // hasInitializer 判断声明节点是否含初始化器（`int x = 0;`）。
 func hasInitializer(node coreast.Node) bool {
-	for _, d := range collectDeclarators(node) {
+	for _, d := range declarator.Declarators(node) {
 		if d.Kind() == "init_declarator" {
 			return true
 		}
@@ -3177,7 +2410,7 @@ func hasInitializer(node coreast.Node) bool {
 func (c *Collector) enrichField(elem *model.CodeElement, node coreast.Node, src []byte) {
 	mores := elem.GetMores()
 	if t := node.ChildByFieldName("type"); t != nil {
-		raw := normalizeTypeText(helper.GetNodeContent(t, src))
+		raw := declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 		mores[constants.FieldRawType] = raw
 		if args := helper.TemplateArgs(raw); len(args) > 0 {
 			mores[constants.TemplateArgs] = args
@@ -3255,7 +2488,7 @@ func collectBaseClasses(node coreast.Node, src []byte) (names, specs []string) {
 			if len(parts) == 0 {
 				return
 			}
-			if spec := normalizeTypeText(strings.Join(parts, " ")); spec != "" {
+			if spec := declarator.NormalizeTypeText(strings.Join(parts, " ")); spec != "" {
 				specs = append(specs, spec)
 			}
 			parts = nil
@@ -3268,7 +2501,7 @@ func collectBaseClasses(node coreast.Node, src []byte) (names, specs []string) {
 			case ":":
 				// 冒号不是基类声明的一部分。
 			case "qualified_identifier", "type_identifier", "template_type":
-				names = append(names, normalizeTypeText(helper.GetNodeContent(b, src)))
+				names = append(names, declarator.NormalizeTypeText(helper.GetNodeContent(b, src)))
 				parts = append(parts, strings.TrimSpace(helper.GetNodeContent(b, src)))
 			default:
 				parts = append(parts, strings.TrimSpace(helper.GetNodeContent(b, src)))
@@ -3337,13 +2570,13 @@ func (c *Collector) enrichLambda(elem *model.CodeElement, node coreast.Node, src
 	if pNode == nil {
 		return
 	}
-	generic, variadic := false, hasVariadicToken(pNode)
+	generic, variadic := false, declarator.HasVariadicToken(pNode)
 	for i := 0; i < pNode.NamedChildCount(); i++ {
 		p := pNode.NamedChild(i)
 		if p.Kind() == "variadic_parameter_declaration" {
 			variadic = true
 		}
-		if strings.HasPrefix(paramTypeText(p, src, false), "auto") {
+		if strings.HasPrefix(declarator.ParamTypeText(p, src, false), "auto") {
 			generic = true
 		}
 	}
@@ -3394,8 +2627,8 @@ func (c *Collector) linkLambdaInitializer(elem *model.CodeElement, entry *core.D
 	switch node.Kind() {
 	case "declaration":
 		// 定位该变量对应的声明器，取其 value 是否为 lambda_expression。
-		for _, d := range collectDeclarators(node) {
-			name, _ := declaratorFullName(d, src)
+		for _, d := range declarator.Declarators(node) {
+			name, _ := declarator.FullName(d, src)
 			if name != elem.Name {
 				continue
 			}
@@ -3407,8 +2640,8 @@ func (c *Collector) linkLambdaInitializer(elem *model.CodeElement, entry *core.D
 			break
 		}
 	case "field_declaration":
-		for _, d := range collectDeclarators(node) {
-			name, _ := declaratorFullName(d, src)
+		for _, d := range declarator.Declarators(node) {
+			name, _ := declarator.FullName(d, src)
 			if name != elem.Name {
 				continue
 			}
@@ -3528,7 +2761,7 @@ func templateDeclName(node coreast.Node, src []byte) string {
 		if decl.Kind() == "template_function" {
 			return helper.GetNodeContent(decl, src)
 		}
-		if d := findFunctionDeclarator(decl); d != nil {
+		if d := declarator.FindFunctionDeclarator(decl); d != nil {
 			if inner := d.ChildByFieldName("declarator"); inner != nil {
 				return helper.GetNodeContent(inner, src)
 			}
@@ -3543,19 +2776,19 @@ func (c *Collector) enrichType(elem *model.CodeElement, node coreast.Node, src [
 	switch node.Kind() {
 	case "type_definition":
 		if t := node.ChildByFieldName("type"); t != nil {
-			underlying := normalizeTypeText(helper.GetNodeContent(t, src))
+			underlying := declarator.NormalizeTypeText(helper.GetNodeContent(t, src))
 			// 多声明器时各别名的指针/数组修饰不同：typedef int TI, *PTI;
-			for _, d := range collectDeclarators(node) {
-				name, _ := declaratorFullName(d, src)
+			for _, d := range declarator.Declarators(node) {
+				name, _ := declarator.FullName(d, src)
 				if name != elem.Name {
 					continue
 				}
 				// 函数指针别名需要保留完整形态：typedef void (*cb_t)(int)
 				// 的底层是 `void (*)(int)`，不能退化为 `void`。
-				if findFunctionDeclarator(d) != nil {
+				if declarator.FindFunctionDeclarator(d) != nil {
 					underlying = declTypeText(node, elem.Name, src)
 				} else {
-					underlying += declaratorTypeSuffix(d)
+					underlying += declarator.TypeSuffix(d)
 				}
 				break
 			}
@@ -3565,19 +2798,19 @@ func (c *Collector) enrichType(elem *model.CodeElement, node coreast.Node, src [
 		if t := node.ChildByFieldName("type"); t != nil {
 			raw := helper.GetNodeContent(t, src)
 			// type_descriptor 的文本含内部类型，直接使用即可。
-			mores[constants.TypeUnderlying] = normalizeTypeText(raw)
+			mores[constants.TypeUnderlying] = declarator.NormalizeTypeText(raw)
 		}
 	case "concept_definition":
 		// 约束表达式（`= ` 之后到 `;` 之前）记入 underlying，供展示/审计。
 		if v := node.ChildByFieldName("value"); v != nil {
-			mores[constants.TypeUnderlying] = normalizeTypeText(helper.GetNodeContent(v, src))
+			mores[constants.TypeUnderlying] = declarator.NormalizeTypeText(helper.GetNodeContent(v, src))
 		} else {
 			for i := 0; i < node.NamedChildCount(); i++ {
 				ch := node.NamedChild(i)
 				if ch == nil || ch.Kind() == "identifier" {
 					continue
 				}
-				mores[constants.TypeUnderlying] = normalizeTypeText(helper.GetNodeContent(ch, src))
+				mores[constants.TypeUnderlying] = declarator.NormalizeTypeText(helper.GetNodeContent(ch, src))
 				break
 			}
 		}
@@ -3614,7 +2847,7 @@ func enumUnderlyingType(node coreast.Node, src []byte) string {
 		}
 		switch ch.Kind() {
 		case "sized_type_specifier", "primitive_type", "type_identifier", "qualified_identifier":
-			return normalizeTypeText(helper.GetNodeContent(ch, src))
+			return declarator.NormalizeTypeText(helper.GetNodeContent(ch, src))
 		case "enumerator_list":
 			return ""
 		}
