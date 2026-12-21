@@ -258,10 +258,40 @@ func (t *Catalog) attributeObject(name string, visiting map[string]bool) bool {
 		return true
 	}
 	b := strings.TrimSpace(info.Body)
+	// 展开体是「_Pragma 类宏调用」（`#define X __micron_pragma_(GCC ...)`）：
+	// pragma 不参与语法，整体视为纯属性。条件编译下同一宏可能一边为空、
+	// 一边为 pragma，按并集口径统一处理。
+	if callee, ok := leadingCallCallee(b); ok {
+		if ci, ok := t.info[callee]; ok && strings.Contains(ci.Body, "_Pragma") {
+			return true
+		}
+	}
 	if isSimpleIdentifier(b) {
 		visiting[name] = true
 		defer delete(visiting, name)
 		return t.attributeObject(b, visiting)
+	}
+	// 展开体以标准属性 `[[...]]` 开头（`[[gnu::always_inline]] static inline`）：
+	// 属性块本身无语义，剥掉后按剩余 token 判定。
+	for strings.HasPrefix(b, "[[") {
+		j := strings.Index(b, "]]")
+		if j < 0 {
+			break
+		}
+		b = strings.TrimSpace(b[j+2:])
+	}
+	if b == "" {
+		return true
+	}
+	if fields := strings.Fields(b); len(fields) == 1 {
+		if attributeWords[fields[0]] {
+			return true
+		}
+		if isSimpleIdentifier(fields[0]) {
+			visiting[name] = true
+			defer delete(visiting, name)
+			return t.attributeObject(fields[0], visiting)
+		}
 	}
 	// 多个属性限定符/属性宏的组合（`GLM_CUDA_FUNC_DEF GLM_INLINE`）：
 	// 每个 token 都是属性词或属性对象宏时整体视为纯属性。
@@ -287,6 +317,25 @@ func (t *Catalog) attributeObject(name string, visiting map[string]bool) bool {
 	return false
 }
 
+// leadingCallCallee 判断 b 是否以「标识符 + 空白 + (」开头，返回该标识符。
+func leadingCallCallee(b string) (string, bool) {
+	i := 0
+	for i < len(b) && (b[i] == '_' || b[i] >= 'a' && b[i] <= 'z' || b[i] >= 'A' && b[i] <= 'Z' || b[i] >= '0' && b[i] <= '9') {
+		i++
+	}
+	if i == 0 {
+		return "", false
+	}
+	j := i
+	for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+		j++
+	}
+	if j >= len(b) || b[j] != '(' {
+		return "", false
+	}
+	return b[:i], true
+}
+
 // isAttributeCall 判定函数式宏的展开体（传递解析）是否为空/纯属性。
 // 这类宏调用展开后不产生语法，整段置空是安全的。
 func (t *Catalog) isAttributeCall(name string) bool {
@@ -308,6 +357,13 @@ func (t *Catalog) attrBody(name string, visiting map[string]bool) bool {
 	visiting[name] = true
 	defer delete(visiting, name)
 	b := strings.TrimSpace(info.Body)
+	// 展开体是「_Pragma 类宏调用」（`#define D(x) __micron_pragma_(...)`）：
+	// pragma 不产生语法，视为纯属性。
+	if callee, ok := leadingCallCallee(b); ok {
+		if ci, ok := t.info[callee]; ok && strings.Contains(ci.Body, "_Pragma") {
+			return true
+		}
+	}
 	// 展开体以标准属性 `[[...]]` 开头（如 ABSL_DEPRECATE_AND_INLINE →
 	// `[[deprecated]] ABSL_REFACTOR_INLINE`）：剥掉属性块后，剩余若是
 	// 属性对象宏别名（ABSL_REFACTOR_INLINE → inline）也视为纯属性。

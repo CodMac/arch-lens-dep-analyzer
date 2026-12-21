@@ -258,6 +258,193 @@ func normalizeSyntaxKeywords(out, src []byte) {
 	}
 }
 
+// normalizeConstevalIf 等长改写 C++23 的 `if consteval` / `if !consteval`。
+// tree-sitter-cpp 尚不支持该语句，会产生大范围 ERROR 与幻影函数。两者只
+// 选择常量求值分支，对结构分析而言等价于普通 if：把 9 字节关键字
+// `consteval` 替换为 `(1)      `，得到 `if (1)      {`；`!` 形态的 10 字节
+// `!consteval` 替换为 `(!(1))    `，得到 `if (!(1))    {`（条件必须带括号）。
+// 跳过注释、字符串与预处理指令行。
+func normalizeConstevalIf(out, src []byte) {
+	pos := 0
+	inDirective := false
+	inBlock := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		line := src[pos:eol]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
+		i := 0
+		if inBlock {
+			if j := bytes.Index(line, []byte("*/")); j >= 0 {
+				inBlock = false
+				i = j + 2
+			} else {
+				pos = eol + 1
+				continue
+			}
+		}
+		for i < len(line) {
+			c := line[i]
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			if c == '/' && i+1 < len(line) && line[i+1] == '*' {
+				if j := bytes.Index(line[i+2:], []byte("*/")); j >= 0 {
+					i = i + 2 + j + 2
+					continue
+				}
+				inBlock = true
+				break
+			}
+			if c == '"' || c == '\'' {
+				quote := c
+				i++
+				for i < len(line) {
+					if line[i] == '\\' {
+						i += 2
+						continue
+					}
+					if line[i] == quote {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			if c == 'i' && i+2 <= len(line) && string(line[i:i+2]) == "if" &&
+				(i == 0 || !isIdentByte(line[i-1])) && (i+2 == len(line) || !isIdentByte(line[i+2])) {
+				j := i + 2
+				for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+					j++
+				}
+				bang := -1
+				if j < len(line) && line[j] == '!' {
+					bang = j
+					j++
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+				}
+				if j+len("consteval") <= len(line) && string(line[j:j+len("consteval")]) == "consteval" &&
+					(j+len("consteval") == len(line) || !isIdentByte(line[j+len("consteval")])) {
+					if bang >= 0 {
+						// `!consteval`（含中间空白）至少 10 字节；从 `!` 起
+						// 覆盖整个 `! ... consteval` 区间为 10 字节的
+						// `(!(1))    `，多余字节置空格保持等长。
+						end := pos + j + len("consteval")
+						copy(out[pos+bang:end], "(!(1))    ")
+						for k := pos + bang + len("(!(1))    "); k < end; k++ {
+							out[k] = ' '
+						}
+						i = j + len("consteval")
+						continue
+					}
+					copy(out[pos+j:pos+j+len("consteval")], "(1)      ")
+					i = j + len("consteval")
+					continue
+				}
+			}
+			i++
+		}
+		pos = eol + 1
+	}
+}
+
+// normalizeClassRequiresClauses 置空「类模板的 requires 子句」：
+//
+//	template<typename T> requires(...) class X {};
+//
+// tree-sitter-cpp 支持函数上的 requires 子句，但不接受类模板的
+// （`requires` 后跟 `class/struct/union` 时整段为 ERROR，类体失配）。
+// 约束只影响重载选择，不参与结构建模，等长置空安全。只处理
+// 「requires(...) 之后的下一个 token 是 class/struct/union」的形态，
+// 概念定义 `concept X = requires(...) {...}` 与函数 requires 不受影响。
+func normalizeClassRequiresClauses(out, src []byte) {
+	const kw = "requires"
+	for i := 0; i+len(kw) <= len(src); i++ {
+		if src[i] == '/' && i+1 < len(src) {
+			if src[i+1] == '/' {
+				for i < len(src) && src[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if src[i+1] == '*' {
+				i += 2
+				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		if src[i] == '"' || src[i] == '\'' {
+			quote := src[i]
+			i++
+			for i < len(src) {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == quote {
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if !hasWordAt(src, i, kw) || (i > 0 && isIdentChar(src[i-1])) {
+			continue
+		}
+		j := i + len(kw)
+		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') {
+			j++
+		}
+		if j >= len(src) || src[j] != '(' {
+			continue
+		}
+		depth := 0
+		end := -1
+		for k := j; k < len(src); k++ {
+			switch src[k] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					end = k + 1
+				}
+			}
+			if end >= 0 {
+				break
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		k := end
+		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+			k++
+		}
+		for _, t := range [...]string{"class", "struct", "union"} {
+			if hasWordAt(src, k, t) && (k == 0 || !isIdentChar(src[k-1])) {
+				blankRange(out, i, end)
+				i = end - 1
+				break
+			}
+		}
+	}
+}
+
 // normalizeTemplateParamSyntax 等长处理 tree-sitter-cpp 在模板形参上不接受、
 // 但只影响形参默认值/指针写法的形态：
 //   - 非类型形参的指针写法 `EnableIf<...>* = nullptr`：置空 `*`；
@@ -386,9 +573,13 @@ func normalizeTemplateSegments(out, src []byte, lo, hi int) {
 				}
 			}
 		}
-		// C++20 概念约束形参 `convertible Return` / `convertible... Args`：
-		// tree-sitter-cpp 不接受，等长改写概念名为 `typename`。仅处理小写开头、
-		// 非关键字的形态，避免误改真实类型名。
+		// C++20 概念约束形参 `convertible Return` / `convertible... Args`，以及
+		// tree-sitter-cpp 不接受的非类型形参写法 `usize M`：两者在语法上都是
+		// 「小写标识符 + 形参名」。等长改写为类型形参关键字，使形参名/包展开
+		// 保留、tree-sitter 按类型形参解析（模板形参不进 QN）。
+		// 关键字必须不越过该标识符：概念名可能短于 `typename`（如 5 字节的
+		// `usize`），写 8 字节会覆盖后续形参名与 `>`，劈裂整段模板声明。
+		// 因此按名字长度选 `typename`(8)/`class`(5)，更短则只置空。
 		w := a
 		for w < b && isIdentChar(src[w]) {
 			w++
@@ -407,7 +598,25 @@ func normalizeTemplateSegments(out, src []byte, lo, hi int) {
 			if conceptOK && k < b && (isIdentChar(src[k]) ||
 				(src[k] == '.' && k+2 < b && src[k+1] == '.' && src[k+2] == '.')) {
 				blankRange(out, a, w)
-				copy(out[a:], "typename")
+				n := w - a
+				asClass := false
+				switch {
+				case n >= len("typename"):
+					copy(out[a:], "typename")
+				case n >= len("class"):
+					copy(out[a:], "class")
+					asClass = true
+				case k+2 < b && src[k] == '.' && src[k+1] == '.' && src[k+2] == '.':
+					// 名字短于 `class` 且是包展开（`u16... Indices`）：
+					// 置空类型名与其后的 `...`，退化为普通类型形参，避免
+					// 残留裸 `...` 让整段模板声明成为 ERROR。
+					blankRange(out, k, k+3)
+				}
+				// 按 `class`（非类型形参）改写后，值型默认值（`class N = 64`）
+				// 不再合法，一并置空。`typename` 形态的默认值是类型，保留。
+				if asClass && eq >= 0 {
+					blankRange(out, eq, b)
+				}
 			}
 		}
 		if eq < 0 {

@@ -248,8 +248,8 @@ func TestDeferMacroBlockPreserved(t *testing.T) {
 }
 
 // TestConceptConstrainedTemplateParams 回归：C++20 概念约束模板形参
-// （`convertible Return = void, convertible... Args`）中的概念名被等长改写为
-// `typename`，形参名/默认值/包展开保留，输出长度不变。
+// （`convertible Return = void, convertible... Args`）中的概念名被等长改写
+// （不越过形参名），形参名/默认值/包展开/函数声明保留，输出长度不变。
 func TestConceptConstrainedTemplateParams(t *testing.T) {
 	src := testsupport.ReadBytes(t, "preproc/concept_constrained_template_params/input.cpp")
 	out := preproc.NormalizeMacrosWith(src, nil, nil)
@@ -258,12 +258,219 @@ func TestConceptConstrainedTemplateParams(t *testing.T) {
 		t.Fatalf("length changed: %d -> %d", len(src), len(out))
 	}
 	if bytes.Contains(out, []byte("convertible")) {
-		t.Errorf("concept name should be rewritten to typename: %q", out)
+		t.Errorf("concept name should be rewritten away: %q", out)
 	}
-	for _, want := range []string{"typename", "Return = void", "Args", "void f(Return, Args...);"} {
+	for _, want := range []string{"Return = void", "Args", "void f(Return, Args...);"} {
 		if !bytes.Contains(out, []byte(want)) {
 			t.Errorf("fragment %q lost after concept rewrite: %q", want, out)
 		}
+	}
+}
+
+// TestShortTemplateParamNameNotOverwritten 回归：非类型形参 `template<usize M>`
+// 的首个小写标识符（类型名/概念名）被等长改写，但改写范围不得越过形参名 `M`
+// 与收尾 `>`：输出仍应保留 `M>`，且整体长度不变。
+func TestShortTemplateParamNameNotOverwritten(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/short_template_param_name/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("usize")) {
+		t.Errorf("non-type template type name `usize` should be rewritten away: %q", out)
+	}
+	// 置空不得覆盖形参名与收尾的 `>`。
+	if !bytes.Contains(out, []byte("M>")) {
+		t.Errorf("parameter name and closing `>` must remain: %q", out)
+	}
+	if !bytes.Contains(out, []byte("template <")) {
+		t.Errorf("template header must remain intact: %q", out)
+	}
+	if !bytes.Contains(out, []byte("void g(M);")) {
+		t.Errorf("function declaration must remain: %q", out)
+	}
+}
+
+// TestConstevalIfNormalization 回归：`if consteval {` 改写为 `if (1)      {`，
+// `if ! consteval {`（`!` 与关键字间可含空白）改写为 `if (!(1))    {`（条件必须
+// 带括号），两处均等长；注释、字符串字面量与块注释中的 `if consteval` 不受影响。
+func TestConstevalIfNormalization(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/consteval_if/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("if (1)")) {
+		t.Errorf("`if consteval` should become `if (1)`: %q", out)
+	}
+	if !bytes.Contains(out, []byte("if (!(1))")) {
+		t.Errorf("`if ! consteval` should become `if (!(1))`: %q", out)
+	}
+	// 注释/字符串中的关键字必须原样保留（不得被误改写）。
+	for _, want := range []string{
+		"// if consteval in line comment must stay",
+		`"if consteval"`,
+		"* if consteval in block comment",
+	} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("skip-region %q must be preserved: %q", want, out)
+		}
+	}
+}
+
+// TestEmitBlankOnlyBeforeIdentifier 回归：Qt 的 `emit`/`Q_EMIT` 仅在后跟标识符
+// （调用前缀）时置空；变量名（`const auto emit = ...`）、同名函数（`void emit(...)`）
+// 与成员名（`obj.emit()`）必须保留。
+func TestEmitBlankOnlyBeforeIdentifier(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/emit_identifier_only/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	// 调用前缀形态：宏名被置空，信号名/调用保留。
+	if bytes.Contains(out, []byte("emit changed")) {
+		t.Errorf("`emit` before identifier should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("changed();")) {
+		t.Errorf("signal call `changed();` must remain: %q", out)
+	}
+	if bytes.Contains(out, []byte("Q_EMIT")) {
+		t.Errorf("`Q_EMIT` before identifier should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("ready();")) {
+		t.Errorf("signal call `ready();` must remain: %q", out)
+	}
+	// 非调用前缀形态：变量名、同名函数、成员名保留。
+	if !bytes.Contains(out, []byte("const auto emit =")) {
+		t.Errorf("variable named `emit` must be preserved: %q", out)
+	}
+	if !bytes.Contains(out, []byte("void emit(int x);")) {
+		t.Errorf("function named `emit` must be preserved: %q", out)
+	}
+	if !bytes.Contains(out, []byte("obj.emit();")) {
+		t.Errorf("member `emit` must be preserved: %q", out)
+	}
+}
+
+// TestPragmaAndAttributeObjectMacros 回归：展开体为 `_Pragma` 类宏调用
+// （`#define PRAGMA_MACRO PRAGMA_IMPL(GCC ...)`，其中 PRAGMA_IMPL 展开为
+// `_Pragma(#x)`）以及展开体以 `[[...]]` 开头的属性（`INLINE_G`），均判为
+// 纯属性对象宏，使用处的宏名被等长置空，后续声明保留。
+func TestPragmaAndAttributeObjectMacros(t *testing.T) {
+	macros := map[string]preproc.MacroInfo{
+		"PRAGMA_MACRO": {
+			Name:  "PRAGMA_MACRO",
+			Kind:  preproc.MacroObject,
+			Body:  "PRAGMA_IMPL(GCC ...)",
+			Shape: preproc.ShapeOther,
+		},
+		"PRAGMA_IMPL": {
+			Name:  "PRAGMA_IMPL",
+			Kind:  preproc.MacroFunction,
+			Body:  "_Pragma(#x)",
+			Shape: preproc.ShapeOther,
+		},
+		"INLINE_G": {
+			Name:  "INLINE_G",
+			Kind:  preproc.MacroObject,
+			Body:  "[[gnu::always_inline]] static inline",
+			Shape: preproc.ShapeOther,
+		},
+	}
+	src := testsupport.ReadBytes(t, "preproc/pragma_and_attribute_object_macros/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, macros, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if !bytes.Contains(out, []byte("void f();")) {
+		t.Errorf("declaration `void f();` must remain: %q", out)
+	}
+	// 仅断言使用行：宏定义行本身保留这些名字，不能全文件判定。
+	usage := ""
+	for _, ln := range strings.Split(string(out), "\n") {
+		if strings.Contains(ln, "void f();") {
+			usage = ln
+			break
+		}
+	}
+	if usage == "" {
+		t.Fatalf("usage line not found in output: %q", out)
+	}
+	for _, bad := range []string{"PRAGMA_MACRO", "INLINE_G"} {
+		if strings.Contains(usage, bad) {
+			t.Errorf("attribute object macro %q should be blanked on usage line %q", bad, usage)
+		}
+	}
+}
+
+// TestAttributeObjectClassification 回归：attributeObject 的纯属性判定分支——
+// 仅 `[[...]]` 属性块（剥空后为空）、剥属性块后的单标识符别名递归，以及多 token
+// 组合（属性词 + `__attribute__((...))`）均判为纯属性；互相引用的别名链因环
+// 守卫不判为属性（保留），避免无限递归。
+func TestAttributeObjectClassification(t *testing.T) {
+	cases := []struct {
+		name     string
+		macros   map[string]preproc.MacroInfo
+		src      string
+		blanked  string // 使用行应被置空的宏名（空则不断言置空）
+		retained string // 使用行应保留的片段
+	}{
+		{
+			name: "attr-block-only",
+			macros: map[string]preproc.MacroInfo{
+				"PURE_ATTR": {Name: "PURE_ATTR", Kind: preproc.MacroObject, Body: "[[nodiscard]]", Shape: preproc.ShapeOther},
+			},
+			src:      "PURE_ATTR int x;\n",
+			blanked:  "PURE_ATTR",
+			retained: "int x;",
+		},
+		{
+			name: "alias-recursion-after-strip",
+			macros: map[string]preproc.MacroInfo{
+				"PURE_ATTR":  {Name: "PURE_ATTR", Kind: preproc.MacroObject, Body: "[[nodiscard]]", Shape: preproc.ShapeOther},
+				"ALIAS_ATTR": {Name: "ALIAS_ATTR", Kind: preproc.MacroObject, Body: "[[nodiscard]] PURE_ATTR", Shape: preproc.ShapeOther},
+			},
+			src:      "ALIAS_ATTR int x;\n",
+			blanked:  "ALIAS_ATTR",
+			retained: "int x;",
+		},
+		{
+			name: "multi-token-with-gcc-attribute",
+			macros: map[string]preproc.MacroInfo{
+				"MULTI_ATTR": {Name: "MULTI_ATTR", Kind: preproc.MacroObject, Body: "inline __attribute__((always_inline))", Shape: preproc.ShapeOther},
+			},
+			src:      "MULTI_ATTR void f();\n",
+			blanked:  "MULTI_ATTR",
+			retained: "void f();",
+		},
+		{
+			name: "alias-cycle-not-attribute",
+			macros: map[string]preproc.MacroInfo{
+				"CYCLE_A": {Name: "CYCLE_A", Kind: preproc.MacroObject, Body: "CYCLE_B", Shape: preproc.ShapeOther},
+				"CYCLE_B": {Name: "CYCLE_B", Kind: preproc.MacroObject, Body: "CYCLE_A", Shape: preproc.ShapeOther},
+			},
+			src:      "CYCLE_A int y;\n",
+			retained: "CYCLE_A int y;",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src := []byte(c.src)
+			out := preproc.NormalizeMacrosWith(src, c.macros, nil)
+			if len(out) != len(src) {
+				t.Fatalf("length changed: %d -> %d", len(src), len(out))
+			}
+			if c.blanked != "" && bytes.Contains(out, []byte(c.blanked)) {
+				t.Errorf("attribute object macro %q should be blanked: %q", c.blanked, out)
+			}
+			if !bytes.Contains(out, []byte(c.retained)) {
+				t.Errorf("fragment %q must remain: %q", c.retained, out)
+			}
+		})
 	}
 }
 

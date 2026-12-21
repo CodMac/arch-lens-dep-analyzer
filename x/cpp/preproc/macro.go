@@ -571,6 +571,8 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	// 关键字/声明形态、模板形参语法。保持在这些规则之前执行。
 	normalizeAnonymousEnumBase(doc.out, doc.src)
 	normalizeSyntaxKeywords(doc.out, doc.src)
+	normalizeConstevalIf(doc.out, doc.src)
+	normalizeClassRequiresClauses(doc.out, doc.src)
 	normalizeTemplateParamSyntax(doc.out, doc.src)
 
 	// 文件级规则：按注册顺序执行（属性宏 → 独立行宏）。

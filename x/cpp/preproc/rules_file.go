@@ -64,8 +64,10 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 				// Qt 兼容的 emit 标记（AUI 定义为 `(*this) ^`）：去掉后
 				// `emit this->changed()` 恢复为普通调用表达式。
 				if name == "emit" || name == "Q_EMIT" {
-					// 仅作为调用前缀（`emit sig(...)`）时置空；成员名
-					// （`obj.emit()`/`Cls::emit()`）必须保留。
+					// 仅作为调用前缀（`emit sig(...)`，后跟信号名）时置空；
+					// 成员名（`obj.emit()`/`Cls::emit()`）、变量名
+					// （`const auto emit = ...`）与同名函数（`void emit(...)`，
+					// 后跟 `(`）必须保留。
 					p := s - 1
 					for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
 						p--
@@ -73,7 +75,11 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					member := p >= 0 && (line[p] == '.' ||
 						(line[p] == '>' && p-1 >= 0 && line[p-1] == '-') ||
 						(line[p] == ':' && p-1 >= 0 && line[p-1] == ':'))
-					if !member {
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if !member && j < len(line) && isIdentStartByte(line[j]) {
 						d.Blank(pos+s, pos+i)
 						continue
 					}
