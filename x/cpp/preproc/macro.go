@@ -625,14 +625,13 @@ var fileNormalizers = []fileRule{
 	{"standalone-macros", blankStandaloneMacros},
 }
 
-// lineNormalizers 的行内规则顺序即语义（与历史行为一致）：
-// 行首属性 → 限定符返回类型 → 守卫宏 → 独立语句宏 → operator 前缀 →
-// 声明符尾随宏 → 声明类型宏 → 声明符属性 → 初始化器构造宏。
+// lineNormalizers 的行内规则顺序即语义：
+// 行首属性 → 行首宏分派（限定符返回类型 → 守卫宏 → 独立语句宏）→
+// operator 前缀 → 声明符尾随宏 → 声明类型宏 → 声明符属性 → 初始化器构造宏。
+// 行首三条规则以首 token 互斥，合并为一次扫描并按优先级分派。
 var lineNormalizers = []lineRule{
 	{"leading-object", (*blankLineCtx).blankLeadingObjectMacros},
-	{"qualified-function", (*blankLineCtx).blankQualifiedFunctionMacro},
-	{"guard-to-if", (*blankLineCtx).rewriteGuardMacroToIf},
-	{"standalone-function", (*blankLineCtx).blankStandaloneFunctionMacro},
+	{"leading-macros", (*blankLineCtx).blankLeadingMacros},
 	{"operator-prefix", (*blankLineCtx).blankObjectMacroBeforeOperator},
 	{"trailing-after-paren", (*blankLineCtx).blankTrailingMacroAfterParen},
 	{"declaration-type", (*blankLineCtx).blankDeclarationTypeMacroArgs},

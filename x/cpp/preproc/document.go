@@ -4,15 +4,30 @@ package preproc
 // 所有规则都从 src 取语义、只向 out 写入，写入统一经过 Blank/Rewrite，
 // 便于集中维护「等长」不变量并为后续按 token 认领改写预留记录点。
 type Document struct {
-	src []byte
-	out []byte
+	src     []byte
+	out     []byte
+	claimed map[int]bool // 已被某条规则认领的 token 起始位置
 }
 
 func newDocument(src []byte) *Document {
 	out := make([]byte, len(src))
 	copy(out, src)
-	return &Document{src: src, out: out}
+	return &Document{src: src, out: out, claimed: make(map[int]bool)}
 }
+
+// Claim 认领从 pos 开始的 token；已被认领时返回 false。
+// 用于表达规则优先级：高优先级规则改写后，低优先级规则不再覆写同一 token
+// （例如守卫宏改写为 if 后，独立语句宏规则不得再把整行置空）。
+func (d *Document) Claim(pos int) bool {
+	if d.claimed[pos] {
+		return false
+	}
+	d.claimed[pos] = true
+	return true
+}
+
+// IsClaimed 判断从 pos 开始的 token 是否已被认领。
+func (d *Document) IsClaimed(pos int) bool { return d.claimed[pos] }
 
 // Original 返回只读原始源码。
 func (d *Document) Original() []byte { return d.src }

@@ -50,6 +50,11 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					i++
 				}
 				name := string(line[s:i])
+				// 守卫宏（展开体为 if）由行级规则等长改写为 `if (cond)`，
+				// 不能在此按控制流调用整段置空，否则条件表达式丢失。
+				if cat.HasRole(name, RoleGuard) {
+					continue
+				}
 				// 可见性/导出宏（API_AUI_CORE、AUI_EXPORT、ZEXPORT 等）不参与
 				// 类型模型，任意位置置空均安全（`extern API_X Type v;`）。
 				if isVisibilityMacro(name) {

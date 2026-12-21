@@ -239,25 +239,66 @@ func (c *blankLineCtx) blankObjectMacroBeforeOperator() {
 // 例：`static GTEST_ADD_REF_(GTEST_TUPLE_ELEMENT_(0, Tuple))`
 //
 //	→ `static`（宏及其实参置空），下一行的 `Field(...)` 恢复正常解析。
-func (c *blankLineCtx) blankQualifiedFunctionMacro() {
+//
+// leadingIdent 返回行首（跳过空白）标识符的起止位置；预处理指令行返回 false。
+func (c *blankLineCtx) leadingIdent() (s, e int, ok bool) {
 	i := c.pos
 	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
 		i++
 	}
 	if i >= c.eol || c.src[i] == '#' {
+		return 0, 0, false
+	}
+	s = i
+	for i < c.eol && isIdentChar(c.src[i]) {
+		i++
+	}
+	return s, i, true
+}
+
+// blankLeadingMacros 是行首宏的统一入口：一次读取首 token，按「限定符 +
+// 返回类型宏 → 守卫宏 → 独立语句宏」的优先级分派。三者以首 token 互斥
+// （前两条路径只作用于特定单词），合并后保持原有执行顺序并避免重复扫描。
+func (c *blankLineCtx) blankLeadingMacros() {
+	s, e, ok := c.leadingIdent()
+	if !ok {
 		return
+	}
+	word := string(c.src[s:e])
+	if declQualifierWords[word] && c.qualifierFollowedByMacro(e) {
+		c.blankQualifiedFunctionMacro(s, e)
+		return
+	}
+	if c.cat.HasRole(word, RoleGuard) {
+		c.rewriteGuardMacroToIf(s, e)
+		return
+	}
+	c.blankStandaloneFunctionMacro(s, e)
+}
+
+// qualifierFollowedByMacro 判断限定符之后（跳过空白）是否为宏名形态的标识符。
+func (c *blankLineCtx) qualifierFollowedByMacro(from int) bool {
+	i := from
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
 	}
 	s := i
 	for i < c.eol && isIdentChar(c.src[i]) {
 		i++
 	}
-	if !declQualifierWords[string(c.src[s:i])] {
+	return isMacroLikeName(string(c.src[s:i]))
+}
+
+func (c *blankLineCtx) blankQualifiedFunctionMacro(s0, e0 int) {
+	// 首 token 已由 blankLeadingMacros 读取并确认是限定符。
+	i := e0
+	if !declQualifierWords[string(c.src[s0:e0])] {
 		return
 	}
 	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
 		i++
 	}
-	s = i
+	s := i
 	for i < c.eol && isIdentChar(c.src[i]) {
 		i++
 	}
@@ -329,19 +370,13 @@ func (c *blankLineCtx) blankQualifiedFunctionMacro() {
 //
 // 未展开时 tree-sitter 会把该调用当错误声明，导致类体大括号失配、后续成员
 // 被吞进类内。置空后仅剩空行，语法恢复。分号与行尾注释保留。
-func (c *blankLineCtx) blankStandaloneFunctionMacro() {
-	i := c.pos
-	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
-		i++
-	}
-	if i >= c.eol || c.src[i] == '#' {
+func (c *blankLineCtx) blankStandaloneFunctionMacro(s, e int) {
+	i := e
+	name := string(c.src[s:e])
+	if c.IsClaimed(s) {
+		// 已被高优先级规则（守卫宏改写为 if）处理，不能再置空整行。
 		return
 	}
-	s := i
-	for i < c.eol && isIdentChar(c.src[i]) {
-		i++
-	}
-	name := string(c.src[s:i])
 	if !c.cat.isFunction(name) && !isMacroLikeName(name) {
 		return
 	}
@@ -487,26 +522,19 @@ func macroArgsContainTypeTag(src []byte, start, end int) bool {
 //
 // 例：`dbg_ifb (cond) return;` → `if      (cond) return;`
 // 这类守卫宏被当作语句前缀使用；保留条件表达式与后续语句，避免调用语法错误。
-func (c *blankLineCtx) rewriteGuardMacroToIf() {
-	i := c.pos
-	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
-		i++
-	}
-	if i >= c.eol || c.src[i] == '#' {
+func (c *blankLineCtx) rewriteGuardMacroToIf(s, e int) {
+	if !c.cat.HasRole(string(c.src[s:e]), RoleGuard) {
 		return
 	}
-	s := i
-	for i < c.eol && isIdentChar(c.src[i]) {
-		i++
-	}
-	if !c.cat.HasRole(string(c.src[s:i]), RoleGuard) {
-		return
-	}
+	i := e
 	j := i
 	for j < c.eol && (c.src[j] == ' ' || c.src[j] == '\t') {
 		j++
 	}
 	if j >= c.eol || c.src[j] != '(' {
+		return
+	}
+	if !c.Claim(s) {
 		return
 	}
 	c.blank(s, i)
