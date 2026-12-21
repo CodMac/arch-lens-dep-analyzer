@@ -15,6 +15,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/declarator"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
@@ -100,7 +101,7 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 			}
 			// 匿名 struct/union/class 承载实体（typedef struct {...} Point;）：
 			// 别名本身即目标类型，底层文本不是可解析的类型名，不绑定 QN。
-			if raw, ok := mores[constants.TypeUnderlying].(string); ok && raw != "" && !isAnonymousTypeText(raw) {
+			if raw, ok := mores[constants.TypeUnderlying].(string); ok && raw != "" && !declarator.IsAnonymousTypeText(raw) {
 				if isFunctionPointerType(raw) {
 					// 函数指针别名的底层不是可解析的具名类型，别名自身即目标。
 					mores[constants.TypeUnderlyingWithQN] = elem.QualifiedName
@@ -280,7 +281,7 @@ func (b *Binder) expandAlias(gc core.GlobalContext, fCtx core.FileContext, owner
 	}
 	// 匿名 struct/union/class 承载实体（typedef struct {...} Point;）：
 	// 别名本身即目标类型，底层文本不是可解析的类型名，不展开。
-	if isAnonymousTypeText(underlying) {
+	if declarator.IsAnonymousTypeText(underlying) {
 		return elem.QualifiedName
 	}
 	// 函数指针别名（typedef void (*cb_t)(int)）：底层是函数指针类型，
@@ -374,20 +375,6 @@ func inlineTypeTag(s string) (string, bool) {
 		return "", true
 	}
 	return last, true
-}
-
-// isAnonymousTypeText 判断类型文本是否为匿名 struct/union/class/enum 定义
-// （typedef struct { ... } Point; 的底层文本）。
-func isAnonymousTypeText(s string) bool {
-	s = strings.TrimSpace(s)
-	for _, kw := range []string{"struct", "union", "class", "enum"} {
-		if !strings.HasPrefix(s, kw) {
-			continue
-		}
-		rest := strings.TrimSpace(strings.TrimPrefix(s, kw))
-		return strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, ":")
-	}
-	return false
 }
 
 // isFunctionPointerType 判断类型文本是否为函数指针形态（含 `(*)`）。

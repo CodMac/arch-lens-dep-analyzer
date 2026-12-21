@@ -16,6 +16,7 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/declarator"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 )
@@ -420,18 +421,18 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 				continue
 			}
 			// 模板类型参数不是真实类型依赖，不产 PARAMETER 关系。
-			if tparams[helper.BaseTypeName(paramTypeOnly(p))] {
+			if tparams[helper.BaseTypeName(declarator.ParamTypeOnly(p))] {
 				continue
 			}
 			var target *model.CodeElement
 			if i < len(qnParams) {
 				// WithQN 元素形如 "QN name"（命名参数），查找前剥离末尾参数名。
-				if t := e.lookupTypeQN(gc, fCtx, paramTypeOnly(qnParams[i]), tparams); t != nil {
+				if t := e.lookupTypeQN(gc, fCtx, declarator.ParamTypeOnly(qnParams[i]), tparams); t != nil {
 					target = t
 				}
 			}
 			if target == nil {
-				typePart := paramTypeOnly(p)
+				typePart := declarator.ParamTypeOnly(p)
 				target = e.resolveTypeAt(gc, fCtx, node, typePart)
 			}
 			// 参数类型不应是 namespace（如 `strm(sock, session)` 的 most-vexing-parse）。
@@ -500,7 +501,7 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 		}
 		raw, _ = mores[constants.TypeUnderlying].(string)
 		qn, _ = mores[constants.TypeUnderlyingWithQN].(string)
-		if isAnonymousTypeText(raw) {
+		if declarator.IsAnonymousTypeText(raw) {
 			return nil
 		}
 	default:
@@ -511,7 +512,7 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	}
 	// 匿名内联类型（struct {..} / union {..} / enum {..}）：无 QN，不产类型依赖，
 	// 否则回退解析会把定义体原文当成外部类型名（如 `{ int m1; int m2; }`）。
-	if qn == "" && isAnonymousTypeText(raw) {
+	if qn == "" && declarator.IsAnonymousTypeText(raw) {
 		return nil
 	}
 	// 模板类型参数不是真实类型依赖。raw 与 qn 都要检查：局部 typedef
@@ -2127,45 +2128,6 @@ func isSourceKind(elem *model.CodeElement) bool {
 // =============================================================================
 // 辅助
 // =============================================================================
-
-// paramTypeOnly 从 "int x" 提取 "int"。
-func paramTypeOnly(p string) string {
-	p = helper.NormalizeTypeText(p)
-	if i := strings.LastIndexAny(p, " \t"); i > 0 {
-		candidate := strings.TrimSpace(p[i+1:])
-		if candidate != "" && !strings.ContainsAny(candidate, "*&[]<>,()") {
-			// 多词内置/限定类型（`const int`、`unsigned long`、`long long`）的
-			// 末词是类型本身而非参数名，不能剥离，否则类型退化成 `const`。
-			if builtinTypeWord[candidate] || candidate == "const" || candidate == "volatile" {
-				return p
-			}
-			return strings.TrimSpace(p[:i])
-		}
-	}
-	return p
-}
-
-// builtinTypeWord 是可能出现在多词类型末尾的内置类型关键字。
-var builtinTypeWord = map[string]bool{
-	"void": true, "bool": true, "char": true, "short": true, "int": true,
-	"long": true, "float": true, "double": true, "signed": true, "unsigned": true,
-	"wchar_t": true, "char8_t": true, "char16_t": true, "char32_t": true,
-	"size_t": true, "ssize_t": true, "auto": true,
-}
-
-// isAnonymousTypeText 判断类型文本是否为匿名 struct/union/class/enum 定义
-// （typedef struct { ... } Point; 的底层文本）。
-func isAnonymousTypeText(s string) bool {
-	s = strings.TrimSpace(s)
-	for _, kw := range []string{"struct", "union", "class", "enum"} {
-		if !strings.HasPrefix(s, kw) {
-			continue
-		}
-		rest := strings.TrimSpace(strings.TrimPrefix(s, kw))
-		return strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, ":")
-	}
-	return false
-}
 
 func isFunctionKind(k model.ElementKind) bool {
 	switch k {
