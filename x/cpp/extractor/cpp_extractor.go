@@ -19,11 +19,12 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/declarator"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/symbol_resolver"
 )
 
 // Extractor 实现 core.Extractor。
 type Extractor struct {
-	resolver core.SymbolResolver
+	resolver *symbol_resolver.SymbolResolver
 
 	// includeIdxMu/includeIdxGC/includeIdx 按全局上下文缓存 include 路径索引：
 	// 索引只依赖全局定义集，逐文件重建会重复复制并遍历全部定义（O(files×defs)）。
@@ -33,16 +34,13 @@ type Extractor struct {
 }
 
 // New 创建 C/C++ Extractor。
-func New(resolver core.SymbolResolver) *Extractor {
+func New(resolver *symbol_resolver.SymbolResolver) *Extractor {
 	return &Extractor{resolver: resolver}
 }
 
 // resolveTypeAt 按使用位置解析类型；解析器未实现 ScopedTypeResolver 时退回 ResolveType。
 func (e *Extractor) resolveTypeAt(gc core.GlobalContext, fCtx core.FileContext, node coreast.Node, symbol string) *model.CodeElement {
-	if sr, ok := e.resolver.(core.ScopedTypeResolver); ok {
-		return sr.ResolveTypeAt(gc, fCtx, node, symbol, model.Class)
-	}
-	return e.resolver.ResolveType(gc, fCtx, symbol, model.Class)
+	return e.resolver.ResolveTypeAt(gc, fCtx, node, symbol, model.Class)
 }
 
 // Extract 提取指定文件（相对路径）的全部依赖关系。
@@ -427,7 +425,7 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 			var target *model.CodeElement
 			if i < len(qnParams) {
 				// WithQN 元素形如 "QN name"（命名参数），查找前剥离末尾参数名。
-				if t := e.lookupTypeQN(gc, fCtx, declarator.ParamTypeOnly(qnParams[i]), tparams); t != nil {
+				if t := symbol_resolver.LookupTypeQN(gc, fCtx, declarator.ParamTypeOnly(qnParams[i]), tparams); t != nil {
 					target = t
 				}
 			}
@@ -452,7 +450,7 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 			return rels
 		}
 		if qn, ok := mores[constants.FunctionReturnTypeWithQN].(string); ok && qn != "" {
-			target = e.lookupTypeQN(gc, fCtx, qn, tparams)
+			target = symbol_resolver.LookupTypeQN(gc, fCtx, qn, tparams)
 		}
 		if target == nil {
 			target = e.resolveTypeAt(gc, fCtx, node, rt)
@@ -522,11 +520,11 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 	}
 	// 类型位实为项目内非类型符号（如宏语句 `defer(...)` 被误解析成变量类型，
 	// 或 Windows 注解宏残留）：不产类型依赖。
-	if sym := lookupAnySymbol(gc, fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+	if sym := symbol_resolver.LookupAnySymbol(gc, fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
 		return nil
 	}
 
-	target := e.lookupTypeQN(gc, fCtx, qn, tparams)
+	target := symbol_resolver.LookupTypeQN(gc, fCtx, qn, tparams)
 	if target == nil {
 		// typedef 展开为基本类型（`typedef int cJSON_bool;` 的 cJSON_bool）时，
 		// qn 是 int 而 raw 仍是别名。此时回退按 raw 解析可命中别名元素，
@@ -580,7 +578,7 @@ func (e *Extractor) extractTemplateArgRelsSeen(fCtx core.FileContext, gc core.Gl
 		}
 		// 精确 QN 命中非类型元素（如枚举常量 Enum::LAZY）：不是类型依赖。
 		// resolveTypeAt 对未知限定名会退化成外部 CLASS，需先用符号表判定。
-		if sym := lookupAnySymbol(gc, fCtx, helper.BaseTypeName(arg)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+		if sym := symbol_resolver.LookupAnySymbol(gc, fCtx, helper.BaseTypeName(arg)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
 			continue
 		}
 		at := e.resolveTypeAt(gc, fCtx, node, arg)
@@ -599,52 +597,6 @@ func (e *Extractor) extractTemplateArgRelsSeen(fCtx core.FileContext, gc core.Gl
 	return rels
 }
 
-// lookupAnySymbol 按精确 QN 查找任意元素（文件内优先，再查全局索引）。
-// 用于识别被当作类型实参的非类型符号（枚举常量/宏/变量等）。
-func lookupAnySymbol(gc core.GlobalContext, fCtx core.FileContext, qn string) *model.CodeElement {
-	if qn == "" {
-		return nil
-	}
-	if entry, ok := fCtx.FindByQualifiedName(qn); ok {
-		return entry.Element
-	}
-	if entry, ok := gc.FindByQualifiedName(qn); ok {
-		return entry.Element
-	}
-	return nil
-}
-
-// lookupTypeQN 按 QN 查找类型元素（含声明 kind 容忍）。
-// 单大写字母 QN 可能是模板类型变量：只接受本文件内的真实类型，
-// 避免模板参数 T 被其它文件的 struct T 污染。
-func (e *Extractor) lookupTypeQN(gc core.GlobalContext, fCtx core.FileContext, qn string, tparams map[string]bool) *model.CodeElement {
-	if qn == "" {
-		return nil
-	}
-	// 模板类型参数不是真实类型依赖，不能绑定到其它文件的同名 typedef。
-	if tparams[helper.BaseTypeName(qn)] {
-		return nil
-	}
-	// 本文件内定义优先，避免跨文件同名 QN（多个样例各自定义 Color/Node/Widget）
-	// 命中其它文件的类型。
-	if entry, ok := fCtx.FindByQualifiedName(qn); ok {
-		switch entry.Element.Kind {
-		case model.Class, model.Struct, model.Enum, model.Type:
-			return entry.Element
-		}
-	}
-	if entry, ok := gc.FindByQualifiedName(qn); ok {
-		if helper.IsTypeVariable(qn) && entry.Element.Path != fCtx.FilePath() {
-			return nil
-		}
-		switch entry.Element.Kind {
-		case model.Class, model.Struct, model.Enum, model.Type:
-			return entry.Element
-		}
-	}
-	return nil
-}
-
 // =============================================================================
 // 动作关系
 // =============================================================================
@@ -655,7 +607,7 @@ const maxASTDepth = 512
 
 // actionCtx 描述一次动作提取的上下文。
 type actionCtx struct {
-	resolver core.SymbolResolver
+	resolver *symbol_resolver.SymbolResolver
 	fCtx     core.FileContext
 	gc       core.GlobalContext
 	rels     []*model.DependencyRelation
@@ -671,10 +623,7 @@ type actionCtx struct {
 
 // resolveTypeAt 按使用位置解析类型（动作上下文版本）。
 func (ac *actionCtx) resolveTypeAt(node coreast.Node, symbol string) *model.CodeElement {
-	if sr, ok := ac.resolver.(core.ScopedTypeResolver); ok {
-		return sr.ResolveTypeAt(ac.gc, ac.fCtx, node, symbol, model.Class)
-	}
-	return ac.resolver.ResolveType(ac.gc, ac.fCtx, symbol, model.Class)
+	return ac.resolver.ResolveTypeAt(ac.gc, ac.fCtx, node, symbol, model.Class)
 }
 
 // spanEntry 是定义元素的字节区间索引项。
@@ -1012,15 +961,11 @@ func (ac *actionCtx) handleBinaryOp(node coreast.Node) {
 	if op == "" {
 		return
 	}
-	sr, ok := ac.resolver.(core.BinaryOperatorResolver)
-	if !ok {
-		return
-	}
 	source := ac.sourceOf(node)
 	if source == nil {
 		return
 	}
-	target := sr.ResolveBinaryOperator(ac.gc, ac.fCtx, node, op)
+	target := ac.resolver.ResolveBinaryOperator(ac.gc, ac.fCtx, node, op)
 	if target == nil {
 		return
 	}
@@ -1133,7 +1078,7 @@ func (ac *actionCtx) emitCallTemplateArgs(source *model.CodeElement, fn coreast.
 		}
 		// 非类型实参（constexpr 变量如 `align_up<co::cache_line_size>`）：
 		// 精确 QN 命中项目内非类型元素时跳过。
-		if sym := lookupAnySymbol(ac.gc, ac.fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
+		if sym := symbol_resolver.LookupAnySymbol(ac.gc, ac.fCtx, helper.BaseTypeName(raw)); sym != nil && !isTypeDependencyTarget(sym.Kind) {
 			continue
 		}
 		target := ac.resolveTypeAt(arg, raw)
@@ -1460,10 +1405,8 @@ func (ac *actionCtx) handleVexingInit(node coreast.Node) {
 	if p := typeNode.Parent(); p != nil && p.Kind() == "declaration" {
 		typ := ac.resolveTypeAt(typeNode, helper.GetNodeContent(typeNode, src))
 		callee = ac.constructorOf(typ, args.NamedChildCount())
-	} else if ar, ok := ac.resolver.(callWithArgsResolver); ok {
-		callee = ar.ResolveActionWithArgs(ac.gc, ac.fCtx, typeNode, args, model.Call)
 	} else {
-		callee = ac.resolver.ResolveAction(ac.gc, ac.fCtx, typeNode, model.Call)
+		callee = ac.resolver.ResolveActionWithArgs(ac.gc, ac.fCtx, typeNode, args, model.Call)
 	}
 	// 被调者是函数式宏（`Container temp(EASTL_MOVE(a))`）：解析器兜底为外部
 	// 函数时改判 USE→MACRO。
