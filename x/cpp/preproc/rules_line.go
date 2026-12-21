@@ -281,7 +281,7 @@ func (c *blankLineCtx) blankLeadingMacros() {
 		if c.cat.isPrefixGuard(word) {
 			return
 		}
-		if multiline, semi, comment := c.guardCallShape(e); semi || (multiline && !comment) {
+		if multiline, semi, comment, exprCont := c.guardCallShape(e); semi || exprCont || (multiline && !comment) {
 			return
 		}
 		c.blankGuardMacroCall(s, e)
@@ -301,11 +301,50 @@ func (c *blankLineCtx) blankGuardMacroCall(s, e int) {
 		c.blank(s, e)
 		return
 	}
-	if close := macroMatchParen(c.src, i); close >= 0 {
+	if close := matchGuardParen(c.src, i); close >= 0 {
 		c.blank(s, close+1)
 		return
 	}
 	c.blank(s, e)
+}
+
+// matchGuardParen 是跳过字符串/字符字面量与注释的括号配平。
+// 守卫宏实参常含 `Consume(")")` 这类字面量，裸计数会提前闭合。
+func matchGuardParen(src []byte, open int) int {
+	depth := 0
+	for j := open; j < len(src); j++ {
+		switch src[j] {
+		case '"', '\'':
+			q := src[j]
+			for j++; j < len(src); j++ {
+				if src[j] == '\\' {
+					j++
+				} else if src[j] == q {
+					break
+				}
+			}
+		case '/':
+			if j+1 < len(src) && src[j+1] == '/' {
+				for j < len(src) && src[j] != '\n' {
+					j++
+				}
+			} else if j+1 < len(src) && src[j+1] == '*' {
+				j += 2
+				for j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/') {
+					j++
+				}
+				j++
+			}
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
 }
 
 // qualifierFollowedByMacro 判断限定符之后（跳过空白）是否为宏名形态的标识符。
@@ -514,19 +553,20 @@ func (c *blankLineCtx) blankStandaloneFunctionMacro(s, e int) {
 }
 
 // guardCallShape 返回守卫宏调用的形态：实参是否跨行、右括号后（同行）是否紧跟
-// `;`、是否只跟行注释。跨行或带 `;` 的调用改写为 `if (args)` / `if (args);`
-// 语法合法，可保留实参表达式；同行只剩注释时若保留会被下一行声明当作 if 体。
-func (c *blankLineCtx) guardCallShape(e int) (multiline, semi, comment bool) {
+// `;`、是否只跟行注释、是否继续表达式链。跨行、带 `;` 或后接表达式运算符的调用
+// 改写为 `if (args)` / `if (args);` 不构成悬空语句体，可保留实参（继续提取
+// USE/CALL）；同行只剩注释时若保留会被下一行声明当作 if 体。
+func (c *blankLineCtx) guardCallShape(e int) (multiline, semi, comment, exprCont bool) {
 	i := e
 	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
 		i++
 	}
 	if i >= c.eol || c.src[i] != '(' {
-		return false, false, false
+		return false, false, false, false
 	}
-	close := macroMatchParen(c.src, i)
+	close := matchGuardParen(c.src, i)
 	if close < 0 {
-		return false, false, false
+		return false, false, false, false
 	}
 	multiline = close > c.eol
 	lineEnd := close + 1
@@ -540,15 +580,21 @@ func (c *blankLineCtx) guardCallShape(e int) (multiline, semi, comment bool) {
 		j++
 	}
 	if j >= lineEnd {
-		return multiline, false, false
+		return multiline, false, false, false
 	}
 	if c.src[j] == ';' {
-		return multiline, true, false
+		return multiline, true, false, false
 	}
 	if c.src[j] == '/' && j+1 < lineEnd && (c.src[j+1] == '/' || c.src[j+1] == '*') {
-		return multiline, false, true
+		return multiline, false, true, false
 	}
-	return multiline, false, false
+	// 表达式链延续（如 `ALOG_TRACE(tag) << x;`）：改写后的 `if (args)` 后不是
+	// 独立语句/块，不会把后续声明当作 if 体，保留实参以提取 USE/CALL。
+	switch c.src[j] {
+	case '<', '>', '.', ',', '?', ':', '+', '-', '*', '/', '%', '&', '|', '^', '[', '(':
+		return multiline, false, false, true
+	}
+	return multiline, false, false, false
 }
 
 // macroArgsContainTypeTag 判断宏实参区间内是否出现 struct/class/union/enum 类型标签。

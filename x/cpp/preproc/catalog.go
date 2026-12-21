@@ -571,7 +571,24 @@ func (t *Catalog) isPrefixGuard(name string) bool {
 	if end < 0 {
 		return false
 	}
-	return strings.TrimSpace(b[end:]) == ""
+	rest := strings.TrimSpace(b[end:])
+	if rest == "" {
+		return true
+	}
+	// 占位符形态（如 `AUI_NULLSAFE(s)` → `if(...)_tmp`）：展开体在条件头之后
+	// 只留一个标识符，调用点继续补表达式（`AUI_NULLSAFE(x)->f()`）。这类宏
+	// 改写为 `if (args)` 后语义正确，也按前缀守卫处理。
+	return isIdentStartByte(rest[0]) && allIdentChars(rest)
+}
+
+// allIdentChars 判断 s 从第二个字符起是否全部为标识符字符。
+func allIdentChars(s string) bool {
+	for i := 1; i < len(s); i++ {
+		if !isIdentChar(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // isTypeMacro 判定函数式宏展开后是否为类型（返回类型宏，如

@@ -123,6 +123,52 @@ func TestStatementGuardBeforeSemicolonKeepsArgs(t *testing.T) {
 	}
 }
 
+// TestGuardArgsWithStringLiteralParen：实参含 `")"` 字面量时，括号配平不得
+// 被字符串内的 `)` 提前闭合；`CHECK(...);` 仍应保留完整实参。
+func TestGuardArgsWithStringLiteralParen(t *testing.T) {
+	out := normalizeWithGuards(t, "void f() {\n  CHECK(Consume(\")\"));\n}\n", map[string]string{
+		"CHECK": "if (!(x)) { return; }",
+	})
+	if bytes.Contains(out, []byte("CHECK")) {
+		t.Fatalf("guard name should be rewritten: %q", out)
+	}
+	if !bytes.Contains(out, []byte(`Consume(")")`)) {
+		t.Errorf("string literal argument lost: %q", out)
+	}
+}
+
+// TestStatementGuardExpressionContinuation：自带语句块的守卫宏后接表达式链
+// （`LOG(tag) << x;`）时保留实参，避免丢失条件中的 USE/CALL。
+func TestStatementGuardExpressionContinuation(t *testing.T) {
+	out := normalizeWithGuards(t, "void f() {\n  LOG(tag) << obj.getName();\n}\n", map[string]string{
+		"LOG": "if (enabled(tag)) sink(tag)",
+	})
+	if bytes.Contains(out, []byte("LOG")) {
+		t.Fatalf("guard name should be rewritten: %q", out)
+	}
+	for _, want := range []string{"if", "(tag)", "<< obj.getName();"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("fragment %q lost: %q", want, out)
+		}
+	}
+}
+
+// TestPlaceholderPrefixGuard：展开体在条件头后只留占位标识符（AUI_NULLSAFE
+// 的 `if(...)_tmp`），调用点继续补 `->f()`，应按前缀守卫改写并保留实参。
+func TestPlaceholderPrefixGuard(t *testing.T) {
+	out := normalizeWithGuards(t, "void f() {\n  NullSafe(obj)->run();\n}\n", map[string]string{
+		"NullSafe": "if(decltype(auto) _tmp = (obj))_tmp",
+	})
+	if bytes.Contains(out, []byte("NullSafe")) {
+		t.Fatalf("placeholder prefix guard should be rewritten: %q", out)
+	}
+	for _, want := range []string{"if", "(obj)->run();"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("fragment %q lost: %q", want, out)
+		}
+	}
+}
+
 // TestChainedGuardEndingWithOpenBody：展开体以 for 头结尾（语句体由调用点块提供）
 // 时仍视为前缀守卫，改写为 if 并保留块。
 func TestChainedGuardEndingWithOpenBody(t *testing.T) {
