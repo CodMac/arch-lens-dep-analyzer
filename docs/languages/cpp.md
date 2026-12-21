@@ -29,12 +29,25 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 | 阶段 | 入口 | 职责 | 详见 |
 |---|---|---|---|
 | Parser | `x/cpp/cpp_parser.go` + `x/cpp/preproc` | 条件编译双树（投影树 + 原始树）、宏归一化（等长置空）、分支回补、死区标注 | §5 |
-| Collector | `x/cpp/collector` | Step 0–6：文件元素 → include/模块导入 → 递归定义（QN 分配 / 匿名承载 / 条件标注 / 控制流声明作用域 / friend）→ 原始树补元素 → 分支回补 → 元数据增强（含 concept / linkage / inline namespace）→ namespace 汇总 → 展示字段 → 动作树根；注册前经 `core.PostCollectNormalizer` 做跨文件 Kind 归正（namespace 限定自由函数） | §2、§5.2–5.3 |
+| Collector | `x/cpp/collector` | Step 0–6：文件元素 → include/模块导入 → 递归定义（QN 分配 / 匿名承载 / 条件标注 / 控制流声明作用域 / friend）→ 原始树补元素 → 分支回补 → 元素元数据增强（`x/cpp/enricher/ele`）→ namespace 汇总 → 展示字段 → 动作树根；注册前经 `core.PostCollectNormalizer` 做跨文件 Kind 归正（namespace 限定自由函数） | §2、§5.2–5.3 |
 | Binder | `x/cpp/binder` | raw 类型文本 → QN；typedef/using 别名链按 owner 作用域/文件优先递归展开；多词基本类型归一化 | §6.3 |
-| Extractor | `x/cpp/extractor` | 结构关系 + 动作关系 + Capture 派生；多树按字节区间去重 | §3、§5.5 |
-| Linker | `x/cpp/linker` | Contain 拓扑 + ImplLink 签名配对 | §4 |
-| SymbolResolver | `x/cpp/symbol_resolver` | 两段式：归一化为 `expr` → 作用域链/继承链查找 + 链式类型传播 | §6.2 |
+| Extractor | `x/cpp/extractor` | 结构关系 + 动作关系 + 派生关系（`extractor/derived`）；关系元数据由 `x/cpp/enricher/rel` 填充；多树按字节区间去重 | §3、§5.5 |
+| Linker | `x/cpp/linker` | Contain 拓扑 + ImplLink 签名配对 + OVERRIDE | §4 |
+| SymbolResolver | `x/cpp/symbol_resolver` | 两段式：归一化为 `expr` → 作用域链/继承链查找 + 链式类型传播；承载类型文本解析、签名归一、基类解析与符号查找 | §6.2 |
 | NoiseFilter | `x/cpp/noise_filter` | 复用 `core.DefaultNoiseFilter` 三态；ImplLink 恒保留 | §8 |
+
+### 1.3 实现包结构
+
+C/C++ 支持按「纯语法 / 元数据增强 / 横向解析 / 阶段实现」分层，避免单文件膨胀：
+
+| 包 | 职责 |
+|---|---|
+| `x/cpp/declarator` | 纯语法声明器链模型：指针/引用/数组/函数指针/嵌套括号/限定名、参数与返回类型文本归一化。不依赖 `FileContext`，供 collector/binder/extractor/linker 共用 |
+| `x/cpp/enricher/ele` | 元素元数据富化：按 `ElementKind` 分文件填充 `Mores`（函数/变量/字段/类型/Lambda/存储/展示字段） |
+| `x/cpp/enricher/rel` | 关系元数据富化：Extractor 只产关系骨架，这里按 `DependencyType` 写 `raw_text`/`ast_kind` 与类型专有键，并清理临时字段 |
+| `x/cpp/symbol_resolver` | 横向解析服务：类型文本→QN、别名展开、动作表达式归一化、作用域/类型链查找、重载选择、签名归一、基类解析 |
+| `x/cpp/collector` | 门面 + 同包分文件：`collect`（编排）/`includes`（include 与模块）/`basic`（递归定义）/`identify`（元素识别）/`qn`（QN 计算）/`conditional`（条件编译栈）/`scopes`（控制流作用域）/`spanned`（分支回补）/`template_meta` |
+| `x/cpp/extractor` | 门面 + 同包分文件：`hierarchy`（结构层级）/`structural`（结构关系）/`actions*`（动作关系，按调用/新建转型/赋值初始化/using/use 细分）/`derived`（CAPTURE 推导） |
 
 ## 2. 元素覆盖（CodeElement）
 
