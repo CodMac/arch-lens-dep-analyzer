@@ -29,7 +29,7 @@ func init() {
 			Collector:      collector.New(resolver),
 			Binder:         binder.New(resolver),
 			Extractor:      extractor.New(resolver),
-			Linker:         linker.New(),
+			Linker:         linker.New(resolver),
 			NoiseFilter:    noise_filter.New(core.LevelBalanced),
 			SymbolResolver: resolver,
 			SymbolBuilder:  builder,

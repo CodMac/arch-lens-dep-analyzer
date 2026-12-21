@@ -13,13 +13,18 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	cppctx "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/context"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/symbol_resolver"
 )
 
 // Linker 实现 core.Linker。
-type Linker struct{}
+type Linker struct {
+	resolver *symbol_resolver.SymbolResolver
+}
 
 // New 创建 C/C++ Linker。
-func New() *Linker { return &Linker{} }
+func New(resolver *symbol_resolver.SymbolResolver) *Linker {
+	return &Linker{resolver: resolver}
+}
 
 // LinkHierarchy 构建 C/C++ 拓扑树并补齐 ImplLink。
 func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelation {
@@ -205,7 +210,7 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 		raw, _ := elem.Extra.Mores[constants.VariableRawType].(string)
 		// 归一化 elaborated-type 关键字：声明侧 `extern struct X v;` 与定义侧 `X v;`
 		// 的 raw_type 分别为 "struct X" / "X"，不归一化会导致签名不一致、漏配 ImplLink。
-		sig := elem.QualifiedName + "|" + normalizeVarSigType(raw)
+		sig := elem.QualifiedName + "|" + symbol_resolver.NormalizeVarSigType(raw)
 		info := index[sig]
 		if info == nil {
 			info = &varInfo{}
@@ -323,28 +328,6 @@ func isDeclarationElem(elem *model.CodeElement) bool {
 	return v
 }
 
-// normalizeVarSigType 归一化变量 ImplLink 签名中的类型文本：剥离 elaborated-type 关键字
-// （struct/class/enum/union），使 `extern struct X v;` 与 `X v;` 可配对。
-// 匿名类型（`struct { ... }`）不剥离，保留其原文用于区分。
-func normalizeVarSigType(raw string) string {
-	s := strings.TrimSpace(raw)
-	for {
-		trimmed := s
-		for _, kw := range []string{"struct ", "class ", "enum ", "union "} {
-			if strings.HasPrefix(s, kw) {
-				rest := s[len(kw):]
-				if rest != "" && rest[0] != '{' {
-					s = strings.TrimSpace(rest)
-				}
-				break
-			}
-		}
-		if s == trimmed {
-			return s
-		}
-	}
-}
-
 // implSignature 构造 ImplLink 配对签名：函数名 QN（去尾部参数列表）+ 规范化参数类型列表。
 // 参数类型以 Binder 的 parameters_with_qn 为基准（已展开 typedef/using、剥离 struct tag、
 // 数组/指针退化），再从原始文本补回 const/指针/引用限定，避免 `f(S)` 与 `f(const S&)`
@@ -361,10 +344,10 @@ func implSignature(elem *model.CodeElement) string {
 		if i < len(withQN) {
 			q = withQN[i]
 		}
-		types = append(types, canonicalParamType(p, q))
+		types = append(types, symbol_resolver.CanonicalParamType(p, q))
 	}
-	base, qual := splitTrailingQualifier(elem.QualifiedName)
-	return stripParamList(base) + "(" + strings.Join(types, ",") + ")" + qual
+	base, qual := symbol_resolver.SplitTrailingQualifier(elem.QualifiedName)
+	return symbol_resolver.StripParamList(base) + "(" + strings.Join(types, ",") + ")" + qual
 }
 
 // implLinkKeys 返回一个函数的 ImplLink 索引键集合：
@@ -380,146 +363,6 @@ func implLinkKeys(elem *model.CodeElement, sig string) []string {
 		keys = append(keys, "qn:"+qn)
 	}
 	return keys
-}
-
-// splitTrailingQualifier 把 QN 拆成「参数列表结尾部分」与「cv/ref 限定符后缀」：
-// `C::f(int) const` → (`C::f(int)`, ` const`)。
-func splitTrailingQualifier(qn string) (string, string) {
-	i := strings.LastIndex(qn, ")")
-	if i < 0 || i == len(qn)-1 {
-		return qn, ""
-	}
-	return qn[:i+1], qn[i+1:]
-}
-
-// canonicalParamType 生成参数类型的规范化文本：
-// 基类型取 WithQN（别名展开 / tag 剥离 / 指针引用数组剥离后的 QN），
-// 限定符（const/volatile/指针/引用/数组）从原始文本补回，数组按指针退化。
-func canonicalParamType(raw, withQN string) string {
-	rawType := paramTypeOnly(raw)
-	base := ""
-	if withQN != "" {
-		base = paramTypeOnly(withQN)
-	}
-	if base == "" || strings.ContainsAny(base, "*&[]()") {
-		base = helper.BaseTypeName(rawType)
-	}
-	if base == "" {
-		return rawType
-	}
-	base = canonicalPrimitive(base)
-	ptrs := strings.Count(rawType, "*") + strings.Count(rawType, "[")
-	refs := strings.Count(rawType, "&")
-	var b strings.Builder
-	if hasWord(rawType, "const") {
-		b.WriteString("const ")
-	}
-	b.WriteString(base)
-	b.WriteString(strings.Repeat("*", ptrs))
-	b.WriteString(strings.Repeat("&", refs))
-	if hasWord(rawType, "volatile") {
-		b.WriteString(" volatile")
-	}
-	return b.String()
-}
-
-// canonicalPrimitive 归一化基本类型的等价拼写：
-// `unsigned`→`unsigned int`、`signed`→`int`、`long`/`long int`→`long`、
-// `unsigned long int`→`unsigned long`、`short int`→`short` 等。
-func canonicalPrimitive(s string) string {
-	if !helper.IsPrimitive(s) {
-		return s
-	}
-	fields := strings.Fields(s)
-	has := func(w string) bool {
-		for _, f := range fields {
-			if f == w {
-				return true
-			}
-		}
-		return false
-	}
-	if len(fields) == 1 {
-		switch fields[0] {
-		case "unsigned":
-			return "unsigned int"
-		case "signed":
-			return "int"
-		}
-		return s
-	}
-	if has("void") || has("float") || has("double") || has("bool") || has("wchar_t") {
-		return s
-	}
-	longCount := 0
-	for _, f := range fields {
-		if f == "long" {
-			longCount++
-		}
-	}
-	var base string
-	switch {
-	case has("char"):
-		base = "char"
-	case has("short"):
-		base = "short"
-	case longCount >= 2:
-		base = "long long"
-	case longCount == 1:
-		base = "long"
-	default:
-		base = "int"
-	}
-	if has("unsigned") {
-		return "unsigned " + base
-	}
-	if has("signed") && base == "char" {
-		return "signed char"
-	}
-	return base
-}
-
-// hasWord 判断类型文本中是否含指定关键字 token。
-func hasWord(s, word string) bool {
-	for _, f := range strings.Fields(s) {
-		if f == word {
-			return true
-		}
-	}
-	return false
-}
-
-// stripParamList 去掉 QN 尾部的参数列表：`ns::C::f(int)` → `ns::C::f`，
-// `C::operator()()` → `C::operator()`。非函数 QN 原样返回。
-func stripParamList(qn string) string {
-	if !strings.HasSuffix(qn, ")") {
-		return qn
-	}
-	depth := 0
-	for i := len(qn) - 1; i >= 0; i-- {
-		switch qn[i] {
-		case ')':
-			depth++
-		case '(':
-			depth--
-			if depth == 0 {
-				return qn[:i]
-			}
-		}
-	}
-	return qn
-}
-
-// paramTypeOnly 从 "int x" 提取 "int"。
-func paramTypeOnly(p string) string {
-	p = helper.NormalizeTypeText(p)
-	if i := strings.LastIndexAny(p, " \t"); i > 0 {
-		candidate := strings.TrimSpace(p[i+1:])
-		if candidate != "" && !strings.ContainsAny(candidate, "*&[]<>,()") {
-			return strings.TrimSpace(p[:i])
-		}
-	}
-	return p
 }
 
 // isStaticFreeFunc 判定是否为 static 自由函数（内部链接，不参与 ImplLink 配对）。
@@ -599,7 +442,7 @@ func (l *Linker) linkOverrides(gc core.GlobalContext, defs []*core.DefinitionEnt
 			if sig == m.QualifiedName || sig == "" {
 				continue
 			}
-			for _, base := range baseChain(gc, classes, cls) {
+			for _, base := range l.baseChain(gc, classes, cls) {
 				for _, bm := range methodsByClass[base.QualifiedName] {
 					if strings.TrimPrefix(bm.QualifiedName, base.QualifiedName+"::") != sig {
 						continue
@@ -634,7 +477,7 @@ func isOverridable(e *model.CodeElement) bool {
 }
 
 // baseChain 返回类的全部祖先（含多级、多继承），按层序展开并去重。
-func baseChain(gc core.GlobalContext, classes map[string]*model.CodeElement, cls *model.CodeElement) []*model.CodeElement {
+func (l *Linker) baseChain(gc core.GlobalContext, classes map[string]*model.CodeElement, cls *model.CodeElement) []*model.CodeElement {
 	var out []*model.CodeElement
 	seen := map[string]bool{cls.QualifiedName: true}
 	queue := []*model.CodeElement{cls}
@@ -642,7 +485,7 @@ func baseChain(gc core.GlobalContext, classes map[string]*model.CodeElement, cls
 		cur := queue[0]
 		queue = queue[1:]
 		for _, name := range superClassesOf(cur) {
-			qn := resolveBaseQN(gc, cur.QualifiedName, name)
+			qn := l.resolver.ResolveBaseTypeQN(gc, cur.QualifiedName, name)
 			if qn == "" || seen[qn] {
 				continue
 			}
@@ -672,47 +515,6 @@ func superClassesOf(e *model.CodeElement) []string {
 		}
 	}
 	return nil
-}
-
-// resolveBaseQN 把基类名解析为全局类型 QN：先按当前 namespace 补全，再全局精确/短名。
-func resolveBaseQN(gc core.GlobalContext, ownerQN, base string) string {
-	// 基类名用 BaseClassName：保留嵌套基类的 `::Inner` 段（`Outer<T>::Inner`）。
-	base = helper.BaseClassName(base)
-	if base == "" {
-		return ""
-	}
-	// 相对名先按当前作用域补全（含相对限定名，如 `Holder<T>::Callback` → `st::Holder::Callback`），
-	// 再回退全局精确 QN。只对非限定名补全会漏掉嵌套基类，导致 OVERRIDE 丢失。
-	if ns := helper.PkgOf(ownerQN); ns != "" {
-		if entry, ok := gc.FindByQualifiedName(helper.BuildQN(ns, base)); ok && isTypeElem(entry.Element) {
-			return entry.Element.QualifiedName
-		}
-	}
-	if entry, ok := gc.FindByQualifiedName(base); ok && isTypeElem(entry.Element) {
-		return entry.Element.QualifiedName
-	}
-	if !strings.Contains(base, helper.QNSep) {
-		var found string
-		for _, def := range gc.FindByShortName(base) {
-			if !isTypeElem(def.Element) {
-				continue
-			}
-			if found != "" && found != def.Element.QualifiedName {
-				return "" // 歧义
-			}
-			found = def.Element.QualifiedName
-		}
-		return found
-	}
-	return ""
-}
-
-func isTypeElem(e *model.CodeElement) bool {
-	switch e.Kind {
-	case model.Class, model.Struct:
-		return true
-	}
-	return false
 }
 
 func isFunctionKind(k model.ElementKind) bool {
