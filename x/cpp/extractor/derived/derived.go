@@ -1,4 +1,6 @@
-package extractor
+// Package derived 从动作关系推导 C/C++ 的派生关系。
+// 目前实现 CAPTURE：Lambda 对作用域外局部变量的使用/赋值即闭包捕获。
+package derived
 
 import (
 	"strings"
@@ -8,7 +10,9 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
-func deriveCaptures(actionRels []*model.DependencyRelation) []*model.DependencyRelation {
+// Captures 从 Lambda 的 USE/ASSIGN 推导 CAPTURE 关系：
+// 目标为 Lambda 作用域之外的局部变量（非字段/枚举常量/外部符号）即为闭包捕获。
+func Captures(actionRels []*model.DependencyRelation) []*model.DependencyRelation {
 	var out []*model.DependencyRelation
 	seen := make(map[string]bool)
 	for _, r := range actionRels {
@@ -40,9 +44,3 @@ func deriveCaptures(actionRels []*model.DependencyRelation) []*model.DependencyR
 	}
 	return out
 }
-
-// =============================================================================
-// 结构关系
-// =============================================================================
-
-// extractHierarchy 提取 Import（#include）与 Contain 关系。

@@ -11,6 +11,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/extractor/derived"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/symbol_resolver"
 )
 
@@ -63,7 +64,7 @@ func (e *Extractor) extract(relPath string, gc core.GlobalContext, tr *profile.T
 	end()
 	rels = append(rels, actionRels...)
 	end = tr.Sub("extract.capture")
-	rels = append(rels, deriveCaptures(actionRels)...)
+	rels = append(rels, derived.Captures(actionRels)...)
 	end()
 	return rels, nil
 }
