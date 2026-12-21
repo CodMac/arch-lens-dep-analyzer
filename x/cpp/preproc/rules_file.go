@@ -1,0 +1,564 @@
+package preproc
+
+import (
+	"bytes"
+	"strings"
+)
+
+func blankAttributeObjectMacros(d *Document, cat *Catalog) {
+	pos := 0
+	inDirective := false
+	for pos < len(d.src) {
+		eol := bytes.IndexByte(d.src[pos:], '\n')
+		if eol < 0 {
+			eol = len(d.src)
+		} else {
+			eol += pos
+		}
+		line := d.src[pos:eol]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			// 预处理指令行及其续行（`\` 结尾）整体跳过，避免破坏宏体。
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
+		i := 0
+		for i < len(line) {
+			c := line[i]
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			if c == '"' || c == '\'' {
+				quote := c
+				i++
+				for i < len(line) {
+					if line[i] == '\\' {
+						i += 2
+						continue
+					}
+					if line[i] == quote {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			if isIdentChar(c) {
+				s := i
+				for i < len(line) && isIdentChar(line[i]) {
+					i++
+				}
+				name := string(line[s:i])
+				// 可见性/导出宏（API_AUI_CORE、AUI_EXPORT、ZEXPORT 等）不参与
+				// 类型模型，任意位置置空均安全（`extern API_X Type v;`）。
+				if isVisibilityMacro(name) {
+					d.Blank(pos+s, pos+i)
+					continue
+				}
+				// Qt 兼容的 emit 标记（AUI 定义为 `(*this) ^`）：去掉后
+				// `emit this->changed()` 恢复为普通调用表达式。
+				if name == "emit" || name == "Q_EMIT" {
+					// 仅作为调用前缀（`emit sig(...)`）时置空；成员名
+					// （`obj.emit()`/`Cls::emit()`）必须保留。
+					p := s - 1
+					for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+						p--
+					}
+					member := p >= 0 && (line[p] == '.' ||
+						(line[p] == '>' && p-1 >= 0 && line[p-1] == '-') ||
+						(line[p] == ':' && p-1 >= 0 && line[p-1] == ':'))
+					if !member {
+						d.Blank(pos+s, pos+i)
+						continue
+					}
+				}
+				// 访问说明符宏（`#define signals public`，`signals:`）：等长改写为
+				// 其展开体，保持 `public:` 语法（纯置空会留下悬空 `:`）。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					switch body := strings.TrimSpace(info.Body); body {
+					case "public", "private", "protected":
+						j := i
+						for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+							j++
+						}
+						if j < len(line) && line[j] == ':' {
+							for off := 0; off < len(name); off++ {
+								d.out[pos+s+off] = ' '
+							}
+							copy(d.out[pos+s:pos+i], body)
+							i = j
+							continue
+						}
+					}
+				}
+				if cat.HasRole(name, RoleAttributeObject) {
+					// 属性对象宏被当作函数式宏使用（EABase 的 `EA_NOEXCEPT(expr)`，
+					// config.h 中却是对象式空宏）：连同实参一并置空，否则残留的
+					// `(expr)` 会被解析成参数列表，给函数 QN 追加伪形参。
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if open, end, ok := callSpan(line, i); ok && open == j {
+						// `if MACRO(cond)` 且 MACRO 展开为 `constexpr`：
+						// 实参是 `if constexpr` 的条件，只置空宏名，保留 `(cond)`。
+						// 整体置空会留下没有条件的裸 `if` 与块，触发整段语法塌陷。
+						if cat.isConstexprKeywordMacro(name) && precededByIfKeyword(line, s) {
+							d.Blank(pos+s, pos+i)
+							i = end
+							continue
+						}
+						d.Blank(pos+s, pos+end)
+						i = end
+						continue
+					}
+					d.Blank(pos+s, pos+i)
+					continue
+				}
+				// defer 宏（`#define AUI_DEFER ARaiiHelper name = [&]`）后接块：
+				// 置空宏名后块成为普通复合语句，语法保持完整。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					b := strings.TrimSpace(info.Body)
+					if (strings.HasSuffix(b, "[&]") || strings.HasSuffix(b, "[=]")) && nextNonSpaceIs(d.src, pos+i, '{') {
+						d.Blank(pos+s, pos+i)
+						continue
+					}
+				}
+				// 表达式前缀宏（`#define AUI_THREADPOOL_X AThreadPool::global()*`、
+				// `#define ASSERT_OK AssertOkHelper{} +`）：展开体以二元运算符
+				// 结尾、且运算符前是调用/花括号，置空宏名后剩余部分仍是完整表达式。
+				// 限定运算符前为 `)`/`}`，避免误伤 `#define PTR T*` 这类类型宏。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					b := strings.TrimSpace(info.Body)
+					if n := len(b); n >= 2 && strings.ContainsRune("+-*/%&|^", rune(b[n-1])) {
+						p := n - 2
+						for p >= 0 && (b[p] == ' ' || b[p] == '\t') {
+							p--
+						}
+						if p >= 0 && (b[p] == ')' || b[p] == '}') {
+							d.Blank(pos+s, pos+i)
+							continue
+						}
+					}
+				}
+				// 未知语句宏前缀（如 `ASSERT_OK obj->method()`）：本文件看不到
+				// 定义时，全大写宏名后跟「标识符 + . / ->」视为语句标记，置空后
+				// 成员链仍为合法表达式语句。
+				if _, known := cat.lookup(name); !known && isMacroLikeName(name) {
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					s2 := j
+					for j < len(line) && isIdentChar(line[j]) {
+						j++
+					}
+					if j > s2 {
+						k := j
+						for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+							k++
+						}
+						if k < len(line) && (line[k] == '.' || (line[k] == '-' && k+1 < len(line) && line[k+1] == '>')) {
+							d.Blank(pos+s, pos+i)
+							continue
+						}
+					}
+				}
+				// 控制流对象宏（协程宏等）仅当其后紧跟块 `{` 时置空：
+				// 置空后块成为普通复合语句；若后接 `;` 则是语句宏，保留调用关系。
+				if cat.HasRole(name, RoleControlFlowObject) && nextNonSpaceIs(d.src, pos+i, '{') {
+					d.Blank(pos+s, pos+i)
+					continue
+				}
+				// 名字拼接宏（如 VERSIONED_NAME(x) → prefix_##x）：
+				// 保留内层标识符，置空包装宏名与括号（GAP-6）。
+				if cat.HasRole(name, RolePaste) {
+					if open, end, ok := callSpan(line, i); ok {
+						inner := strings.TrimSpace(string(line[open+1 : end-1]))
+						if isSimpleIdentifier(inner) {
+							d.Blank(pos+s, pos+open+1)
+							d.Blank(pos+end-1, pos+end)
+							i = end
+						}
+					} else if open, end, ok := callSpanAcross(d.src, pos+i); ok {
+						// 跨行宏调用：`UPB_PRIVATE(\n  name)(...)`。逐物理行扫描
+						// 找不到右括号，需在整段源码上配对。
+						inner := strings.TrimSpace(string(d.src[open+1 : end-1]))
+						if isSimpleIdentifier(inner) {
+							d.Blank(pos+s, open+1)
+							d.Blank(end-1, end)
+							i = len(line)
+						}
+					}
+					continue
+				}
+				// 默认实参宏（如 DEFAULT_COMPLETION_TOKEN(e) → = typename ...::type()）：
+				// 连同前导 `=` 一起置空，避免留下悬空默认值（GAP-12）。
+				if cat.HasRole(name, RoleDefaultValue) {
+					if _, end, ok := callSpan(line, i); ok {
+						from := s
+						k := s - 1
+						for k >= 0 && (line[k] == ' ' || line[k] == '\t') {
+							k--
+						}
+						if k >= 0 && line[k] == '=' {
+							from = k
+						}
+						d.Blank(pos+from, pos+end)
+						i = end
+					}
+					continue
+				}
+				// 类型宏作函数式转换 `TYPE(args)(expr)`（如 REBIND_ALLOC(...)(alloc)）：
+				// 置空类型宏调用后剩 `(expr)`，仍是合法表达式。
+				if cat.HasRole(name, RoleType) {
+					if _, end, ok := callSpan(line, i); ok && nextNonSpaceIs(d.src, pos+end, '(') {
+						d.Blank(pos+s, pos+end)
+						i = end
+					}
+					continue
+				}
+				// 函数式属性宏（如 GUARDED_BY(x) → __attribute__((guarded_by(x)))）：
+				// 整段调用展开后不产生语法，连同实参一并置空。
+				// 控制流宏（协程宏等）同样整段置空，其后的块成为普通复合语句。
+				// 展开体以 lambda 声明符结尾（`#define GENERATOR(T) ... + [=](auto&& yield)`）：
+				// 调用后的 `{...}` 是 lambda 体。未展开时 tree-sitter 会把它当成
+				// 函数定义/声明并吞掉后续 `}`，使外层测试函数一直延到文件尾。
+				// 等长改写为 `[]()`，保留块及其内部语句。
+				if cat.HasRole(name, RoleLambdaTail) {
+					if _, end, ok := callSpan(line, i); ok && nextNonSpaceIs(d.src, pos+end, '{') {
+						d.Blank(pos+s, pos+end)
+						copy(d.out[pos+s:], "[]()")
+						i = end
+						continue
+					}
+				}
+				attrCall := cat.HasRole(name, RoleAttributeCall)
+				cfCall := cat.HasRole(name, RoleControlFlowCall)
+				if attrCall || cfCall {
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if j < len(line) && line[j] == '(' {
+						depth, end := 0, -1
+						for k := j; k < len(line); k++ {
+							if line[k] == '(' {
+								depth++
+							} else if line[k] == ')' {
+								depth--
+								if depth == 0 {
+									end = k + 1
+									break
+								}
+							}
+						}
+						// 条件控制宏（展开体为 if/while/switch）：把宏名等长改写为
+						// 关键字，保留实参中的条件。整体置空会留下裸块并让后续
+						// `else`/`else if` 失去配对，触发整段语法塌陷。
+						if kw := cat.conditionKeyword(name); kw != "" && end > 0 &&
+							strings.TrimSpace(string(line[j+1:end-1])) != "" {
+							d.Blank(pos+s, pos+i)
+							copy(d.out[pos+s:pos+i], kw)
+							i = end
+							continue
+						}
+						// 空展开的函数式宏既可能是属性宏，也可能是「编译掉调用」的
+						// 占位宏（`#define setBinaryMode(X,Y)`）。若调用后直接跟块，
+						// 它是同名函数定义（宏定义处于另一条件分支、当前位置未生效），
+						// 不能置空，否则函数名与参数丢失、只剩无体名函数。
+						followBlock := end > 0 && nextNonSpaceIs(d.src, pos+end, '{')
+						// 后缀属性宏（`f(args) EA_NOEXCEPT_IF(pred) { body }`）：
+						// 宏名前是函数参数列表的 `)`，说明它是声明后缀而非同名函数
+						// 定义，即便后面跟块也应置空。
+						p := s - 1
+						for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+							p--
+						}
+						suffixAttr := attrCall && p >= 0 && line[p] == ')'
+						if end > 0 && ((attrCall && (!followBlock || suffixAttr)) || (cfCall && followBlock)) {
+							d.Blank(pos+s, pos+end)
+							i = end
+						} else if end < 0 && attrCall {
+							// 跨行属性宏调用：`CASABLANCA_DEPRECATED("..." \n "...")`
+							// 的右括号在后续物理行，逐行配对找不到结尾。按整段源码
+							// 配平括号后整段置空，避免属性宏残留在类型/声明前劈裂
+							// 语法（如整个 class 退化成 ERROR）。
+							if _, aend, ok := callSpanAcross(d.src, pos+i); ok && !nextNonSpaceIs(d.src, aend, '{') {
+								d.Blank(pos+s, aend)
+								i = len(line)
+							}
+						}
+					}
+				}
+				continue
+			}
+			i++
+		}
+		pos = eol + 1
+	}
+}
+
+// builtinTypeWords 是可用于判定「宏后面跟的是类型」的内置类型关键字。
+var testMacroNames = map[string]bool{
+	"TEST": true, "TEST_F": true, "TEST_P": true,
+	"TYPED_TEST": true, "TYPED_TEST_P": true,
+}
+
+// normalizeTestMacros 把 `TEST(args) {` 改写为等长的 `void <name>() {`，
+// 使测试体恢复为普通函数定义（获得函数容器与可解析 QN）。
+// `<name>` 由 args 消毒得到（非标识符字符转 `_`），超长时截断以保持等长。
+// 宏调用的实参列表允许跨行（`TYPED_TEST(Suite,\n    Name) {`），括号在整个
+// 源码中配对；改写保留原区间内的换行，避免投影合并行影响 `//` 注释与行结构。
+func normalizeTestMacros(out, src []byte) []byte {
+	pos := 0
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		line := src[pos:eol]
+		i := 0
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		s := i
+		for i < len(line) && isIdentChar(line[i]) {
+			i++
+		}
+		name := string(line[s:i])
+		if !testMacroNames[name] || i >= len(line) || line[i] != '(' {
+			pos = eol + 1
+			continue
+		}
+		open := pos + i
+		depth := 0
+		end := -1
+		for k := open; k < len(src); k++ {
+			switch src[k] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					end = k + 1
+				}
+			}
+			if end >= 0 {
+				break
+			}
+		}
+		if end < 0 {
+			pos = eol + 1
+			continue
+		}
+		j := end
+		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
+			j++
+		}
+		hasBody := j < len(src) && src[j] == '{'
+		if !hasBody && (j >= len(src) || src[j] == '\n') {
+			// `{` 可能在下一行（doctest 风格）：向后跳过空白/换行再看一个字符。
+			k := j
+			for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+				k++
+			}
+			hasBody = k < len(src) && src[k] == '{'
+		}
+		if !hasBody {
+			pos = eol + 1
+			continue
+		}
+		start := pos + s
+		repl := synthTestFuncDecl(name, string(src[open+1:end-1]), end-start)
+		if repl == "" {
+			pos = eol + 1
+			continue
+		}
+		copy(out[start:end], repl)
+		// 保留原区间内的换行（含落在合成声明内部的换行，移到声明之后），
+		// 避免投影合并行影响 `//` 注释与行结构。
+		declEnd := len(repl)
+		for declEnd > 0 && repl[declEnd-1] == ' ' {
+			declEnd--
+		}
+		insert := start + declEnd
+		for k := start; k < end; k++ {
+			if src[k] != '\n' {
+				continue
+			}
+			if k >= insert {
+				out[k] = '\n'
+				insert = k + 1
+			} else {
+				out[insert] = '\n'
+				insert++
+			}
+		}
+		pos = eol + 1
+	}
+	return out
+}
+
+// synthTestFuncDecl 生成等长的 `MACRO <name>()` 声明。
+// width 是原 `MACRO(args)` 的字节长度；无法容纳时返回 ""。
+//
+// 关键约束：Collector 从**原始源码**按 AST 节点字节区间取文本（投影等长特性），
+// 因此每个会被读取的节点都必须压在原文的真实字面上：
+//   - 函数名节点对齐到原始 args 首个标识符处（跳过前导空白），Collector 才能
+//     读到正确名字（否则 TEST_F 会读成 `F(FooSui`）；
+//   - 返回类型位置保留宏名本身，作为可识别的合成标记（语义为 void，由 Collector
+//     识别还原），避免读到错位的宏名前缀。
+//
+// name 取 args 的首个标识符（通常是测试套件名）。args 不以标识符开头
+// （如字符串实参的 TEST_CASE）时返回 ""（跳过改写）。
+func synthTestFuncDecl(macroName, args string, width int) string {
+	i := 0
+	for i < len(args) && (args[i] == ' ' || args[i] == '\t' || args[i] == '\r' || args[i] == '\n') {
+		i++
+	}
+	s := i
+	if i >= len(args) || !isIdentChar(args[i]) || (args[i] >= '0' && args[i] <= '9') {
+		return ""
+	}
+	for i < len(args) && isIdentChar(args[i]) {
+		i++
+	}
+	name := args[s:i]
+
+	// 前缀 = 宏名 + (1+前导空白) 个空格：名字恰好落在 argsStart+s。
+	prefixLen := len(macroName) + 1 + s
+	const suffix = "()"
+	if prefixLen+len(suffix)+1 > width {
+		return ""
+	}
+	if max := width - prefixLen - len(suffix); len(name) > max {
+		name = name[:max] // 截断后仍读原文该标识符的前缀，合法
+	}
+	repl := make([]byte, width)
+	for j := range repl {
+		repl[j] = ' '
+	}
+	copy(repl, macroName)
+	copy(repl[prefixLen:], name)
+	copy(repl[prefixLen+len(name):], suffix)
+	return string(repl)
+}
+
+// IsTestMacroName 报告 name 是否为 normalizeTestMacros 改写的测试框架宏名。
+// 合成函数的返回类型位保留该宏名作为标记，供 Collector 还原为 void。
+func IsTestMacroName(name string) bool { return testMacroNames[name] }
+
+// IsTypedTestMacroName 报告 name 是否为类型参数化测试宏（TYPED_TEST/TYPED_TEST_P）。
+// 这类宏的测试体里 `TypeParam` 是 fixture 的类型参数，不是外部函数/类型。
+func IsTypedTestMacroName(name string) bool {
+	return name == "TYPED_TEST" || name == "TYPED_TEST_P"
+}
+
+// standaloneMacroOcc 是「独占一行的对象式宏」出现点。
+type standaloneMacroOcc struct {
+	pos   int // 宏名起始字节
+	name  string
+	shape MacroShape
+	delta int
+}
+
+// blankStandaloneMacros 处理独占一行的对象式宏。
+//
+// 约束：Collector 按 AST 节点区间读**原始源码**取文本，宏展开体（如
+// `namespace mi {`）在原始源码对应位置并不存在，直接写出会让节点读到错位文本。
+// 因此这里只做「等长置空 + 括号平衡修复」，不写出宏体：
+//   - 普通宏（空/属性/语句体）：置空；
+//   - 开/闭宏按出现顺序配对：成对则一起置空（丢弃包装层）；
+//   - 未配对的开宏改写为 `namespace{`/`{`，未配对的闭宏改写为 `}`，
+//     保证花括号平衡、语法不因置空而破坏。
+//
+// 代价：宏打开的命名空间层级不建模（属于「宏导致的信息缺失」，可接受）。
+func blankStandaloneMacros(d *Document, cat *Catalog) {
+	var occs []standaloneMacroOcc
+	pos := 0
+	inDirective := false
+	for pos < len(d.src) {
+		eol := bytes.IndexByte(d.src[pos:], '\n')
+		if eol < 0 {
+			eol = len(d.src)
+		} else {
+			eol += pos
+		}
+		line := d.src[pos:eol]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = eol + 1
+			continue
+		}
+		if name := standaloneMacroName(line); name != "" && (cat.obj[name] || cat.fn[name]) {
+			info, ok := cat.lookup(name)
+			if ok && info.Kind == MacroFunction {
+				pos = eol + 1
+				continue
+			}
+			i := bytes.Index(line, []byte(name))
+			if i >= 0 {
+				shape, delta := ShapeEmpty, 0
+				if ok {
+					shape, delta = info.Shape, info.BraceDelta
+				}
+				occs = append(occs, standaloneMacroOcc{pos: pos + i, name: name, shape: shape, delta: delta})
+			}
+		}
+		pos = eol + 1
+	}
+	if len(occs) == 0 {
+		return
+	}
+
+	paired := make([]bool, len(occs))
+	replace := make(map[int]MacroShape)
+	var stack []int
+	for i, o := range occs {
+		switch {
+		case o.delta > 0:
+			stack = append(stack, i)
+		case o.delta < 0:
+			if len(stack) > 0 {
+				j := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				paired[i], paired[j] = true, true
+			} else {
+				replace[i] = ShapeBraceClose
+			}
+		default:
+			paired[i] = true
+		}
+	}
+	for _, j := range stack {
+		replace[j] = occs[j].shape
+	}
+
+	for i, o := range occs {
+		if paired[i] {
+			d.Blank(o.pos, o.pos+len(o.name))
+			continue
+		}
+		switch replace[i] {
+		case ShapeNamespaceOpen:
+			// 未配对的开宏必须补回一个块，否则字面 `}` 会悬空。
+			if len(o.name) >= len("namespace{") {
+				writeToken(d.out, o.pos, len(o.name), "namespace{")
+			} else {
+				writeToken(d.out, o.pos, len(o.name), "{")
+			}
+		case ShapeBraceOpen:
+			writeToken(d.out, o.pos, len(o.name), "{")
+		case ShapeBraceClose:
+			writeToken(d.out, o.pos, len(o.name), "}")
+		default:
+			d.Blank(o.pos, o.pos+len(o.name))
+		}
+	}
+}
+
+// writeToken 在 [pos, pos+width) 内写入等长 token（先置空，再复制，超出截断）。

@@ -1,0 +1,789 @@
+package preproc
+
+import (
+	"bytes"
+	"strings"
+)
+
+func (c *blankLineCtx) blankLeadingObjectMacros() {
+	i := c.pos
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] == '#' {
+		return
+	}
+	var spans [][2]int
+	for {
+		j := i
+		for j < c.eol && (c.src[j] == ' ' || c.src[j] == '\t') {
+			j++
+		}
+		s := j
+		for j < c.eol && isIdentChar(c.src[j]) {
+			j++
+		}
+		if j == s {
+			break
+		}
+		name := string(c.src[s:j])
+		// 宏可能定义在其它头文件（如 gtest-port.h），本文件看不到 #define，
+		// 故对「全大写且含下划线」的宏名同样接受。
+		if !c.cat.isObject(name) {
+			break
+		}
+		// 已知且展开体非空/非属性的对象宏是真实类型/值宏（如
+		// `#define __int64 long long`），不能当作行首可见性宏置空，
+		// 否则返回类型被抹掉（`__int64 Timer::GetTime()` → 缺 return_type）。
+		if _, known := c.cat.lookup(name); known && !c.cat.HasRole(name, RoleAttributeObject) {
+			break
+		}
+		spans = append(spans, [2]int{s, j})
+		i = j
+	}
+	if len(spans) == 0 {
+		return
+	}
+	j := i
+	for j < c.eol && (c.src[j] == ' ' || c.src[j] == '\t') {
+		j++
+	}
+	s := j
+	for j < c.eol && isIdentChar(c.src[j]) {
+		j++
+	}
+	next := string(c.src[s:j])
+	qualified := j+1 < c.eol && c.src[j] == ':' && c.src[j+1] == ':'
+	// 宏后立即是 `A::B(`（限定声明符，且没有额外类型 token）：更可能是
+	// 「未知返回类型 + 类外定义」——`ULONG_PTR WinIoCompletionPort::nextKey()`，
+	// 而不是属性宏。置空会把它误判成构造器定义并丢失返回类型。
+	if qualified {
+		k := j + 2
+		for k < c.eol && (c.src[k] == ' ' || c.src[k] == '\t') {
+			k++
+		}
+		s2 := k
+		for k < c.eol && isIdentChar(c.src[k]) {
+			k++
+		}
+		k2 := k
+		for k2 < c.eol && (c.src[k2] == ' ' || c.src[k2] == '\t') {
+			k2++
+		}
+		if k > s2 && k2 < c.eol && c.src[k2] == '(' {
+			return
+		}
+	}
+	// 自定义类型返回类型：`GTEST_API_ AssertionResult AssertionSuccess(...)`、
+	// `PUGI__FN xml_memory_page* compact_get_page(...)`、
+	// `PUGI__FN xml_attribute xml_node::append_attribute(...)`。
+	// 判据：宏之后形如「类型 + 声明符(」。
+	if !builtinTypeWords[next] && !qualified && !looksLikeDeclarator(c.src[:c.eol], s) {
+		return
+	}
+	for _, sp := range spans {
+		c.blank(sp[0], sp[1])
+	}
+}
+
+// looksLikeDeclarator 判定 line[from:] 是否形如「类型 + 声明符(」。
+// 用于识别行首注解宏之后的真实函数声明（宏 + 自定义类型 + 函数名）。
+// 只扫描到第一个 `(` / `=` / `;`，避免把 `MACRO Type var = f();` 误判为声明。
+func looksLikeDeclarator(line []byte, from int) bool {
+	i := from
+	idents := 0
+	qualified := false
+	for i < len(line) {
+		c := line[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case c == ':' && i+1 < len(line) && line[i+1] == ':':
+			qualified = true
+			i += 2
+		case c == '*' || c == '&':
+			i++
+		case c == '<':
+			depth := 0
+			for i < len(line) {
+				if line[i] == '<' {
+					depth++
+				} else if line[i] == '>' {
+					depth--
+					if depth == 0 {
+						i++
+						break
+					}
+				}
+				i++
+			}
+		case isIdentChar(c):
+			for i < len(line) && isIdentChar(line[i]) {
+				i++
+			}
+			idents++
+		case c == '(':
+			return qualified || idents >= 2
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// blankTrailingMacroAfterParen 置空函数声明符 `)` 之后的尾随对象式宏。
+//
+// 例：`PUGI__FN void f() PUGIXML_NOEXCEPT {` → 置空 PUGIXML_NOEXCEPT。
+// 未展开时 tree-sitter 会把尾随宏当作声明符的一部分，导致整个函数定义失配。
+// 仅当宏后紧跟 `{` / `;` / 行尾时处理。
+func (c *blankLineCtx) blankTrailingMacroAfterParen() {
+	line := c.src[c.pos:c.eol]
+	// 找到最后一个 `)`（声明符结束），其后只允许空白 + 宏 + 空白 + `{`/`;`/行尾。
+	close := bytes.LastIndexByte(line, ')')
+	if close < 0 {
+		return
+	}
+	i := close + 1
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') {
+		i++
+	}
+	s := i
+	for i < len(line) && isIdentChar(line[i]) {
+		i++
+	}
+	if i == s {
+		return
+	}
+	name := string(line[s:i])
+	if !c.cat.isObject(name) {
+		return
+	}
+	j := i
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t' || line[j] == '\r') {
+		j++
+	}
+	if j < len(line) && line[j] != '{' && line[j] != ';' {
+		return
+	}
+	// `size_t pg = (size_t) u_vm_page_sz;`：`)` 之前有顶层赋值号说明这是
+	// 表达式（cast 后接宏），不是声明符尾部，不能把宏当属性置空。
+	if hasTopLevelAssign(line, 0, close) {
+		return
+	}
+	c.blank(c.pos+s, c.pos+i)
+}
+
+// hasTopLevelAssign 判断 [from,to) 内括号深度 0 处是否有赋值号。
+func hasTopLevelAssign(line []byte, from, to int) bool {
+	depth := 0
+	for i := from; i < to; i++ {
+		switch line[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '=':
+			if depth != 0 {
+				continue
+			}
+			if i+1 < len(line) && line[i+1] == '=' {
+				continue
+			}
+			if i > from && strings.ContainsRune("=!<>+-*/%&|^", rune(line[i-1])) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// blankObjectMacroBeforeOperator 置空紧邻 operator 之前的对象式宏。
+//
+// 例：`bool PUGIXML_FUNCTION operator&&(...)` → `bool              operator&&(...)`。
+// 未展开时 tree-sitter 会把 `PUGIXML_FUNCTIONoperator&&` 当作函数名。
+func (c *blankLineCtx) blankObjectMacroBeforeOperator() {
+	line := c.src[c.pos:c.eol]
+	idx := bytes.Index(line, []byte("operator"))
+	if idx < 0 {
+		return
+	}
+	j := idx
+	for j > 0 && (line[j-1] == ' ' || line[j-1] == '\t') {
+		j--
+	}
+	end := j
+	for j > 0 && isIdentChar(line[j-1]) {
+		j--
+	}
+	if j == end {
+		return
+	}
+	name := string(line[j:end])
+	if !c.cat.isObject(name) {
+		return
+	}
+	// 项目级宏并集里可能存在真实类型/值宏（如 sqlite3.c 的
+	// `#define float sqlite_int64`），它们不是属性宏，不能置空——
+	// 否则 `float operator()(...)` 的返回类型被抹掉。
+	if _, known := c.cat.lookup(name); known && !c.cat.HasRole(name, RoleAttributeObject) {
+		return
+	}
+	c.blank(c.pos+j, c.pos+end)
+}
+
+// blankQualifiedFunctionMacro 置空「限定符 + 函数式宏」的返回类型宏。
+//
+// 例：`static GTEST_ADD_REF_(GTEST_TUPLE_ELEMENT_(0, Tuple))`
+//
+//	→ `static`（宏及其实参置空），下一行的 `Field(...)` 恢复正常解析。
+func (c *blankLineCtx) blankQualifiedFunctionMacro() {
+	i := c.pos
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] == '#' {
+		return
+	}
+	s := i
+	for i < c.eol && isIdentChar(c.src[i]) {
+		i++
+	}
+	if !declQualifierWords[string(c.src[s:i])] {
+		return
+	}
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	s = i
+	for i < c.eol && isIdentChar(c.src[i]) {
+		i++
+	}
+	name := string(c.src[s:i])
+	// 只接受形如返回类型宏的全大写名（GTEST_ADD_REF_ 等）。混合大小写的
+	// 函数式宏可能是与构造函数同名的守卫宏（如 `#define MutexLockGuard(x)`，
+	// 定义在类之后，但项目级宏并集会让它在构造函数处可见），把
+	// `explicit MutexLockGuard(...)` 误当返回类型宏会抹掉构造函数声明符。
+	if !isMacroLikeName(name) {
+		return
+	}
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] != '(' {
+		return
+	}
+	// 匹配实参右括号，允许跨行（返回类型宏的实参常折行）。
+	depth := 0
+	end := -1
+	for k := i; k < len(c.src) && k-i <= 4096; k++ {
+		switch c.src[k] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = k + 1
+			}
+		}
+		if end >= 0 {
+			break
+		}
+	}
+	if end < 0 {
+		return
+	}
+	// 返回类型/类型宏：保留宏名作类型，仅置空实参，使后续声明符正常解析。
+	// 未登记的全大写宏也按此处理（如 `static CK_LIST_HEAD(a,b)` 紧跟变量名），
+	// 否则宏名连同实参被置空会使声明丢失类型、变量退化为 ERROR。
+	_, knownMacro := c.cat.lookup(name)
+	if c.cat.HasRole(name, RoleType) || (!knownMacro && isAllCapsName(name)) {
+		k := end
+		for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
+			k++
+		}
+		if k < len(c.src) && isIdentChar(c.src[k]) {
+			// 跨行且实参含类型标签（`static CK_STACK_CONTAINER(struct T, ...)`）：
+			// 展开后是独立声明，保留宏名会与后续返回类型粘连，整段置空。
+			if end > c.eol && macroArgsContainTypeTag(c.src, i+1, end-1) {
+				c.blank(s, end)
+				return
+			}
+			c.blank(i, end)
+			return
+		}
+	}
+	if end > c.eol {
+		return
+	}
+	c.blank(s, end)
+}
+
+// blankStandaloneFunctionMacro 置空「整行只有一个函数式宏调用」的宏名与实参。
+//
+// 例（类体内）：
+//
+//	GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)
+//
+// 未展开时 tree-sitter 会把该调用当错误声明，导致类体大括号失配、后续成员
+// 被吞进类内。置空后仅剩空行，语法恢复。分号与行尾注释保留。
+func (c *blankLineCtx) blankStandaloneFunctionMacro() {
+	i := c.pos
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] == '#' {
+		return
+	}
+	s := i
+	for i < c.eol && isIdentChar(c.src[i]) {
+		i++
+	}
+	name := string(c.src[s:i])
+	if !c.cat.isFunction(name) && !isMacroLikeName(name) {
+		return
+	}
+	// 宏名与左括号之间允许空白（`JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (X)`）。
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] != '(' {
+		return
+	}
+	// 匹配实参右括号，允许跨行（宏实参常折行）。限制扫描长度避免病态输入。
+	depth := 0
+	end := -1
+	for k := i; k < len(c.src) && k-i <= 4096; k++ {
+		switch c.src[k] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = k + 1
+			}
+		}
+		if end >= 0 {
+			break
+		}
+	}
+	if end < 0 {
+		return
+	}
+	multiline := end > c.eol
+	// 首个实参是控制流语句（`EXPECT_THROW(for (...) {...}, E)`）：未展开时
+	// tree-sitter 会把 for 误当声明并吞掉后续 `}`，使外层函数体一直延到文件尾。
+	// 置空宏名/左括号与首实参之后的剩余实参，保留控制流语句本身。
+	if blankControlFlowMacroFirstArg(c.out, s, i, end) {
+		return
+	}
+	// 返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE(...) 后跟函数名）：
+	// 保留宏名作返回类型，仅置空实参，使下一行的函数名正常解析（GAP-5）。
+	if c.cat.HasRole(name, RoleType) {
+		k := end
+		for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
+			k++
+		}
+		if k < len(c.src) && isIdentChar(c.src[k]) {
+			c.blank(i, end)
+			return
+		}
+	}
+	// 实参之后（以右括号所在行为界）：
+	//   - 行尾/注释：属性/告警注解宏，置空；
+	//   - 分号：声明式宏（展开为 struct/typedef/静态常量等）置空并保留分号；
+	//     语句式宏（如 TEST_ASSERT_*(...)）保留，以维持调用关系。
+	restEOL := bytes.IndexByte(c.src[end:], '\n')
+	if restEOL < 0 {
+		restEOL = len(c.src)
+	} else {
+		restEOL += end
+	}
+	j := end
+	for j < restEOL && (c.src[j] == ' ' || c.src[j] == '\t' || c.src[j] == '\r') {
+		j++
+	}
+	if j < restEOL {
+		isComment := c.src[j] == '/' && j+1 < restEOL && (c.src[j+1] == '/' || c.src[j+1] == '*')
+		if !isComment && !(c.src[j] == ';' && c.cat.HasRole(name, RoleDeclLike)) {
+			return
+		}
+	} else if multiline && !c.cat.HasRole(name, RoleDeclLike) {
+		// 跨行且非声明式：多为返回类型宏（如 BOOST_ASIO_INITFN_AUTO_RESULT_TYPE），
+		// 置空会丢失返回类型，保留。但实参里出现 struct/class/union/enum 类型标签
+		// 时（`CK_STACK_CONTAINER(struct X, st, cb)`），tree-sitter 会把类型标签
+		// 当作声明并吞掉后续返回类型，使下一个函数名退化为 `void`；这类宏展开后
+		// 是独立声明，整段置空。
+		if !macroArgsContainTypeTag(c.src, i+1, end-1) {
+			return
+		}
+	}
+	// 形如 `NAME(...)` 且行尾结束，但下一非空白字符是 `:`（构造器成员初始化
+	// 列表）时，它是声明符而非独立宏调用——名称恰好全大写含下划线
+	// （如 EXTENDED_OVERLAPPED）也不能置空，否则声明符被抹掉，后续 `:` 成为
+	// 悬空 ERROR。只认 `:`：紧跟 `{` 的独立宏调用（如 TEST(...) 后接块）仍需
+	// 置空以保留块结构。
+	if j >= restEOL {
+		k := end
+		for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
+			k++
+		}
+		if k < len(c.src) && c.src[k] == ':' {
+			return
+		}
+	}
+	// 宏调用后接成员访问（`ABSL_FLAG(...)\n    .OnUpdate(...)`）：它是表达式
+	// 链的一部分，不是独立声明式宏语句，置空会让 `.OnUpdate` 成为悬空 ERROR。
+	k := end
+	for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
+		k++
+	}
+	if k < len(c.src) && (c.src[k] == '.' || (c.src[k] == '-' && k+1 < len(c.src) && c.src[k+1] == '>')) {
+		return
+	}
+	c.blank(s, end)
+}
+
+// macroArgsContainTypeTag 判断宏实参区间内是否出现 struct/class/union/enum 类型标签。
+func macroArgsContainTypeTag(src []byte, start, end int) bool {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(src) {
+		end = len(src)
+	}
+	for i := start; i < end; {
+		if !isIdentStartByte(src[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < end && isIdentChar(src[i]) {
+			i++
+		}
+		switch string(src[s:i]) {
+		case "struct", "class", "union", "enum":
+			return true
+		}
+	}
+	return false
+}
+
+// blankDeclarationTypeMacroArgs 置空「声明位置的类型宏」实参，保留宏名作类型。
+//
+// 例：
+//
+//	CK_LIST_ENTRY(ph_thread) pool_ent;            → CK_LIST_ENTRY            pool_ent;
+//	typedef PH_STAILQ_HEAD(a, b)                  → typedef PH_STAILQ_HEAD
+//	  affine_list_t;                                   affine_list_t;
+//
+// 未展开时 tree-sitter 会把宏实参里的首个标识符当成声明符名（字段名错成
+// `ph_thread`），或把整个 typedef 退化为 ERROR 导致别名元素丢失。
+// 仅当宏调用后（可跨行）紧跟「标识符 + `; , [ ) =`」时处理，避免误伤
+// 表达式中的普通函数调用。
+// rewriteGuardMacroToIf 把行首、展开体以 `if` 开头的已知函数式宏等长改写为 `if`。
+//
+// 例：`dbg_ifb (cond) return;` → `if      (cond) return;`
+// 这类守卫宏被当作语句前缀使用；保留条件表达式与后续语句，避免调用语法错误。
+func (c *blankLineCtx) rewriteGuardMacroToIf() {
+	i := c.pos
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i >= c.eol || c.src[i] == '#' {
+		return
+	}
+	s := i
+	for i < c.eol && isIdentChar(c.src[i]) {
+		i++
+	}
+	if !c.cat.HasRole(string(c.src[s:i]), RoleGuard) {
+		return
+	}
+	j := i
+	for j < c.eol && (c.src[j] == ' ' || c.src[j] == '\t') {
+		j++
+	}
+	if j >= c.eol || c.src[j] != '(' {
+		return
+	}
+	c.blank(s, i)
+	copy(c.out[s:], []byte("if"))
+}
+
+func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
+	for i := c.pos; i < c.eol; {
+		if !isIdentStartByte(c.src[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < c.eol && isIdentChar(c.src[i]) {
+			i++
+		}
+		name := string(c.src[s:i])
+		if !isAllCapsName(name) {
+			continue
+		}
+		// 前一个非空白字符为 `=`/`.`/`->` 时是初始化器或成员调用，不是声明类型。
+		p := s - 1
+		for p >= c.pos && (c.src[p] == ' ' || c.src[p] == '\t') {
+			p--
+		}
+		if p >= c.pos && (c.src[p] == '=' || c.src[p] == '.' || c.src[p] == '>') {
+			continue
+		}
+		j := i
+		for j < c.eol && (c.src[j] == ' ' || c.src[j] == '\t') {
+			j++
+		}
+		if j >= c.eol || c.src[j] != '(' {
+			continue
+		}
+		close := macroMatchParen(c.src, j)
+		if close < 0 {
+			continue
+		}
+		k := close + 1
+		for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
+			k++
+		}
+		// 指针声明符：`LIST_HEAD(a, b) *hmap;`（宏名即类型，`*` 属于声明符）。
+		if k < len(c.src) && c.src[k] == '*' {
+			k++
+			for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t') {
+				k++
+			}
+		}
+		if k >= len(c.src) || !isIdentStartByte(c.src[k]) {
+			continue
+		}
+		for k < len(c.src) && isIdentChar(c.src[k]) {
+			k++
+		}
+		for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t') {
+			k++
+		}
+		if k >= len(c.src) {
+			continue
+		}
+		switch c.src[k] {
+		case ';', ',', '[', ')', '=':
+			c.blank(j, close+1)
+		}
+	}
+}
+
+// blankTrailingAttributeMacro 置空声明符末尾的对象式属性宏。
+//
+// 例：`uint32_t seqno CK_CC_CACHELINE;` → `uint32_t seqno               ;`
+// 未展开时 tree-sitter 会把尾随宏解析成声明的一部分并使整个成员退化为 ERROR，
+// Collector 因而丢失该字段/变量。
+func (c *blankLineCtx) blankTrailingAttributeMacro() {
+	// typedef 行尾的标识符是别名（`typedef LIST_HEAD(...) TD;` 的 TD），
+	// 不是属性宏；跳过以免别名被抹掉、typedef 退化为 MISSING type_identifier。
+	i := c.pos
+	for i < c.eol && (c.src[i] == ' ' || c.src[i] == '\t') {
+		i++
+	}
+	if i+7 <= c.eol && string(c.src[i:i+7]) == "typedef" {
+		return
+	}
+	end := c.eol
+	for end > c.pos && (c.src[end-1] == ' ' || c.src[end-1] == '\t' || c.src[end-1] == '\r') {
+		end--
+	}
+	for end > c.pos && (c.src[end-1] == ';' || c.src[end-1] == ',') {
+		e := end - 2
+		for e > c.pos && (c.src[e] == ' ' || c.src[e] == '\t') {
+			e--
+		}
+		idEnd := e + 1
+		for e >= c.pos && isIdentChar(c.src[e]) {
+			e--
+		}
+		idStart := e + 1
+		if idStart >= idEnd {
+			return
+		}
+		name := string(c.src[idStart:idEnd])
+		if !isAllCapsName(name) {
+			return
+		}
+		if _, known := c.cat.lookup(name); known && !c.cat.HasRole(name, RoleAttributeObject) {
+			return
+		}
+		p := idStart - 1
+		for p >= c.pos && (c.src[p] == ' ' || c.src[p] == '\t') {
+			p--
+		}
+		// 前一个 token 必须是已完成的声明符（标识符 / 数组 `]` / 函数 `)`）。
+		// 不能接受 `*`：`typedef int *PTI3;` 里的全大写别名不是属性宏。
+		if p < c.pos || !(isIdentChar(c.src[p]) || c.src[p] == ']' || c.src[p] == ')') {
+			return
+		}
+		// `return __FUNCTION__;` 这类语句尾不是声明，前一个词是语句关键字。
+		q := p
+		for q >= c.pos && isIdentChar(c.src[q]) {
+			q--
+		}
+		if statementKeyword[string(c.src[q+1:p+1])] {
+			return
+		}
+		// 前一个 token 是 `)` 时，若它闭合的是全大写宏调用，紧随其后的标识符
+		// 是声明名/别名（`typedef LIST_HEAD(, T) TD;` 的 TD），不是属性宏。
+		if c.src[p] == ')' {
+			depth := 0
+			r := p
+			for ; r >= c.pos; r-- {
+				if c.src[r] == ')' {
+					depth++
+				} else if c.src[r] == '(' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			if r > c.pos {
+				e := r - 1
+				for e >= c.pos && (c.src[e] == ' ' || c.src[e] == '\t') {
+					e--
+				}
+				w := e + 1
+				for e >= c.pos && isIdentChar(c.src[e]) {
+					e--
+				}
+				if w > e+1 && isAllCapsName(string(c.src[e+1:w])) {
+					return
+				}
+			}
+		}
+		c.blank(idStart, idEnd)
+		end = idStart
+	}
+}
+
+// statementKeyword 是语句前导关键字：其后的全大写标识符是表达式（如
+// `return __FUNCTION__`），不是声明符尾部的属性宏。
+var statementKeyword = map[string]bool{
+	"return": true, "case": true, "sizeof": true, "goto": true,
+	"throw": true, "co_return": true, "co_yield": true, "co_await": true,
+	"delete": true, "new": true, "else": true, "do": true,
+	"if": true, "while": true, "switch": true, "for": true,
+}
+
+// blankInitializerMacroCall 把初始化器中的全大写对象构造宏替换为 `0`。
+//
+// 例：`static HEAD(...) v = CK_LIST_HEAD_INITIALIZER(v);`
+// tree-sitter 把宏调用当成声明符，导致真实变量丢失、宏名被误注册为函数。
+// 置为 `= 0` 只影响解析，宏展开语义本就不建模。
+func (c *blankLineCtx) blankInitializerMacroCall() {
+	for i := c.pos; i < c.eol; i++ {
+		if c.src[i] != '=' {
+			continue
+		}
+		j := i + 1
+		for j < c.eol && (c.src[j] == ' ' || c.src[j] == '\t') {
+			j++
+		}
+		s := j
+		for j < c.eol && isIdentChar(c.src[j]) {
+			j++
+		}
+		name := string(c.src[s:j])
+		if !isAllCapsName(name) {
+			continue
+		}
+		if _, known := c.cat.lookup(name); known && !c.cat.HasRole(name, RoleAttributeObject) {
+			continue
+		}
+		k := j
+		for k < c.eol && (c.src[k] == ' ' || c.src[k] == '\t') {
+			k++
+		}
+		if k >= c.eol || c.src[k] != '(' {
+			continue
+		}
+		close := macroMatchParen(c.src, k)
+		if close < 0 {
+			continue
+		}
+		t := close + 1
+		for t < len(c.src) && (c.src[t] == ' ' || c.src[t] == '\t' || c.src[t] == '\r') {
+			t++
+		}
+		if t < len(c.src) && c.src[t] != '\n' && c.src[t] != ';' && c.src[t] != ',' {
+			continue
+		}
+		c.blank(s, close+1)
+		c.out[s] = '0'
+		i = close
+	}
+}
+
+// blankControlFlowMacroFirstArg 处理「首个实参是控制流语句」的独立宏调用。
+//
+// 典型来源是 gtest 的 `EXPECT_THROW(for (...) { ... }, std::length_error);`：
+// 宏不展开时 tree-sitter 会把 `for` 当声明符解析，错误恢复会让外层函数体
+// 越过本应闭合的 `}` 一直吞到文件尾，后续 TEST/namespace 全部错挂其下。
+// 该形态无法在未展开的前提下按原样解析，这里退化为保留控制流语句本身：
+// 置空宏名及左括号（`MACRO(`）与首实参之后的剩余实参，得到合法的
+// `for (...) { ... };`。仅处理首实参确为带块控制流语句的形态，其余不动。
+func blankControlFlowMacroFirstArg(out []byte, nameStart, open, end int) bool {
+	a := macroSkipSpace(out, open+1)
+	kw := ""
+	for _, w := range []string{"for", "while", "switch", "if", "try", "do"} {
+		if macroWordAt(out, a, w) != 0 {
+			kw = w
+			break
+		}
+	}
+	if kw == "" {
+		return false
+	}
+	p := macroSkipSpace(out, a+len(kw))
+	if kw == "do" || kw == "try" {
+		if p >= len(out) || out[p] != '{' {
+			return false
+		}
+	} else {
+		if p >= len(out) || out[p] != '(' {
+			return false
+		}
+		closeParen := macroMatchParen(out, p)
+		if closeParen < 0 {
+			return false
+		}
+		p = macroSkipSpace(out, closeParen+1)
+		if p >= len(out) || out[p] != '{' {
+			return false
+		}
+	}
+	closeBrace := matchBraceForward(out, p)
+	if closeBrace < 0 || closeBrace >= end {
+		return false
+	}
+	// if 的 else 块仍属首实参，一并保留。
+	if kw == "if" {
+		if t := macroSkipSpace(out, closeBrace+1); macroWordAt(out, t, "else") != 0 {
+			t = macroSkipSpace(out, t+len("else"))
+			if t < len(out) && out[t] == '{' {
+				if c := matchBraceForward(out, t); c >= 0 {
+					closeBrace = c
+				}
+			}
+		}
+	}
+	t := macroSkipSpace(out, closeBrace+1)
+	if t >= end || (out[t] != ',' && out[t] != ')') {
+		return false
+	}
+	blankRange(out, nameStart, a)
+	blankRange(out, closeBrace+1, end)
+	return true
+}
+
+// matchBraceForward 返回与 open 处 '{' 配对的 '}' 下标（-1 表示无）。
