@@ -569,11 +569,15 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 		blankLeadingObjectMacros(out, src, pos, eol, table)
 		// 3) 限定符 + 函数式宏（返回类型宏，GTEST_ADD_REF_(...)）。
 		blankQualifiedFunctionMacro(out, src, pos, eol, table)
-		// 4) 整行只有一个函数式宏调用：语句宏（GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)）。
+		// 4) 语句位置的守卫宏（`dbg_ifb (cond) return;` / `dbg_ifb (cond) {`）：
+		//    展开体以 if 开头时等长改写为 if，保留条件表达式。必须先于
+		//    「整行只有一个函数式宏调用」处理，否则条件会被当作独立语句宏置空。
+		rewriteGuardMacroToIf(out, src, pos, eol, table)
+		// 5) 整行只有一个函数式宏调用：语句宏（GTEST_DISABLE_MSC_WARNINGS_PUSH_(4180)）。
 		blankStandaloneFunctionMacro(out, src, pos, eol, table)
-		// 5) 紧邻 operator 之前的对象式宏（PUGIXML_FUNCTION operator&&）。
+		// 6) 紧邻 operator 之前的对象式宏（PUGIXML_FUNCTION operator&&）。
 		blankObjectMacroBeforeOperator(out, src, pos, eol, table)
-		// 6) 函数声明符之后的尾随宏（`f(...) PUGIXML_NOEXCEPT {`）。
+		// 7) 函数声明符之后的尾随宏（`f(...) PUGIXML_NOEXCEPT {`）。
 		blankTrailingMacroAfterParen(out, src, pos, eol, table)
 		// 7) 声明位置的类型宏（`CK_LIST_ENTRY(T) field;` / `typedef HEAD(...) name;`）：
 		//    置空宏实参、保留宏名作类型，避免把宏首参当成元素名。
@@ -744,6 +748,31 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				i++
 				continue
 			}
+			if c == ',' {
+				// 预处理允许宏调用末参为空（`nop_return_if(x, )`），但语法
+				// 不接受调用实参表尾逗号；置空逗号等价为省略空实参。
+				// 空实参后可能跟块注释（`, /* nothing */)`），一并跳过。
+				j := i + 1
+				for {
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if j+1 < len(line) && line[j] == '/' && line[j+1] == '*' {
+						if rel := bytes.Index(line[j+2:], []byte("*/")); rel >= 0 {
+							j = j + 2 + rel + 2
+							continue
+						}
+					}
+					break
+				}
+				if j < len(line) && line[j] == ')' {
+					blankRange(out, pos+i, pos+i+1)
+					i = j
+					continue
+				}
+				i++
+				continue
+			}
 			if !isIdentChar(c) {
 				i++
 				continue
@@ -778,6 +807,10 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				// 数值型预定义宏，等长改写为 `0` 以参与字符串拼接/表达式。
 				blankRange(out, pos+s, pos+i)
 				out[pos+s] = '0'
+			case "_Complex", "_Imaginary":
+				// C 复数类型说明符，tree-sitter-cpp 不识别；置空后退化为
+				// 底层实浮点类型（`float _Complex` → `float`），元素不再丢失。
+				blankRange(out, pos+s, pos+i)
 			case "__restrict", "__restrict__",
 				"__stdcall", "__cdecl", "__fastcall", "__thiscall", "__vectorcall",
 				"_stdcall", "_cdecl", "_fastcall":
@@ -1488,6 +1521,19 @@ func (t *macroTable) controlFlowBody(body string, visiting map[string]bool) bool
 
 // isTypeMacro 判定函数式宏展开后是否为类型（返回类型宏，如
 // BOOST_ASIO_INITFN_AUTO_RESULT_TYPE → ... → typename async_result<...>::return_type）。
+// expandsToIf 判定函数式宏的展开体是否以 `if` 语句开头（守卫宏）。
+func (t *macroTable) expandsToIf(name string) bool {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return false
+	}
+	b := strings.TrimSpace(info.Body)
+	if !strings.HasPrefix(b, "if") {
+		return false
+	}
+	return len(b) == 2 || !isIdentChar(b[2])
+}
+
 func (t *macroTable) isTypeMacro(name string) bool {
 	return t.typeMacroBody(name, make(map[string]bool))
 }
@@ -2138,7 +2184,39 @@ func blankTrailingMacroAfterParen(out, src []byte, pos, eol int, table *macroTab
 	if j < len(line) && line[j] != '{' && line[j] != ';' {
 		return
 	}
+	// `size_t pg = (size_t) u_vm_page_sz;`：`)` 之前有顶层赋值号说明这是
+	// 表达式（cast 后接宏），不是声明符尾部，不能把宏当属性置空。
+	if hasTopLevelAssign(line, 0, close) {
+		return
+	}
 	blankRange(out, pos+s, pos+i)
+}
+
+// hasTopLevelAssign 判断 [from,to) 内括号深度 0 处是否有赋值号。
+func hasTopLevelAssign(line []byte, from, to int) bool {
+	depth := 0
+	for i := from; i < to; i++ {
+		switch line[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '=':
+			if depth != 0 {
+				continue
+			}
+			if i+1 < len(line) && line[i+1] == '=' {
+				continue
+			}
+			if i > from && strings.ContainsRune("=!<>+-*/%&|^", rune(line[i-1])) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // blankObjectMacroBeforeOperator 置空紧邻 operator 之前的对象式宏。
@@ -2424,6 +2502,36 @@ func macroArgsContainTypeTag(src []byte, start, end int) bool {
 // `ph_thread`），或把整个 typedef 退化为 ERROR 导致别名元素丢失。
 // 仅当宏调用后（可跨行）紧跟「标识符 + `; , [ ) =`」时处理，避免误伤
 // 表达式中的普通函数调用。
+// rewriteGuardMacroToIf 把行首、展开体以 `if` 开头的已知函数式宏等长改写为 `if`。
+//
+// 例：`dbg_ifb (cond) return;` → `if      (cond) return;`
+// 这类守卫宏被当作语句前缀使用；保留条件表达式与后续语句，避免调用语法错误。
+func rewriteGuardMacroToIf(out, src []byte, pos, eol int, table *macroTable) {
+	i := pos
+	for i < eol && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	if i >= eol || src[i] == '#' {
+		return
+	}
+	s := i
+	for i < eol && isIdentChar(src[i]) {
+		i++
+	}
+	if !table.expandsToIf(string(src[s:i])) {
+		return
+	}
+	j := i
+	for j < eol && (src[j] == ' ' || src[j] == '\t') {
+		j++
+	}
+	if j >= eol || src[j] != '(' {
+		return
+	}
+	blankRange(out, s, i)
+	copy(out[s:], []byte("if"))
+}
+
 func blankDeclarationTypeMacroArgs(out, src []byte, pos, eol int, table *macroTable) {
 	for i := pos; i < eol; {
 		if !isIdentStartByte(src[i]) {
@@ -2461,6 +2569,13 @@ func blankDeclarationTypeMacroArgs(out, src []byte, pos, eol int, table *macroTa
 		for k < len(src) && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
 			k++
 		}
+		// 指针声明符：`LIST_HEAD(a, b) *hmap;`（宏名即类型，`*` 属于声明符）。
+		if k < len(src) && src[k] == '*' {
+			k++
+			for k < len(src) && (src[k] == ' ' || src[k] == '\t') {
+				k++
+			}
+		}
 		if k >= len(src) || !isIdentStartByte(src[k]) {
 			continue
 		}
@@ -2486,6 +2601,15 @@ func blankDeclarationTypeMacroArgs(out, src []byte, pos, eol int, table *macroTa
 // 未展开时 tree-sitter 会把尾随宏解析成声明的一部分并使整个成员退化为 ERROR，
 // Collector 因而丢失该字段/变量。
 func blankTrailingAttributeMacro(out, src []byte, pos, eol int, table *macroTable) {
+	// typedef 行尾的标识符是别名（`typedef LIST_HEAD(...) TD;` 的 TD），
+	// 不是属性宏；跳过以免别名被抹掉、typedef 退化为 MISSING type_identifier。
+	i := pos
+	for i < eol && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	if i+7 <= eol && string(src[i:i+7]) == "typedef" {
+		return
+	}
 	end := eol
 	for end > pos && (src[end-1] == ' ' || src[end-1] == '\t' || src[end-1] == '\r') {
 		end--
@@ -2526,6 +2650,35 @@ func blankTrailingAttributeMacro(out, src []byte, pos, eol int, table *macroTabl
 		}
 		if statementKeyword[string(src[q+1:p+1])] {
 			return
+		}
+		// 前一个 token 是 `)` 时，若它闭合的是全大写宏调用，紧随其后的标识符
+		// 是声明名/别名（`typedef LIST_HEAD(, T) TD;` 的 TD），不是属性宏。
+		if src[p] == ')' {
+			depth := 0
+			r := p
+			for ; r >= pos; r-- {
+				if src[r] == ')' {
+					depth++
+				} else if src[r] == '(' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			if r > pos {
+				e := r - 1
+				for e >= pos && (src[e] == ' ' || src[e] == '\t') {
+					e--
+				}
+				w := e + 1
+				for e >= pos && isIdentChar(src[e]) {
+					e--
+				}
+				if w > e+1 && isAllCapsName(string(src[e+1:w])) {
+					return
+				}
+			}
 		}
 		blankRange(out, idStart, idEnd)
 		end = idStart

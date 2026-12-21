@@ -623,3 +623,40 @@ func TestCollectorCUnixAttributeTypeMacros(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectorCQueueGuardMacros 回归：BSD 队列宏 + carpal 守卫宏 + C 复数类型
+// 不展开时必须保留真实元素，且不产生语法错误。
+//   - `LIST_HEAD(a,b) *hmap;`       → FIELD hmap
+//   - `TAILQ_ENTRY(T) next;`        → FIELD next
+//   - `typedef LIST_HEAD(, T) TD;`  → TYPE TD（别名不能被当尾随属性宏）
+//   - `dbg_ifb (x) return;` / `dbg_ifb (x) {` → 守卫宏改写为 if，函数体完整
+//   - `nop_return_if(x, )`          → 尾部空实参逗号不破坏语法
+//   - `float _Complex v;`           → FIELD v（类型退化为 float）
+//   - `(size_t) u_vm_page_sz`       → 表达式中的对象宏不被置空
+func TestCollectorCQueueGuardMacros(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/c_queue_guard_macros")
+
+	assertNoParseError(t, sf)
+
+	if findQN(fc, "hmap_s::hmap", model.Field) == nil {
+		t.Errorf("FIELD hmap_s::hmap missing (LIST_HEAD pointer declarator)")
+	}
+	if findQN(fc, "hmap_s::next", model.Field) == nil {
+		t.Errorf("FIELD hmap_s::next missing (TAILQ_ENTRY macro)")
+	}
+	if findQN(fc, "TD", model.Type) == nil {
+		t.Errorf("TYPE TD missing (typedef alias blanked as attribute macro)")
+	}
+	if findQN(fc, "guard(int)", model.Function) == nil {
+		t.Errorf("FUNCTION guard(int) missing (guard macro corrupted body)")
+	}
+	if findQN(fc, "complex_s::v", model.Field) == nil {
+		t.Errorf("FIELD complex_s::v missing (_Complex keyword not normalized)")
+	}
+	if findQN(fc, "after_all()", model.Function) == nil {
+		t.Errorf("FUNCTION after_all() missing")
+	}
+	if findQN(fc, "after_all()::pg", model.Variable) == nil {
+		t.Errorf("VARIABLE after_all()::pg missing (object macro blanked in cast expression)")
+	}
+}
