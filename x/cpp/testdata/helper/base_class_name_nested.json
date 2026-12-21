@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"raw": "Base", "want": "Base"},
+    {"raw": "Params<Dtype>", "want": "Params"},
+    {"raw": "Holder<int>::Callback", "want": "Holder::Callback"},
+    {"raw": "Outer<T>::Inner<U>", "want": "Outer::Inner"},
+    {"raw": "Solver<Dtype>::Callback", "want": "Solver::Callback"}
+  ]
+}

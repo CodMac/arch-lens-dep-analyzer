@@ -1,0 +1,8 @@
+{
+  "cases": [
+    {"name": "EA_CPP14_CONSTEXPR", "input": "EA_CPP14_CONSTEXPR void g();\n"},
+    {"name": "EA_CPP17_CONSTEXPR", "input": "EA_CPP17_CONSTEXPR void g();\n"},
+    {"name": "EA_FORCE_INLINE", "input": "EA_FORCE_INLINE void g();\n"},
+    {"name": "EA_NO_INLINE", "input": "EA_NO_INLINE void g();\n"}
+  ]
+}

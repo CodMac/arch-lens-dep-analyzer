@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {
+      "decl": "bool(*)( // 说明\n const int&, char* p)",
+      "sig": "bool(const int&,char*)",
+      "params": "(const int&,char*)"
+    },
+    {
+      "decl": "void (*)(/* a */ int, /* b */ char*)",
+      "sig": "void(int,char*)",
+      "params": "(int,char*)"
+    }
+  ],
+  "forbidden": ["//", "/*", "说明"]
+}

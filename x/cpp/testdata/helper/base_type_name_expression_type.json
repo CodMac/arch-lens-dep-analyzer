@@ -1,0 +1,16 @@
+{
+  "expression_types": [
+    "decltype(x)",
+    "const decltype(x)&",
+    "typename decltype(op())::type",
+    "declval<T>()",
+    "typeof(x)"
+  ],
+  "qualified_types": [
+    {"raw": "::std::string", "want": "std::string"},
+    {"raw": "const ::std::string&", "want": "std::string"},
+    {"raw": "::std::vector<int>", "want": "std::vector"},
+    {"raw": "volatile ::std::wstring *", "want": "std::wstring"}
+  ],
+  "normal_type": {"raw": "const std::vector<int>&", "want": "std::vector"}
+}

@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {
+      "raw": "std::enable_if_t<(std::tuple_size_v<T> >= 0), std::piecewise_construct_t>",
+      "want": "std::enable_if_t"
+    },
+    {
+      "raw": "std::enable_if_t<(N >= 0), int>*",
+      "want": "std::enable_if_t*"
+    }
+  ]
+}

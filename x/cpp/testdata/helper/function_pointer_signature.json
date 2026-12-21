@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"decl": "void (*)(int)", "sig": "void(int)", "params": "(int)"},
+    {"decl": "void (CJSON_CDECL *)(void *pointer)", "sig": "void(void*)", "params": "(void*)"},
+    {"decl": "void*(CJSON_CDECL *)(size_t size)", "sig": "void*(size_t)", "params": "(size_t)"},
+    {
+      "decl": "int (Svc::*)(const char *name, int n)",
+      "sig": "int(const char*,int)",
+      "params": "(const char*,int)"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+#define SAFEINT_NOTHROW throw()
+#define SAFEINT_CPP_THROW SAFEINT_NOTHROW
+inline void f() SAFEINT_CPP_THROW { }

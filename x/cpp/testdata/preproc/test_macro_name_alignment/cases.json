@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"macro": "TEST", "input": "TEST(Suite, Name) {}\n"},
+    {"macro": "TEST_F", "input": "TEST_F(Suite, Name) {}\n"},
+    {"macro": "TEST_P", "input": "TEST_P(Suite, Name) {}\n"},
+    {"macro": "TYPED_TEST", "input": "TYPED_TEST(Suite, Name) {}\n"},
+    {"macro": "TYPED_TEST_P", "input": "TYPED_TEST_P(Suite, Name) {}\n"}
+  ]
+}

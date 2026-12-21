@@ -1,0 +1,1 @@
+ABSL_DEPRECATE_AND_INLINE() void f() {}

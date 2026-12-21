@@ -66,6 +66,10 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: check cpp test fixtures
+        shell: bash
+        run: bash scripts/check-cpp-test-fixtures.sh
+
       - name: test
         run: go test ./...
 

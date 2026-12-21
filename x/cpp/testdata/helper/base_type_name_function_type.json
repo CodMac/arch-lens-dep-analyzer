@@ -1,0 +1,9 @@
+{
+  "function_types": [
+    "void ()",
+    "void(boost::system::error_code, std::size_t)",
+    "void (peer_manager::)(const peer, const std::vector<int>)",
+    "int ()",
+    "void (*)(int)"
+  ]
+}

@@ -1,0 +1,4 @@
+{
+  "pack": ["Args...", "T...", "Signatures...", " Args... "],
+  "not_pack": ["Args", "T", "std::vector"]
+}
