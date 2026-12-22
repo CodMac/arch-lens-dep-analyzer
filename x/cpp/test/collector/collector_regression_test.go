@@ -583,3 +583,27 @@ func TestCollectorCppConstexprKeywordMacroAfterIf(t *testing.T) {
 		t.Errorf("struct S wrongly nested under ns::f() (if-block scope collapse)")
 	}
 }
+
+// TestCollectorCppAllCapsFunctionDeclarations 全大写函数名（FPS/GCD/LCM/FLAG/PURE）
+// 不得被类型产出宏规则置空参数；否则函数声明丢失或 QN 无签名。
+func TestCollectorCppAllCapsFunctionDeclarations(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/allcaps_functions")
+
+	assertNoParseError(t, sf)
+
+	cases := []struct {
+		qn   string
+		kind model.ElementKind
+	}{
+		{"FPS()", model.FunctionDecl},
+		{"GCD(int,int)", model.FunctionDecl},
+		{"LCM() const", model.FunctionDecl},
+		{"S::FLAG() const", model.MethodDecl},
+		{"S::PURE()", model.MethodDecl},
+	}
+	for _, c := range cases {
+		if findQN(fc, c.qn, c.kind) == nil {
+			t.Errorf("%s (%s) not collected: all-caps function params may have been blanked", c.qn, c.kind)
+		}
+	}
+}

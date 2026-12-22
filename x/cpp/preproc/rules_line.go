@@ -859,7 +859,7 @@ func (c *blankLineCtx) rewriteGuardMacroToIf(s, e int) {
 // functionDeclaratorSuffix 判断 k 处（已跳过空白）是否是函数声明符后缀，
 // 用于区分「全大写函数名 NAME(...)」与「类型产出宏 NAME(...) 声明符」。
 // 仅看 `)` 之后的 token，不依赖宏是否在 Catalog 中可见。
-func functionDeclaratorSuffix(src []byte, k int) bool {
+func functionDeclaratorSuffix(src []byte, k int, cat *Catalog) bool {
 	skipWS := func(p int) int {
 		for p < len(src) && (src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n') {
 			p++
@@ -918,6 +918,21 @@ func functionDeclaratorSuffix(src []byte, k int) bool {
 			return true
 		}
 	}
+	// GCC/MSVC 属性说明符与「展开为函数后缀」的对象宏：
+	// `int C() __attribute__((noreturn));`、`int D() API_NOEXCEPT;`。
+	if hasWordAt(src, k, "__attribute__") || hasWordAt(src, k, "__declspec") ||
+		hasWordAt(src, k, "alignas") || hasWordAt(src, k, "asm") {
+		return true
+	}
+	if cat != nil && isIdentStartByte(src[k]) {
+		s := k
+		for k < len(src) && isIdentChar(src[k]) {
+			k++
+		}
+		if cat.isFunctionSuffixMacro(string(src[s:k])) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -973,7 +988,7 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 		// 后缀（`;`/`{`/`noexcept`/`const`/`override`/`->`/`=`/引用限定）时，
 		// NAME 是函数名而非类型宏。否则 `int32 FPS() noexcept;` 的 `()` 会被
 		// 当作类型宏实参置空，函数退化为缺失元素。
-		if !c.cat.HasRole(name, RoleType) && functionDeclaratorSuffix(c.src, k) {
+		if !c.cat.HasRole(name, RoleType) && functionDeclaratorSuffix(c.src, k, c.cat) {
 			continue
 		}
 		// 嵌套限定名（`TYPE_OF(Foo)::bar v;`）与模板续接（`vec_of(T)<U>`）。
@@ -1021,6 +1036,17 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 			(c.src[k] == '&' && k+1 < len(c.src) && c.src[k+1] == '&')) {
 			c.blank(j, close+1)
 			continue
+		}
+		// 括号声明符（函数指针/成员指针变量）：`TYPE_OF(X) (*fp)(int);`。
+		if k < len(c.src) && c.src[k] == '(' {
+			q := k + 1
+			for q < len(c.src) && (c.src[q] == ' ' || c.src[q] == '\t') {
+				q++
+			}
+			if q < len(c.src) && (c.src[q] == '*' || c.src[q] == '&') {
+				c.blank(j, close+1)
+				continue
+			}
 		}
 		if k >= len(c.src) || !isIdentStartByte(c.src[k]) {
 			continue

@@ -2977,3 +2977,74 @@ func TestAllCapsFunctionNamesNotTreatedAsTypeMacros(t *testing.T) {
 		}
 	}
 }
+
+// TestFunctionDeclaratorSuffixes 穷举函数声明符 `)` 之后的后缀形态：
+// 异常说明（throw/宏）、GCC 属性、override/final、引用限定、requires、
+// 尾置返回、纯虚/delete/default、全大写构造/析构，均不得置空参数。
+// 同时确认类型产出宏的各类声明符仍只置空实参。
+func TestFunctionDeclaratorSuffixes(t *testing.T) {
+	file := filepath.Join(testsupport.TestDataDir, "preproc", "function_declarator_suffixes", "input.cpp")
+	idx := preproc.BuildMacroIndex(filepath.Dir(file), []string{file})
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := preproc.NormalizeMacrosWith(src, idx.ForFile(file), idx.Global())
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	code := stripDefineLines(out)
+	for _, want := range []string{
+		"int A() noexcept;",
+		"int B() throw();",
+		// 后缀属性/后缀宏本身可置空，但函数名与参数必须保留。
+		"int C()",
+		"int D()",
+		"auto E() -> int;",
+		"void F() requires true;",
+		"void K() const;",
+		"void L() override;",
+		"void M() = 0;",
+		"void N() = delete;",
+		"void O() = default;",
+		"void P() &;",
+		"void Q() && noexcept;",
+		"void R()",
+		"FOO();",
+		"~FOO();",
+		"void BAZ() final;",
+		"static int SFOO();",
+		"inline int IFOO() noexcept;",
+		"constexpr int CFOO2() noexcept;",
+		"virtual void VFOO() const = 0;",
+		"void FOO::BAR() const",
+		"int MULTI(int a,",
+		"int G(int (*cb)(int));",
+		"void (*FP(int))(int);",
+		"A();",
+		"D();",
+	} {
+		if !bytes.Contains(code, []byte(want)) {
+			t.Errorf("function declarator suffix mangled, missing %q:\n%s", want, out)
+		}
+	}
+	// 类型产出宏仍只置空实参（声明符保留）。
+	for _, want := range []string{
+		"w;",
+		"const *p;",
+		"&r;",
+		"&&rr;",
+		"arr[3];",
+		"::nested n;",
+		"(*fp)(int);",
+	} {
+		if !bytes.Contains(code, []byte(want)) {
+			t.Errorf("type macro declarator should keep args blanked, missing %q:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"vec_of(", "TYPE_OF("} {
+		if bytes.Contains(code, []byte(bad)) {
+			t.Errorf("type macro args should still be blanked: %q\n%s", bad, out)
+		}
+	}
+}
