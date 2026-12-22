@@ -231,6 +231,13 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 				if typeQN == "" {
 					typeQN, _ = recvVar.Extra.Mores[constants.VariableRawType].(string)
 				}
+				// 类成员字段不是 VARIABLE 元素，类型只记录在 FieldRawType 上
+				// （如 `private Assignment assignment;` 的 `assignment.getType()`）。
+				// 漏掉该键会使接收者类型为空，容器退化为「当前位置最近类」，
+				// 在错误类型上找同名方法（或命中本类重写方法），方法返回类型推断随之错误。
+				if typeQN == "" {
+					typeQN, _ = recvVar.Extra.Mores[constants.FieldRawType].(string)
+				}
 				if typeQN != "" {
 					if ents := helper.PreciseResolve(gc, fc, helper.Clean(typeQN)); len(ents) > 0 {
 						container = ents[0].Element

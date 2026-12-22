@@ -117,6 +117,12 @@ func (b *Binder) resolveToQNScoped(gc core.GlobalContext, fCtx core.FileContext,
 			if entry, ok := core.FindByQualifiedNameScoped(gc, fCtx, scoped); ok && helper.IsTypeKind(entry.Element.Kind) {
 				return entry.Element.QualifiedName
 			}
+			// 继承的成员类型：实现类可按简单名引用父接口/父类声明的嵌套类型
+			// （如 `MethodReference implements Assignment` 内 `AssignmentType getType()`，
+			// AssignmentType 声明在 Assignment 中）。仅走词法链会绑定失败、留下裸名。
+			if elem := helper.ResolveInheritedMemberType(gc, fCtx, scope, rawType); elem != nil {
+				return elem.QualifiedName
+			}
 			parentEntry, ok := core.FindByQualifiedNameScoped(gc, fCtx, scope)
 			if !ok {
 				break

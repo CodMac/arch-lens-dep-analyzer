@@ -2424,6 +2424,38 @@ func TestExtractorWildcardStaticImportMembers(t *testing.T) {
 	}
 }
 
+// TestExtractorInheritedNestedEnum 回归「继承成员类型」两类解析缺陷：
+//  1. 实现类按简单名引用父接口声明的嵌套类型（`AssignmentType getType()`），
+//     返回类型 QN 必须绑定到 `Assignment.AssignmentType`，不能保留裸名；
+//  2. 字段接收者 `assignment.getType()` 的类型必须取自字段声明类型，
+//     而非退化为「当前最近类」（否则命中本类重写方法，switch 标签无法补全）。
+//
+// 参考真实案例 MapStruct MethodReference.getType()。
+func TestExtractorInheritedNestedEnum(t *testing.T) {
+	paths := resolveSuitePaths(t, "inherited_nested_enum")
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		getTypeQN = "com.example.rel.inheritednestedenum.MethodReference.getType()"
+		enumQN    = "com.example.rel.inheritednestedenum.Assignment.AssignmentType"
+	)
+
+	// 1. 继承来的嵌套类型按简单名出现在返回类型中，仍应绑定为完整 QN。
+	AssertMores(t, gc, getTypeQN, constants.MethodReturnTypeWithQN, enumQN)
+
+	// 2. switch 分支标签（字段接收者选择器）应补全为内部枚举常量。
+	for _, name := range []string{"DIRECT", "MAPPED", "TYPE_CONVERTED"} {
+		targetQN := enumQN + "." + name
+		if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == getTypeQN &&
+				r.Target.QualifiedName == targetQN && r.Target.Kind == model.EnumConstant
+		}); rel == nil {
+			t.Errorf("USE %s -> %s (内部 ENUM_CONSTANT) 未找到：字段接收者的 switch 标签应补全", getTypeQN, targetQN)
+		}
+	}
+}
+
 // TestExtractorMultiDeclaratorSource 回归「多声明符字段初始化器动作归属」缺陷：
 //   - 采集层：`String B = "y", C = A + B;` 中 B、C 属于同一 field_declaration，
 //     每个字段元素的 Location 应取各自的 variable_declarator 区间（同 StartLine、不同 StartColumn），

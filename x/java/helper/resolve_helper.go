@@ -256,6 +256,20 @@ func resolveSimpleScoped(gc core.GlobalContext, fc core.FileContext, scopeStart,
 	return nil
 }
 
+// ResolveInheritedMemberType 在 ownerQN 对应类型（类/接口/枚举/注解）的继承链上
+// 查找名为 simple 的成员类型。用于「实现类按简单名引用父接口/父类声明的嵌套类型」
+// 的场景（如 `MethodReference implements Assignment` 内的 `AssignmentType`）。
+func ResolveInheritedMemberType(gc core.GlobalContext, fc core.FileContext, ownerQN, simple string) *model.CodeElement {
+	if ownerQN == "" || simple == "" {
+		return nil
+	}
+	owner, ok := core.FindByQualifiedNameScoped(gc, fc, ownerQN)
+	if !ok || !IsTypeKind(owner.Element.Kind) {
+		return nil
+	}
+	return findInheritedMemberType(gc, fc, owner.Element, simple, make(map[string]bool))
+}
+
 // findInheritedMemberType 在 owner 的父类/接口继承链上查找名为 simple 的成员类型。
 // 用于解析子类中以简单名引用的父类嵌套类型（Java 成员类型可被继承）。
 // 继承父类型用 ResolveInheritanceParent 解析（按父类型声明文件 import 解析，跨包可靠）。
