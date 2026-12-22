@@ -211,6 +211,11 @@ func resolveAllTestdata(t *testing.T) []string {
 			return err
 		}
 		if info.IsDir() {
+			// 目录内存在 .e2eignore 时跳过：供三层测试的专用 case 使用，
+			// 避免其元素/关系进入全量 e2e 快照。
+			if _, err := os.Stat(filepath.Join(path, ".e2eignore")); err == nil {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if filepath.Ext(path) == ".java" {

@@ -90,7 +90,19 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 
 	for _, entry := range fCtx.Definitions() {
 		if entry.ParentQN != "" {
-			if parent, ok := gc.FindByQualifiedName(entry.ParentQN); ok {
+			// 父元素优先在本文件上下文查找：同一 QN 可能跨文件重复（示例工程副本、
+			// 测试桩），全局索引只会返回其中一个，跨文件查父会把 A.java 的成员挂到
+			// 另一份同名 A 之下，产出 Source/Target Path 不一致的 CONTAIN 边。
+			parent, ok := fCtx.FindByQualifiedName(entry.ParentQN)
+			if !ok {
+				// 词法父级只能是本文件元素或包（包只在全局索引中，Path 为空）；
+				// 全局兜底命中其它文件的同名类型时跳过。
+				parent, ok = gc.FindByQualifiedName(entry.ParentQN)
+				if ok && parent.Element.Path != "" && parent.Element.Path != fCtx.FilePath() {
+					continue
+				}
+			}
+			if ok {
 				rels = append(rels, &model.DependencyRelation{Type: model.Contain, Source: parent.Element, Target: entry.Element})
 			}
 		}
