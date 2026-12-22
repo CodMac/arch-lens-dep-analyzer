@@ -308,17 +308,17 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 	chainResolver := resolver.NewChainResolver(gc, fc)
 	elem := chainResolver.ResolveChain(chain, relType, argCount, inferredTypes)
 	if elem == nil {
-		return r.generateContextualFallback(gc, fc, chain, relType)
+		return adjustSwitchLabelTarget(node, r.generateContextualFallback(gc, fc, chain, relType))
 	}
 
 	// ④ 合拍性校正。
 	aligned := r.alignElementWithRelType(gc, fc, elem, relType)
 	if aligned != nil {
-		return aligned
+		return adjustSwitchLabelTarget(node, aligned)
 	}
 
 	// ⑤ 兜底。
-	return r.generateContextualFallback(gc, fc, chain, relType)
+	return adjustSwitchLabelTarget(node, r.generateContextualFallback(gc, fc, chain, relType))
 }
 
 // =============================================================================
@@ -665,16 +665,21 @@ func (r *SymbolResolver) findInvocationNode(n coreast.Node) coreast.Node {
 	return nil
 }
 
-// resolveSwitchLabelEnumConstant 解析 switch 分支标签中的裸枚举常量。
-// 仅处理 `case RED:` / `case RED, GREEN:` / `case RED ->` 形态（标识符直接挂在
-// switch_label 下）；通过选择器表达式的声明类型定位枚举，再按短名取枚举常量。
-// 选择器类型不可知（方法调用链、var 等）时返回 nil，交回通用解析。
-func (r *SymbolResolver) resolveSwitchLabelEnumConstant(gc core.GlobalContext, fc core.FileContext, node coreast.Node) *model.CodeElement {
-	if node.Kind() != "identifier" {
-		return nil
+// isSwitchLabelIdentifier 判断标识符是否为 switch 分支标签中的裸常量
+// （`case RED:` / `case RED, GREEN:` / `case RED ->`）。这类标识符在 Java 中
+// 只能是常量引用（枚举常量或常量变量），不是类型名。
+func isSwitchLabelIdentifier(node coreast.Node) bool {
+	if node == nil || node.Kind() != "identifier" {
+		return false
 	}
 	parent := node.Parent()
-	if parent == nil || parent.Kind() != "switch_label" {
+	return parent != nil && parent.Kind() == "switch_label"
+}
+
+// switchLabelSelector 返回包含该 switch_label 的选择器表达式（去括号）。
+func switchLabelSelector(node coreast.Node) coreast.Node {
+	parent := node.Parent()
+	if parent == nil {
 		return nil
 	}
 	var switchExpr coreast.Node
@@ -694,27 +699,29 @@ func (r *SymbolResolver) resolveSwitchLabelEnumConstant(gc core.GlobalContext, f
 	if cond == nil {
 		return nil
 	}
-	selector := coreast.Node(cond)
 	if cond.NamedChildCount() > 0 {
-		selector = cond.NamedChild(0)
+		return cond.NamedChild(0)
 	}
-	sel := r.ResolveAction(gc, fc, selector, model.Use)
-	if sel == nil || sel.Extra == nil {
+	return coreast.Node(cond)
+}
+
+// resolveSwitchLabelEnumConstant 解析 switch 分支标签中的裸枚举常量。
+// 统一复用表达式类型推断（inferArgType）取得选择器静态类型：变量走
+// type_with_qn（可处理单字母类名，避免被误判为泛型参数）、字段走声明类型、
+// 方法调用走返回类型（`switch (event.getType())`），再按短名取枚举常量。
+func (r *SymbolResolver) resolveSwitchLabelEnumConstant(gc core.GlobalContext, fc core.FileContext, node coreast.Node) *model.CodeElement {
+	if !isSwitchLabelIdentifier(node) {
 		return nil
 	}
-	raw := ""
-	if v, ok := sel.Extra.Mores[constants.VariableRawType].(string); ok {
-		raw = v
-	}
-	if raw == "" {
-		if v, ok := sel.Extra.Mores[constants.FieldRawType].(string); ok {
-			raw = v
-		}
-	}
-	if raw == "" {
+	selector := switchLabelSelector(node)
+	if selector == nil {
 		return nil
 	}
-	enumType := r.ResolveType(gc, fc, raw, model.Class)
+	typeText := r.inferArgType(gc, selector, fc)
+	if typeText == "" || typeText == "unknown" {
+		return nil
+	}
+	enumType := r.ResolveType(gc, fc, typeText, model.Class)
 	if enumType == nil || enumType.Kind != model.Enum {
 		return nil
 	}
@@ -727,6 +734,20 @@ func (r *SymbolResolver) resolveSwitchLabelEnumConstant(gc core.GlobalContext, f
 		return nil
 	}
 	return entry.Element
+}
+
+// adjustSwitchLabelTarget 校正 switch 分支标签的解析结果：
+// 标签标识符是常量引用，但通用链解析在短名找不到时会按“类型名”兜底，
+// 产出外部 Class（随后被 USE 的 Kind 过滤静默丢弃）。此处把无法定位类型
+// 的外部 Class 纠正为外部 EnumConstant，保留引用语义并避免错误 Kind。
+func adjustSwitchLabelTarget(node coreast.Node, elem *model.CodeElement) *model.CodeElement {
+	if !isSwitchLabelIdentifier(node) || elem == nil {
+		return elem
+	}
+	if elem.Kind == model.Class && elem.IsFormExternal {
+		return model.NewExternalElement(model.EnumConstant, elem.Name, elem.QualifiedName)
+	}
+	return elem
 }
 
 // =============================================================================

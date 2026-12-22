@@ -2568,3 +2568,82 @@ func TestExtractorUseContextGaps(t *testing.T) {
 		}
 	}
 }
+
+// TestExtractorSwitchLabelSelectorTypes 验证 switch 分支裸常量的选择器类型推断：
+// 方法调用返回内部枚举（此前完全丢失）、变量/字段/强转选择器、箭头多标签，
+// 以及 int/String 常量变量（应保持 Field）与外部枚举（应纠正为外部 EnumConstant，
+// 而非被链解析兜底成外部 Class 后丢弃）。
+func TestExtractorSwitchLabelSelectorTypes(t *testing.T) {
+	paths := resolveSuitePaths(t, "use/case12")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const pkg = "com.example.rel.use.case12"
+	const suite = pkg + ".SwitchSelectorSuite"
+	internal := []struct {
+		source string
+		target string
+		line   int
+	}{
+		{suite + ".methodCallSelector(Event)", pkg + ".EventType.MESSAGE", 20},
+		{suite + ".methodCallSelector(Event)", pkg + ".EventType.QUICK_REPLY", 22},
+		{suite + ".variableSelector(EventType)", pkg + ".EventType.HELLO", 31},
+		{suite + ".variableSelector(EventType)", pkg + ".EventType.POSTBACK", 33},
+		{suite + ".fieldSelector()", pkg + ".EventType.HELLO", 42},
+		{suite + ".castSelector(Object)", pkg + ".EventType.POSTBACK", 51},
+		{suite + ".arrowSelector(Event)", pkg + ".EventType.HELLO", 60},
+		{suite + ".arrowSelector(Event)", pkg + ".EventType.MESSAGE", 60},
+	}
+	for _, c := range internal {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == c.source &&
+				r.Target.Kind == model.EnumConstant && r.Target.QualifiedName == c.target &&
+				r.Location != nil && r.Location.StartLine == c.line
+		})
+		if found == nil {
+			t.Errorf("switch 分支 USE %s -> %s (EnumConstant, line %d) not found", c.source, c.target, c.line)
+		}
+	}
+
+	// int/String 常量变量分支：仍是 Field，不应被误当作枚举常量。
+	consts := []struct {
+		source string
+		target string
+		line   int
+	}{
+		{suite + ".intConstantSelector(int)", suite + ".INT_CONST", 67},
+		{suite + ".stringConstantSelector(String)", suite + ".STR_CONST", 76},
+	}
+	for _, c := range consts {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == c.source &&
+				r.Target.Kind == model.Field && r.Target.QualifiedName == c.target &&
+				r.Location != nil && r.Location.StartLine == c.line
+		})
+		if found == nil {
+			t.Errorf("常量变量分支 USE %s -> %s (Field, line %d) not found", c.source, c.target, c.line)
+		}
+	}
+
+	// 外部枚举选择器：无法定位内部枚举时纠正为外部 EnumConstant（Kind 不能是 Class）。
+	externals := []struct {
+		name string
+		line int
+	}{
+		{"NEW", 85},
+		{"RUNNABLE", 87},
+	}
+	for _, c := range externals {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == suite+".externalEnumSelector()" &&
+				r.Target.Kind == model.EnumConstant && r.Target.Name == c.name &&
+				r.Target.IsFormExternal &&
+				r.Location != nil && r.Location.StartLine == c.line
+		})
+		if found == nil {
+			t.Errorf("外部枚举分支 USE %s (EnumConstant, line %d) not found", c.name, c.line)
+		}
+	}
+}
