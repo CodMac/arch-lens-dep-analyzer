@@ -30,10 +30,22 @@ func usingQNMatches(qn, target string) bool {
 		strings.Contains(qn, helper.QNSep+target+"(")
 }
 
-// usingTarget 返回 using 声明引入的短名对应的目标限定名。
+// usingTarget 返回 using 声明引入的短名对应的目标限定名（成员/函数查找用）。
 func usingTarget(fc core.FileContext, name string) string {
 	if ua, ok := fc.(cppctx.UsingAware); ok {
 		if t, found := ua.UsingAlias(name); found {
+			return t
+		}
+	}
+	return ""
+}
+
+// usingTypeTarget 返回 using 声明在类型位置引入的短名目标。
+// 类体内的 `using Base::Base;` / `using Base::member;` 不是类型别名，必须排除，
+// 否则裸类型名 `Response` 会被错解析为 `Response::Response`。
+func usingTypeTarget(fc core.FileContext, name string) string {
+	if ua, ok := fc.(cppctx.UsingAware); ok {
+		if t, found := ua.UsingTypeAlias(name); found {
 			return t
 		}
 	}
@@ -141,7 +153,7 @@ func (r *SymbolResolver) lookupTypeAt(rc *resolveCtx, node coreast.Node, name st
 		for _, scope := range r.scopeChain(fc, node) {
 			// using 声明在声明所在作用域引入符号，优先于全局作用域（空 scope）。
 			if scope == "" {
-				target := usingTarget(fc, name)
+				target := usingTypeTarget(fc, name)
 				if target == "" {
 					// 本文件无 using 时，查传递 include 中命名空间匹配的 using。
 					target = cppctx.TransitiveUsingTarget(gc, fc, name, namespaceAt(fc, node))

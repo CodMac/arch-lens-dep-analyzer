@@ -64,7 +64,7 @@ func (r *SymbolResolver) ResolveTypeText(gc core.GlobalContext, fc core.FileCont
 	if !strings.Contains(base, helper.QNSep) {
 		found := false
 		if ua, ok := fc.(cppctx.UsingAware); ok {
-			if target, ok := ua.UsingAlias(base); ok && target != "" {
+			if target, ok := ua.UsingTypeAlias(base); ok && target != "" {
 				base, found = target, true
 			}
 		}
@@ -212,9 +212,16 @@ func (r *SymbolResolver) findAliasElem(gc core.GlobalContext, fc core.FileContex
 		scope = next
 	}
 	// 文件内短名优先（跨文件同名别名各按本文件解析）。
+	// 仍须满足词法可见性：命名空间/类内的别名只对其内部可见，不能被文件里
+	// 其它作用域的裸名命中（`rpc::Skeleton::Request` 不能让全局 `Request` 展开）。
+	ownerNS := helper.PkgOf(ownerQN)
 	if entries, ok := fc.FindByShortName(name); ok {
 		for _, e := range entries {
-			if e.Element.Kind == model.Type {
+			if e.Element.Kind != model.Type {
+				continue
+			}
+			aliasNS := helper.PkgOf(e.Element.QualifiedName)
+			if aliasNS == "" || ownerNS == aliasNS || strings.HasPrefix(ownerNS, aliasNS+helper.QNSep) {
 				return e.Element
 			}
 		}
@@ -229,6 +236,13 @@ func (r *SymbolResolver) findAliasElem(gc core.GlobalContext, fc core.FileContex
 	// 未命中的别名查询极多，全量扫描会退化为 O(查询数 × 定义数)。
 	for _, def := range gc.FindByShortName(name) {
 		if def.Element.Kind != model.Type || def.Element.Name != name {
+			continue
+		}
+		// 跨文件回退只接受全局作用域别名：命名空间内的别名对该命名空间及其
+		// 使用方可见，但对未 include 它的普通文件不可见。若不加限制，别处
+		// `using Request = typename Operation::Request;` 会让本文件裸名
+		// `Request` 被错误展开成 `Operation::Request`。
+		if helper.PkgOf(def.Element.QualifiedName) != "" {
 			continue
 		}
 		if found != nil && found.QualifiedName != def.Element.QualifiedName {

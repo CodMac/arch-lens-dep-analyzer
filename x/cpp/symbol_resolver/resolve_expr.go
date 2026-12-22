@@ -1,6 +1,8 @@
 package symbol_resolver
 
 import (
+	"strings"
+
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
@@ -160,6 +162,11 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 		}
 		if recv := normalizeQualifiedReceiver(recvText); recv != "" {
 			qn = helper.BuildQN(recv, e.name)
+		}
+		// 归一化失败的表达式节点会把整段源码写进 e.name；此类文本不是合法
+		// 函数名，产外部符号会得到带换行/运算符的畸形 QN，应直接跳过。
+		if !helper.IsValidQualifiedTypeName(e.name) && !strings.HasPrefix(e.name, "operator") {
+			return nil
 		}
 		return helper.NewExternalElement(model.Function, e.name, qn)
 

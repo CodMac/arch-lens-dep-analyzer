@@ -77,6 +77,14 @@ type UsingAware interface {
 	// AddUsingAlias 记录一条 using 声明。
 	AddUsingAlias(name, target string)
 
+	// UsingTypeAlias 返回 using 声明在类型位置可引入的短名目标。
+	// 仅记录命名空间/文件作用域的 using 声明；类体内 `using Base::Base;` /
+	// `using Base::member;` 只引入成员，不是类型别名，不能污染类型解析。
+	UsingTypeAlias(name string) (string, bool)
+
+	// AddUsingTypeAlias 记录一条类型位置的 using 声明。
+	AddUsingTypeAlias(name, target string)
+
 	// UsingAliasNamespace 返回 using 声明所在的命名空间 QN（全局为空）。
 	UsingAliasNamespace(name string) (string, bool)
 
@@ -139,6 +147,7 @@ type FileContext struct {
 	actionRoots ActionRoots
 
 	usingAliases     map[string]string
+	usingTypeAliases map[string]string
 	usingAliasNS     map[string]string
 	namespaceAliases map[string]string
 	usingNamespaces  []string
@@ -183,6 +192,20 @@ func (fc *FileContext) UsingAlias(name string) (string, bool) {
 // AddUsingAlias 记录一条 using 声明（命名空间归属为空）。
 func (fc *FileContext) AddUsingAlias(name, target string) {
 	fc.AddUsingAliasNS(name, target, "")
+}
+
+// UsingTypeAlias 返回 using 声明在类型位置可引入的短名目标。
+func (fc *FileContext) UsingTypeAlias(name string) (string, bool) {
+	t, ok := fc.usingTypeAliases[name]
+	return t, ok
+}
+
+// AddUsingTypeAlias 记录一条类型位置的 using 声明。
+func (fc *FileContext) AddUsingTypeAlias(name, target string) {
+	if fc.usingTypeAliases == nil {
+		fc.usingTypeAliases = make(map[string]string)
+	}
+	fc.usingTypeAliases[name] = target
 }
 
 // AddUsingAliasNS 记录一条带命名空间归属的 using 声明。

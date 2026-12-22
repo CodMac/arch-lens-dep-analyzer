@@ -220,6 +220,26 @@ func (c *Collector) collectUsingDeclaration(node coreast.Node, fCtx core.FileCon
 		return
 	}
 	ua.AddUsingAliasNS(name, target, namespaceQN)
+	// 类体内的 using 声明（`using Base::Base;` / `using Base::member;`）只把
+	// 基类成员引入派生类，不向文件/命名空间作用域引入类型。若把它们当作类型
+	// 别名，`using Response::Response;` 会让同文件里的类型名 `Response` 错解析为
+	// `Response::Response`，进而把成员调用拼成 `Response::Response::method`。
+	if !insideClassBody(node) {
+		ua.AddUsingTypeAlias(name, target)
+	}
+}
+
+// insideClassBody 判断节点是否位于 class/struct/union 体内（而非命名空间/文件）。
+func insideClassBody(node coreast.Node) bool {
+	for p := node.Parent(); p != nil; p = p.Parent() {
+		switch p.Kind() {
+		case "class_specifier", "struct_specifier", "union_specifier":
+			return true
+		case "namespace_definition", "translation_unit":
+			return false
+		}
+	}
+	return false
 }
 
 // collectUsingNamespace 记录 `using namespace ns;` 引入的命名空间。

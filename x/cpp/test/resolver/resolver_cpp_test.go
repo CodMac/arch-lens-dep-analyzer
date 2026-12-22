@@ -1943,3 +1943,33 @@ func TestResolverCppFieldShadowsFunction(t *testing.T) {
 		}
 	}
 }
+
+// TestResolverCppUsingScopeLeak 类体内 using 声明只引入基类成员，不能作为
+// 文件级类型别名污染类型解析；跨文件同名模板成员别名也不能越过可见性
+// 把裸类型名展开成无关命名空间的别名。
+func TestResolverCppUsingScopeLeak(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "resolver/cpp/using_scope_leak", "*.cpp", "*.h")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	// 类体内 `using Base::Response;` 不得让参数类型 Response 退化为 Base::Response。
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "handler(Response&)" &&
+			r.Target.QualifiedName == "net::Response::set_result(int)"
+	})
+	// 裸名 Request 应解析到 using namespace 引入的 net::Request，
+	// 而非 rpc::Skeleton 模板成员别名展开出的 Operation::Request。
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "useRequest(Request&)" &&
+			r.Target.QualifiedName == "net::Request::reset(int)"
+	})
+	for _, r := range ec.Relations {
+		if r.Type == model.Contain {
+			continue
+		}
+		for _, bad := range []string{"Base::Response::", "Response::Response::", "Operation::Request::"} {
+			if strings.Contains(r.Target.QualifiedName, bad) {
+				t.Errorf("unexpected leaked type in target QN %q (from %s)", r.Target.QualifiedName, r.Source.QualifiedName)
+			}
+		}
+	}
+}

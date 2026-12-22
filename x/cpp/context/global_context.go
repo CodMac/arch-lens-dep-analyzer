@@ -168,7 +168,7 @@ func transitiveUsingTargetWith(gc core.GlobalContext, fromFile core.FileContext,
 						queue = append(queue, inc)
 						continue
 					}
-					target, found := ua.UsingAlias(name)
+					target, found := ua.UsingTypeAlias(name)
 					if !found || target == "" {
 						queue = append(queue, inc)
 						continue

@@ -562,6 +562,8 @@ type expr struct {
 - **前导 `::` 的调用按绝对 QN 解析**：`::g_global_fn(...)` / `::testing::PrintToString(...)` 只在全局/绝对 QN 查找（`lookupAbsoluteFunc`），不补当前命名空间前缀，避免 `::accept` 命中 `sockets::accept`；命中源码全局函数时返回源码元素，否则兜底外部符号。
 - Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。别名链展开到**模板类型参数**时停止：`using ParentType = P` 的 `P` 不是可解析类型，不能按文件短名命中另一类的 `using P = int;`；此时保留别名自身 QN（与模板别名退化口径一致）。Resolver 侧对底层为模板参数的别名返回“类型未知”，不拼 `ParentType::method` 幻影。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
+- **类体内的 using 声明不是文件级类型别名**：`using Base::member;` / `using Base::Base;` 只把基类成员/构造器引入派生类，不向文件或命名空间作用域引入类型。Collector 为 using 声明维护「类型位置」视图（`UsingTypeAlias`），仅文件/命名空间作用域的 using 进入；类型解析（`ResolveTypeText`/`lookupTypeAt`/传递 include）只查该视图，成员与函数查找仍用全量视图。否则 `using Base::Response;` 会让同文件裸类型名 `Response` 解析成 `Base::Response`，成员调用 QN 退化为 `Base::Response::method`。
+- **类型别名的跨文件/跨作用域可见性**：文件内短名回退要求别名所在命名空间是使用点的词法祖先；跨文件全局短名回退只接受**全局作用域**别名。命名空间/类内的成员别名（`rpc::Skeleton::Request`）对未 include 它的文件不可见，不能被裸名 `Request` 命中并展开成 `Operation::Request`。
 - **模板别名退化保护**：`template<class T> using Vec = T*;` 的底层展开为模板变量 `T`（无意义），此时保留别名自身 QN（`Vec`）而非 `T`。
 - **concept 不参与别名展开**：C++20 concept 的 `cpp.type.underlying` 是约束表达式（如 `sizeof(T) <= 4`）而非类型，元素带 `cpp.type.is_concept=true`；Binder 的别名查找与底层类型绑定均跳过 concept，避免同名类型引用被约束表达式污染。
 - **匿名承载 typedef 不展开**：`typedef struct {...} Point;` 的底层文本是匿名结构体（`struct { int x; int y; }`），不是可解析的类型名；此时别名本身即目标类型，Binder 直接绑定到 `Point`。否则变量的 `cpp.variable.type_with_qn` 会退化为匿名结构体文本，`p.x` 的接收者类型解析失败后退回全局短名扫描，命中同名参数/变量（结果随并行收集顺序变化而不确定）。
