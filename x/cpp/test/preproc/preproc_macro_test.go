@@ -10,6 +10,8 @@ import (
 
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/test"
+	sitter "github.com/tree-sitter/go-tree-sitter"
+	treeSitterCpp "github.com/tree-sitter/tree-sitter-cpp/bindings/go"
 )
 
 // TestTypeMacroBeforeFinalKeyword 回归：类型注解宏位于 class 关键字与类型名之间，
@@ -2762,5 +2764,83 @@ func TestProjectNormalizeQualifiedOperatorCall(t *testing.T) {
 	cmpOut := preproc.Project(cmp).Source
 	if !bytes.Equal(cmpOut, cmp) {
 		t.Errorf("`operator==` comparison must not be blanked:\n got %q\nwant %q", cmpOut, cmp)
+	}
+}
+
+// TestNormalizeGlobalFunctionMacroNotLeaked 验证实现文件内的普通小写函数式宏
+// （如 `#define swap(a,i,j)`）不会被项目级宏并集套到无关文件，把同名真实
+// 方法/调用当成宏调用置空。
+func TestNormalizeGlobalFunctionMacroNotLeaked(t *testing.T) {
+	dir := filepath.Join(testsupport.TestDataDir, "preproc", "normalize_global_function_macro")
+	def := filepath.Join(dir, "def.cpp")
+	use := filepath.Join(dir, "use.cpp")
+	idx := preproc.BuildMacroIndex(dir, []string{def, use})
+
+	if _, ok := idx.ForFile(def)["swap"]; !ok {
+		t.Fatalf("macro must stay visible in its defining translation unit")
+	}
+
+	src, err := os.ReadFile(use)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := preproc.NormalizeMacrosWith(src, idx.ForFile(use), idx.Global())
+	if got, want := bytes.Count(out, []byte("swap")), bytes.Count(src, []byte("swap")); got != want {
+		t.Errorf("unrelated file lost swap identifiers: got %d, want %d\n%s", got, want, out)
+	}
+	if !bytes.Contains(out, []byte("void swap(Buffer")) {
+		t.Errorf("method declaration mangled:\n%s", out)
+	}
+}
+
+// TestNormalizeVaArgsPassthroughMacro 验证展开体恰为 `__VA_ARGS__` 的透传宏
+// （如 `#define DEPRECATED_MSG(message, ...) __VA_ARGS__`）只保留可变实参：
+// 宏名/括号/具名实参置空后，声明仍能被正常解析；否则未展开的宏调用会让
+// 整个类/函数体判为 ERROR，类元素与成员归属丢失。
+func TestNormalizeVaArgsPassthroughMacro(t *testing.T) {
+	dir := filepath.Join(testsupport.TestDataDir, "preproc", "normalize_va_args_passthrough")
+	file := filepath.Join(dir, "input.cpp")
+	idx := preproc.BuildMacroIndex(dir, []string{file})
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := preproc.NormalizeMacrosWith(src, idx.ForFile(file), idx.Global())
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	code := stripDefineLines(out)
+	for _, bad := range []string{"DEPRECATED_MSG("} {
+		if bytes.Contains(code, []byte(bad)) {
+			t.Errorf("passthrough macro wrapper should be removed: %q", bad)
+		}
+	}
+	for _, want := range []string{"void legacy(void)", "int value = 0", "class Legacy"} {
+		if !bytes.Contains(code, []byte(want)) {
+			t.Errorf("variadic argument lost, missing %q:\n%s", want, out)
+		}
+	}
+	parser := sitter.NewParser()
+	parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+	tree := parser.Parse(out, nil)
+	if nerr := countPreprocParseErrors(tree.RootNode()); nerr != 0 {
+		t.Fatalf("normalized source still has %d parse errors:\n%s", nerr, out)
+	}
+}
+
+// TestOperatorAssignMultilineReturnType 回归：返回类型写在上一行的
+// `operator=(const char* value) {` 是函数定义，不能按「语句首 operator= 调用」
+// 改写为 `*this   =`。只有真正的表达式调用 `operator=(rhs);` 才改写。
+func TestOperatorAssignMultilineReturnType(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/operator_assign_multiline_return/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	if !bytes.Contains(out, []byte("operator=(const char *value)")) {
+		t.Errorf("operator= definition must be preserved:\n%s", out)
+	}
+	if bytes.Contains(out, []byte("*this   =")) {
+		t.Errorf("operator= definition wrongly rewritten as *this =:\n%s", out)
 	}
 }

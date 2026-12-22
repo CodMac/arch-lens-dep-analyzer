@@ -199,9 +199,36 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				// 即作用于 *this，语义等价）；仅限行首，避免误伤声明
 				// `S& operator=(S&& rhs) {`。
 				if s == firstNonSpace(line) && i+1 < len(line) && line[i] == '=' && i+2 < len(line) && line[i+1] == '(' {
-					copy(out[pos+s:pos+s+len("operator=")], []byte("*this   ="))
-					i++
-					continue
+					// 返回类型写在上一行（模板声明后的 `operator=(const char* value) {`）
+					// 时，`operator=` 也会落在行首。若括号配平后紧跟 `{`（函数定义）
+					// 或参数列表跨行，说明是声明/定义而非表达式调用，不能改写。
+					depth, close := 0, -1
+					for k := i + 1; k < len(line); k++ {
+						if line[k] == '(' {
+							depth++
+						} else if line[k] == ')' {
+							depth--
+							if depth == 0 {
+								close = k
+								break
+							}
+						}
+					}
+					definition := close < 0
+					if close >= 0 {
+						j := close + 1
+						for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+							j++
+						}
+						if j < len(line) && line[j] == '{' {
+							definition = true
+						}
+					}
+					if !definition {
+						copy(out[pos+s:pos+s+len("operator=")], []byte("*this   ="))
+						i++
+						continue
+					}
 				}
 				// 表达式中的转换运算符调用 `!operator bool()`：置空 `operator` 后
 				// 得到 `!      bool()`，tree-sitter 按函数式转换/调用解析。仅当

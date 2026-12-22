@@ -279,6 +279,21 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					i++
 				}
 				name := string(line[s:i])
+				// 透传宏（展开体恰为 `__VA_ARGS__`，如
+				// `#define OF_DEPRECATED_MSG(message, ...) __VA_ARGS__`）：
+				// 宏本身不产生语法，只有可变实参（声明/表达式）进入代码。
+				// 等长改写为「保留可变实参、置空宏名/括号/具名实参」；否则
+				// 未展开的宏调用会让 tree-sitter 把整个类或函数体判为 ERROR，
+				// 丢掉类元素与成员归属。
+				if skip, ok := cat.vaArgsPassthrough(name); ok {
+					if open, end, ok := callSpanAcross(d.src, pos+i); ok {
+						keep := argStartAt(d.src, open, end, skip)
+						d.Blank(pos+s, keep)
+						d.Blank(end-1, end)
+						i = end - pos
+						continue
+					}
+				}
 				// 行首守卫宏（展开体为 if）由行级规则等长改写为 `if (cond)`，
 				// 不能在此按控制流调用整段置空，否则条件表达式丢失。
 				// 非行首交给下方控制流调用分支改写，保持 `else` 配对。

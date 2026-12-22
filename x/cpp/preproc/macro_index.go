@@ -49,6 +49,10 @@ type MacroInfo struct {
 	Shape      MacroShape
 	BraceDelta int // Body 中 `{` 数 - `}` 数
 	DefFile    string
+	// FixedParams 是函数式宏在 `...` 之前的具名参数个数（无 `...` 时为全部
+	// 参数个数）。仅展开体恰为 `__VA_ARGS__` 的透传宏会用到它：归一化时
+	// 丢弃这些具名实参，保留可变实参（即宏真正展开出的声明/表达式）。
+	FixedParams int
 }
 
 // MacroIndex 是跨文件预扫产物：每个文件在自身翻译单元（含传递 include）内可见的宏表。
@@ -276,6 +280,7 @@ func scanMacroEvents(file string, content []byte, fileSet map[string]bool, byBas
 				info: MacroInfo{
 					Name: name, Kind: kind, Body: body,
 					Shape: shape, BraceDelta: delta, DefFile: file,
+					FixedParams: fixedParamCount(params),
 				},
 			})
 			continue
@@ -292,6 +297,48 @@ func scanMacroEvents(file string, content []byte, fileSet map[string]bool, byBas
 		}
 	}
 	return evs
+}
+
+// fixedParamCount 统计函数式宏形参列表中 `...` 之前的具名参数个数。
+// params 形如 `(a, b, ...)`（含括号），对象式宏为空串。
+func fixedParamCount(params string) int {
+	params = strings.TrimSpace(params)
+	if params == "" {
+		return 0
+	}
+	params = strings.TrimSuffix(strings.TrimPrefix(params, "("), ")")
+	if strings.TrimSpace(params) == "" {
+		return 0
+	}
+	n := 0
+	depth := 0
+	start := 0
+	parts := make([]string, 0, 4)
+	for i := 0; i < len(params); i++ {
+		switch params[i] {
+		case '<', '[', '(':
+			depth++
+		case '>', ']', ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, params[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, params[start:])
+	for _, p := range parts {
+		if strings.TrimSpace(p) == "..." {
+			break
+		}
+		if strings.TrimSpace(p) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // logicalLine 是合并续行后的逻辑行（起始字节偏移 + 文本）。

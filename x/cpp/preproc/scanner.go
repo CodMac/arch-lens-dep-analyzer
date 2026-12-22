@@ -161,6 +161,52 @@ func callSpanAcross(src []byte, from int) (open, end int, ok bool) {
 	return 0, 0, false
 }
 
+// argStartAt 返回实参列表中第 skip 个实参的起始字节下标。
+// open 指向 '('，end 指向配对 ')' 之后；skip 为需跳过的顶层逗号数量。
+// 实参不足 skip 个时返回 end-1（即保留空内容）。顶层逗号判定计入
+// ()/[]/{} 嵌套深度并跳过字符串/字符字面量。
+func argStartAt(src []byte, open, end, skip int) int {
+	if open < 0 || end-1 <= open {
+		return open + 1
+	}
+	depth := 0
+	seen := 0
+	for k := open + 1; k < end-1; k++ {
+		c := src[k]
+		if c == '"' || c == '\'' {
+			quote := c
+			k++
+			for k < end-1 {
+				if src[k] == '\\' {
+					k += 2
+					continue
+				}
+				if src[k] == quote {
+					break
+				}
+				k++
+			}
+			continue
+		}
+		switch c {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				seen++
+				if seen == skip {
+					return k + 1
+				}
+			}
+		}
+	}
+	return end - 1
+}
+
 // nextNonSpaceIs 判断 from 起跳过空白（含换行）后的首个字节是否为 c。
 func nextNonSpaceIs(src []byte, from int, c byte) bool {
 	for from < len(src) {

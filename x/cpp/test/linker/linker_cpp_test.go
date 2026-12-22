@@ -144,3 +144,32 @@ func TestLinkerCppVariableImplLinkElaborated(t *testing.T) {
 			r.Target.Path == "collector/cpp/decl_def/elab/elab.h"
 	})
 }
+
+// TestLinkerCppImplLinkSameBasenameHeaders 不同目录存在同名头文件（各示例工程
+// 各有 ofApp.h）时，ImplLink 只能与定义文件所在目录的同名头文件配对，
+// 不得把所有同名头文件都视为可见，否则关系数呈乘积级膨胀。
+func TestLinkerCppImplLinkSameBasenameHeaders(t *testing.T) {
+	paths := testsupport.ResolveTree(t, "linker/cpp/impl_dup_header", ".h", ".cpp")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	var links []*model.DependencyRelation
+	for _, r := range ec.Relations {
+		if r.Type == model.ImplLink && r.Source.QualifiedName == "ofApp::setup()" {
+			links = append(links, r)
+		}
+	}
+	if len(links) != 2 {
+		t.Fatalf("want 2 ImplLink for ofApp::setup(), got %d", len(links))
+	}
+	for _, r := range links {
+		if r.Source.Path != "linker/cpp/impl_dup_header/a/ofApp.cpp" &&
+			r.Source.Path != "linker/cpp/impl_dup_header/b/ofApp.cpp" {
+			t.Errorf("unexpected ImplLink source path %q", r.Source.Path)
+		}
+		want := r.Source.Path[:len(r.Source.Path)-len("ofApp.cpp")] + "ofApp.h"
+		if r.Target.Path != want {
+			t.Errorf("ImplLink %s -> %s paired with foreign header %s (want %s)",
+				r.Source.Path, r.Source.QualifiedName, r.Target.Path, want)
+		}
+	}
+}

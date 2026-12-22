@@ -168,6 +168,14 @@ func newCatalog(src []byte, macros, global map[string]MacroInfo) *Catalog {
 					continue
 				}
 			}
+			// 普通小写标识符的函数式宏（如 ofMatrix4x4.cpp 内的
+			// `#define swap(a,i,j)`）多为实现文件的局部辅助宏，只在真正可见
+			// 它的翻译单元内生效。项目级并集若把它套到无关文件，会把同名
+			// 真实函数/方法调用（`void C::swap(C&)`、`a.swap(b)`）当成宏调用
+			// 整段置空，产出空名字方法与丢失的 CALL。
+			if skipKeywords && info.Kind == MacroFunction && !isMacroLikeName(name) {
+				continue
+			}
 			if info.Kind == MacroFunction {
 				t.fn[name] = true
 				delete(t.obj, name)
@@ -213,6 +221,21 @@ func (t *Catalog) isObject(name string) bool {
 func (t *Catalog) lookup(name string) (MacroInfo, bool) {
 	info, ok := t.info[name]
 	return info, ok
+}
+
+// vaArgsPassthrough 判定 name 是否为展开体恰为 `__VA_ARGS__` 的透传宏
+// （`#define OF_DEPRECATED_MSG(message, ...) __VA_ARGS__`）。这类宏不改变
+// 语法，只把可变实参原样展开，归一化时应丢弃宏名、括号与 `...` 之前的
+// 具名实参，保留可变实参本身。返回需要丢弃的具名实参个数。
+func (t *Catalog) vaArgsPassthrough(name string) (int, bool) {
+	info, ok := t.info[name]
+	if !ok || info.Kind != MacroFunction {
+		return 0, false
+	}
+	if strings.TrimSpace(info.Body) != "__VA_ARGS__" {
+		return 0, false
+	}
+	return info.FixedParams, true
 }
 
 // isAttributeObject 判定 name 是否为「空展开/纯属性」的对象式宏。

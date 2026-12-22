@@ -4,6 +4,7 @@
 package linker
 
 import (
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -287,7 +288,7 @@ func (c *includeClosureCache) visible(from string) map[string]bool {
 				if imp == nil {
 					continue
 				}
-				for _, included := range resolveIncludePath(c.files, imp.RawImportPath) {
+				for _, included := range resolveIncludePath(c.files, fc.FilePath(), imp.RawImportPath) {
 					if !seen[included] {
 						queue = append(queue, included)
 					}
@@ -299,24 +300,98 @@ func (c *includeClosureCache) visible(from string) map[string]bool {
 	return seen
 }
 
-// resolveIncludePath 把 include 原始路径解析为项目内文件路径：
-// 先精确匹配，再按路径后缀匹配（`base.h` 命中 `collector/base.h`）。
-func resolveIncludePath(files map[string]core.FileContext, raw string) []string {
+// resolveIncludePath 把 include 原始路径解析为项目内文件路径。
+//
+// 解析顺序与 C/C++ 预处理器一致：先按包含文件所在目录解析相对路径（同名头文件
+// 在不同目录时这是唯一的正确归属），再精确匹配项目根路径，最后按路径后缀匹配。
+// 后缀匹配必须只返回最贴近包含文件的那一个候选：同一 basename 在多个目录重复
+// （如各示例工程各有 ofApp.h）时，若把全部候选都视为可见，ImplLink 会把不同
+// 翻译单元的声明-定义交叉配对，关系数呈乘积级膨胀。
+func resolveIncludePath(files map[string]core.FileContext, from, raw string) []string {
 	raw = filepath.ToSlash(raw)
 	if raw == "" {
 		return nil
 	}
-	if _, ok := files[raw]; ok {
-		return []string{raw}
+	from = filepath.ToSlash(from)
+
+	// 1. 相对包含文件所在目录解析（含显式 ./ ../）。
+	if !strings.HasPrefix(raw, "/") && from != "" {
+		dir := ""
+		if i := strings.LastIndex(from, "/"); i >= 0 {
+			dir = from[:i]
+		}
+		cand := raw
+		if dir != "" {
+			cand = dir + "/" + raw
+		}
+		cand = normalizeRelPath(cand)
+		if _, ok := files[cand]; ok {
+			return []string{cand}
+		}
 	}
+
+	// 2. 作为项目根相对路径精确匹配。
+	if cand := normalizeRelPath(raw); cand != "" {
+		if _, ok := files[cand]; ok {
+			return []string{cand}
+		}
+	}
+
+	// 3. 路径后缀匹配：多个候选时取与包含文件目录公共前缀最长者，
+	// 相同时取字典序最小者，保证结果确定。
+	suffix := "/" + normalizeRelPath(raw)
 	var matches []string
-	suffix := "/" + raw
 	for path := range files {
 		if strings.HasSuffix(path, suffix) {
 			matches = append(matches, path)
 		}
 	}
-	return matches
+	if len(matches) == 0 {
+		return nil
+	}
+	fromDir := ""
+	if from != "" {
+		if i := strings.LastIndex(from, "/"); i >= 0 {
+			fromDir = from[:i]
+		}
+	}
+	best := matches[0]
+	bestScore := commonDirPrefix(fromDir, best)
+	for _, m := range matches[1:] {
+		score := commonDirPrefix(fromDir, m)
+		if score > bestScore || (score == bestScore && m < best) {
+			best, bestScore = m, score
+		}
+	}
+	return []string{best}
+}
+
+// normalizeRelPath 归一化路径中的 ./ 与 ../（不触碰绝对路径前缀）。
+func normalizeRelPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+// commonDirPrefix 返回两个路径的公共目录段数（用于同名头文件归属择近）。
+func commonDirPrefix(fromDir, file string) int {
+	a := strings.Split(fromDir, "/")
+	b := strings.Split(file, "/")
+	if len(b) > 1 {
+		b = b[:len(b)-1]
+	} else {
+		b = nil
+	}
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return n
 }
 
 // isDeclarationElem 判断元素是否标记为声明（extern 变量 / 前向声明等）。
