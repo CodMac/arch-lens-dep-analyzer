@@ -203,12 +203,23 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 
 	// 1. 确定搜索起始容器。
 	if receiver != "" {
-		if entries := helper.PreciseResolve(gc, fc, receiver); len(entries) > 0 {
-			first := entries[0].Element
-			switch first.Kind {
+		// 静态调用接收者可能是裸类型名（`Inner.staticMethod()`），且 Inner 可能来自
+		// 继承/词法外层/静态导入；按使用点作用域解析后再回退精确定位。
+		if typeElem := helper.ResolveTypeNameAt(gc, fc, node, receiver); typeElem != nil {
+			switch typeElem.Kind {
 			case model.Class, model.Interface, model.Enum:
-				container = first
+				container = typeElem
 				isStaticCall = true
+			}
+		}
+		if container == nil {
+			if entries := helper.PreciseResolve(gc, fc, receiver); len(entries) > 0 {
+				first := entries[0].Element
+				switch first.Kind {
+				case model.Class, model.Interface, model.Enum:
+					container = first
+					isStaticCall = true
+				}
 			}
 		}
 
@@ -239,7 +250,9 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 					typeQN, _ = recvVar.Extra.Mores[constants.FieldRawType].(string)
 				}
 				if typeQN != "" {
-					if ents := helper.PreciseResolve(gc, fc, helper.Clean(typeQN)); len(ents) > 0 {
+					if typeElem := helper.ResolveTypeNameAt(gc, fc, node, typeQN); typeElem != nil {
+						container = typeElem
+					} else if ents := helper.PreciseResolve(gc, fc, helper.Clean(typeQN)); len(ents) > 0 {
 						container = ents[0].Element
 					}
 				}
@@ -319,7 +332,7 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 	}
 
 	// ④ 合拍性校正。
-	aligned := r.alignElementWithRelType(gc, fc, elem, relType)
+	aligned := r.alignElementWithRelType(gc, fc, ctx.ExpressNode, elem, relType)
 	if aligned != nil {
 		return adjustSwitchLabelTarget(node, aligned)
 	}
@@ -728,7 +741,12 @@ func (r *SymbolResolver) resolveSwitchLabelEnumConstant(gc core.GlobalContext, f
 	if typeText == "" || typeText == "unknown" {
 		return nil
 	}
-	enumType := r.ResolveType(gc, fc, typeText, model.Class)
+	// 选择器类型可能是裸名（字段 raw_type / cast / new），需按使用点作用域解析：
+	// 继承的成员枚举（`switch (kind)` 中 Kind 声明在父类）、词法外层嵌套枚举等。
+	enumType := helper.ResolveTypeNameAt(gc, fc, selector, typeText)
+	if enumType == nil {
+		enumType = r.ResolveType(gc, fc, typeText, model.Class)
+	}
 	if enumType == nil || enumType.Kind != model.Enum {
 		return nil
 	}
@@ -762,7 +780,7 @@ func adjustSwitchLabelTarget(node coreast.Node, elem *model.CodeElement) *model.
 // =============================================================================
 
 // alignElementWithRelType 校验推导结果是否符合关系类型预期，必要时语义修正。
-func (r *SymbolResolver) alignElementWithRelType(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement, relType model.DependencyType) *model.CodeElement {
+func (r *SymbolResolver) alignElementWithRelType(gc core.GlobalContext, fc core.FileContext, node coreast.Node, elem *model.CodeElement, relType model.DependencyType) *model.CodeElement {
 	if elem == nil {
 		return nil
 	}
@@ -810,16 +828,27 @@ func (r *SymbolResolver) alignElementWithRelType(gc core.GlobalContext, fc core.
 			return elem
 		case model.Field, model.Variable:
 			if elem.Extra != nil {
+				// 声明的 raw 类型可能只在使用点作用域可见（继承/词法外层嵌套类型），
+				// 必须按 node 作用域解析，不能直接走无上下文的 ResolveType。
 				if raw, ok := elem.Extra.Mores[constants.FieldRawType].(string); ok {
+					if t := helper.ResolveTypeNameAt(gc, fc, node, raw); t != nil {
+						return t
+					}
 					return r.ResolveType(gc, fc, raw, model.Class)
 				}
 				if raw, ok := elem.Extra.Mores[constants.VariableRawType].(string); ok {
+					if t := helper.ResolveTypeNameAt(gc, fc, node, raw); t != nil {
+						return t
+					}
 					return r.ResolveType(gc, fc, raw, model.Class)
 				}
 			}
 		case model.Method:
 			if elem.Extra != nil {
 				if raw, ok := elem.Extra.Mores[constants.MethodReturnType].(string); ok {
+					if t := helper.ResolveTypeNameAt(gc, fc, node, raw); t != nil {
+						return t
+					}
 					return r.ResolveType(gc, fc, raw, model.Class)
 				}
 			}

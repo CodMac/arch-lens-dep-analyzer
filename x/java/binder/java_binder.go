@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
-	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/constants"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/symbol_resolver"
@@ -106,49 +105,10 @@ func (b *Binder) resolveToQNScoped(gc core.GlobalContext, fCtx core.FileContext,
 		return rawType
 	}
 
-	// 短名 + owner 作用域：沿词法嵌套链上溯查找（仅接受类型类）。
-	// JLS §7.5.1：单类型导入优先级高于同包类型。若存在非通配符单类型导入，
-	// 跳过作用域上溯（其可能命中同包外层类，如 C-4 core.Parameter 遮蔽
-	// io.r2dbc.spi.Parameter），直接走严格类型解析的 import 优先级。
-	if !strings.Contains(rawType, ".") && ownerQN != "" && !hasSingleTypeImport(fCtx, rawType) {
-		owner := helper.GetOwnerClassQNScoped(gc, fCtx, &model.CodeElement{QualifiedName: ownerQN})
-		for scope := owner; scope != ""; {
-			scoped := scope + "." + rawType
-			if entry, ok := core.FindByQualifiedNameScoped(gc, fCtx, scoped); ok && helper.IsTypeKind(entry.Element.Kind) {
-				return entry.Element.QualifiedName
-			}
-			// 继承的成员类型：实现类可按简单名引用父接口/父类声明的嵌套类型
-			// （如 `MethodReference implements Assignment` 内 `AssignmentType getType()`，
-			// AssignmentType 声明在 Assignment 中）。仅走词法链会绑定失败、留下裸名。
-			if elem := helper.ResolveInheritedMemberType(gc, fCtx, scope, rawType); elem != nil {
-				return elem.QualifiedName
-			}
-			parentEntry, ok := core.FindByQualifiedNameScoped(gc, fCtx, scope)
-			if !ok {
-				break
-			}
-			scope = parentEntry.ParentQN
-		}
+	// 统一作用域解析：词法嵌套链 + 各层继承成员类型（单类型导入优先），
+	// 未命中再走同包/通配/静态导入/全局 QN。
+	if ele := helper.ResolveTypeNameScoped(gc, fCtx, ownerQN, rawType); ele != nil {
+		return ele.QualifiedName
 	}
-
-	ele := helper.ResolveTypeStrict(gc, fCtx, rawType)
-	if ele == nil {
-		return rawType // 泛型变量/通配符等非类型：保留原始文本，QN 绑定失败不致命
-	}
-	return ele.QualifiedName
-}
-
-// hasSingleTypeImport 判断文件是否存在指定短名的非通配符单类型导入。
-// 用于 resolveToQNScoped 的 JLS §7.5.1 优先级判断：单类型导入遮蔽同包类型。
-func hasSingleTypeImport(fCtx core.FileContext, shortName string) bool {
-	imps, ok := fCtx.Imports()[shortName]
-	if !ok {
-		return false
-	}
-	for _, imp := range imps {
-		if !imp.BoolAttr(constants.ImportAttrIsWildcard) {
-			return true
-		}
-	}
-	return false
+	return rawType // 泛型变量/通配符等非类型：保留原始文本，QN 绑定失败不致命
 }

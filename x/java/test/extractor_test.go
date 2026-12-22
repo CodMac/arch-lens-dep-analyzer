@@ -2456,6 +2456,116 @@ func TestExtractorInheritedNestedEnum(t *testing.T) {
 	}
 }
 
+// TestExtractorTypeResolutionMatrix 是类型解析的系统性回归矩阵：把「类型名产生源 ×
+// 引用位置 × 作用域/导入形态」的同类缺陷一次性固定下来，避免逐案打补丁。
+//
+// 覆盖：
+//   - 继承的成员类型（简单名）在 字段/局部变量/返回/new/cast/instanceof/throws/
+//     静态访问/静态常量/点分嵌套/数组元素/泛型实参/类字面量/方法引用 中的解析；
+//   - 词法外层类的嵌套类型（同级嵌套类、匿名类内部）；
+//   - 静态导入的嵌套类型（显式 import static、通配 import static）；
+//   - switch 四种选择器（变量/字段/方法调用/强转）；
+//   - 类型变量上界（class/method 级）作为接收者；
+//   - 声明侧结构关系（throws、TYPE_ARG）也必须走作用域解析。
+func TestExtractorTypeResolutionMatrix(t *testing.T) {
+	paths := resolveSuitePaths(t, "type_resolution_matrix", filepath.Join("type_resolution_matrix", "sub"))
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		pkg = "com.example.rel.typeres."
+		sub = pkg + "Sub."
+
+		innerQN  = pkg + "Base.Inner"
+		innerHi  = innerQN + ".hello()"
+		innerSt  = innerQN + ".sstatic()"
+		innerNew = innerQN + ".Inner()"
+		innerCon = innerQN + ".CONST"
+		deepQN   = innerQN + ".Deep"
+		deepCall = deepQN + ".deep()"
+		excQN    = pkg + "Base.NestedException"
+
+		lexHi = pkg + "Outer.LexInner.hi()"
+		lexSt = pkg + "Outer.LexInner.shi()"
+		n2QN  = pkg + "Base.Outer2.Nested2.n2()"
+	)
+
+	assertRel := func(relType model.DependencyType, srcQN, tgtQN string, tgtKind model.ElementKind) {
+		t.Helper()
+		if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == relType && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == srcQN && r.Target.QualifiedName == tgtQN &&
+				(tgtKind == "" || r.Target.Kind == tgtKind) && !r.Target.IsFormExternal
+		}); rel == nil {
+			t.Errorf("%s %s -> %s (%s, internal) 未找到", relType, srcQN, tgtQN, tgtKind)
+		}
+	}
+
+	// —— 继承成员类型：表达式侧 ——
+	assertRel(model.Call, sub+"useField()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useLocal()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useStaticNested()", innerSt, model.Method)
+	assertRel(model.Call, sub+"makeInner()", innerNew, model.Method)
+	assertRel(model.Call, sub+"useNew()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useCastExpr(Object)", innerHi, model.Method)
+	assertRel(model.Call, sub+"useChainedReturn()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useDottedNested()", deepCall, model.Method)
+	assertRel(model.Call, sub+"useArrayElement()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useGenericElement()", innerHi, model.Method)
+	assertRel(model.Use, sub+"useConst()", innerCon, model.Field)
+	assertRel(model.Use, sub+"useClassLiteral()", innerQN, model.Class)
+	assertRel(model.Call, sub+"useMethodRef()", innerNew, model.Method)
+	assertRel(model.Cast, sub+"useCastExpr(Object)", innerQN, model.Class)
+	assertRel(model.Cast, sub+"useInstanceOf(Object)", innerQN, model.Class)
+	assertRel(model.Create, sub+"makeInner()", innerQN, model.Class)
+	assertRel(model.Create, sub+"useNew()", innerQN, model.Class)
+	assertRel(model.Return, sub+"makeInner()", innerQN, model.Class)
+	assertRel(model.Parameter, sub+"takeInner(Inner)", innerQN, model.Class)
+	assertRel(model.Call, sub+"takeInner(Inner)", innerHi, model.Method)
+	assertRel(model.Call, sub+"useQualifiedNew()", innerHi, model.Method)
+	assertRel(model.Create, sub+"useQualifiedNew()", innerQN, model.Class)
+
+	// —— switch 四种选择器 ——
+	for method, names := range map[string][]string{
+		"switchVariable()":   {"A", "B"},
+		"switchField()":      {"B", "C"},
+		"switchMethod()":     {"C", "A"},
+		"switchCast(Object)": {"A", "C"},
+	} {
+		for _, n := range names {
+			assertRel(model.Use, sub+method, pkg+"Base.Kind."+n, model.EnumConstant)
+		}
+	}
+	assertRel(model.Cast, sub+"switchCast(Object)", pkg+"Base.Kind", model.Enum)
+
+	// —— 声明侧结构关系：throws / TYPE_ARG ——
+	assertRel(model.Throw, sub+"useThrows()", excQN, model.Class) // 签名 throws
+	assertRel(model.Create, sub+"useThrows()", excQN, model.Class)
+	assertRel(model.TypeArg, sub+"list", innerQN, model.Class)
+	assertRel(model.TypeArg, sub+"useMethodRef()", innerQN, model.Class)
+	assertRel(model.Extend, pkg+"Sub", pkg+"Base", model.Class)
+
+	// catch 形参类型（Binder 作用域绑定）
+	AssertMores(t, gc, sub+"useCatch().block$2.e", constants.VariableTypeWithQN, excQN)
+
+	// —— 类型变量上界作为接收者 ——
+	assertRel(model.Call, pkg+"GenericBound.useBound()", innerHi, model.Method)
+	assertRel(model.Call, pkg+"GenericBound.useMethodBound(U)", innerHi, model.Method)
+	assertRel(model.TypeArg, pkg+"GenericBound", innerQN, model.Class)
+	assertRel(model.TypeArg, pkg+"GenericBound.useMethodBound(U)", innerQN, model.Class)
+
+	// —— 词法外层类型 / 匿名类 ——
+	assertRel(model.Call, pkg+"Outer.Holder.use()", lexHi, model.Method)
+	assertRel(model.Call, pkg+"Outer.Holder.useStatic()", lexSt, model.Method)
+	assertRel(model.Call, pkg+"Outer.anonymousClass$1.run()", lexHi, model.Method)
+
+	// —— 静态导入的嵌套类型（显式/通配） ——
+	assertRel(model.Call, pkg+"sub.UseStaticImports.useExplicit()", innerHi, model.Method)
+	assertRel(model.Call, pkg+"sub.UseStaticImports.useNested()", n2QN, model.Method)
+	assertRel(model.Call, pkg+"sub.UseWildcardStaticImport.useWildcardInner()", innerHi, model.Method)
+	assertRel(model.Call, pkg+"sub.UseWildcardStaticImport.useWildcardNested()", n2QN, model.Method)
+	assertRel(model.Create, pkg+"sub.UseWildcardStaticImport.useWildcardNested()", pkg+"Base.Outer2.Nested2", model.Class)
+}
+
 // TestExtractorMultiDeclaratorSource 回归「多声明符字段初始化器动作归属」缺陷：
 //   - 采集层：`String B = "y", C = A + B;` 中 B、C 属于同一 field_declaration，
 //     每个字段元素的 Location 应取各自的 variable_declarator 区间（同 StartLine、不同 StartColumn），

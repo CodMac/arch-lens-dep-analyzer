@@ -659,41 +659,16 @@ func (cr *ChainResolver) resolveTypeStrictAt(node coreast.Node, name string) *mo
 	if clean == "" {
 		return nil
 	}
-	// 基本类型产 PRIMITIVE 专用元素（保留类型语义）。
-	if helper.IsPrimitiveType(clean) {
-		return &model.CodeElement{Name: clean, QualifiedName: clean, Kind: model.Primitive, IsFormExternal: true}
-	}
-	// 先按符号表解析：单大写字母既可能是泛型类型变量，也可能是真实类名
-	//（如测试内的局部类 X），只有确实未命中时才按类型变量丢弃。
-	if elem := cr.resolveTypeFromNameAt(node, clean); elem != nil && isTypeKind(elem.Kind) {
+
+	// 统一作用域解析：文件内短名（按 node 消歧）→ 词法外层/继承成员类型 →
+	// 单类型导入 → 同包/通配/静态导入 → 全局 QN。表达式层（字段/方法返回接收者、
+	// cast/new/throws、点分嵌套）都走这一入口，避免各入口各缺一种作用域。
+	if elem := helper.ResolveTypeNameAt(cr.gc, cr.fc, node, clean); elem != nil {
 		return elem
 	}
+	// 单大写字母且未命中：视为泛型类型变量，不产外部类型依赖。
 	if helper.IsTypeVariable(clean) {
 		return nil
-	}
-
-	// 单类型导入 / 通配符导入 / 同包 / 全局 QN 逐级重解析（仅接受类型类）。
-	if imps, ok := cr.fc.Imports()[clean]; ok {
-		for _, imp := range imps {
-			if imp.BoolAttr(constants.ImportAttrIsWildcard) {
-				basePath := strings.TrimSuffix(imp.RawImportPath, "*")
-				if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, basePath+clean); ok && isTypeKind(def.Element.Kind) {
-					return def.Element
-				}
-				continue
-			}
-			if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, imp.RawImportPath); ok && isTypeKind(def.Element.Kind) {
-				return def.Element
-			}
-		}
-	}
-	if pkgQN := cr.gc.BuildQualifiedName(helper.PackageNameOf(cr.fc), clean); pkgQN != clean {
-		if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, pkgQN); ok && isTypeKind(def.Element.Kind) {
-			return def.Element
-		}
-	}
-	if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, clean); ok && isTypeKind(def.Element.Kind) {
-		return def.Element
 	}
 
 	// 外部类型兜底：有 import 用 import 包前缀，否则归 <external>（与 ResolveType 口径一致）。

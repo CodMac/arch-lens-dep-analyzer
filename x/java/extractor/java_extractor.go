@@ -191,7 +191,7 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 						}
 					}
 					if target == nil {
-						target = helper.ResolveTypeStrict(gc, fCtx, typePart)
+						target = helper.ResolveTypeNameScoped(gc, fCtx, elem.QualifiedName, typePart)
 					}
 					// 泛型变量参数（T data）解析为 nil，不产关系。
 					if target == nil {
@@ -225,8 +225,19 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 				}
 			}
 			if ths, ok := elem.Extra.Mores[constants.MethodThrowsTypes].([]string); ok {
-				for _, ex := range ths {
-					target := helper.ResolveTypeStrict(gc, fCtx, ex)
+				qnThrows, _ := elem.Extra.Mores[constants.MethodThrowsTypesWithQN].([]string)
+				for i, ex := range ths {
+					// 与 PARAMETER/RETURN 对称：优先用 Binder 已消解的作用域 QN
+					// （throws 继承嵌套异常、同文件同名嵌套类型等）。
+					var target *model.CodeElement
+					if i < len(qnThrows) && qnThrows[i] != "" {
+						if entry, found := core.FindByQualifiedNameScoped(gc, fCtx, qnThrows[i]); found {
+							target = entry.Element
+						}
+					}
+					if target == nil {
+						target = helper.ResolveTypeNameScoped(gc, fCtx, elem.QualifiedName, ex)
+					}
 					if target == nil {
 						continue
 					}
@@ -700,7 +711,11 @@ func (e *Extractor) resolveTypeForElement(gc core.GlobalContext, fCtx core.FileC
 			}
 		}
 	}
-	return helper.ResolveTypeStrict(gc, fCtx, raw)
+	ownerQN := ""
+	if elem != nil {
+		ownerQN = elem.QualifiedName
+	}
+	return helper.ResolveTypeNameScoped(gc, fCtx, ownerQN, raw)
 }
 
 // extractTypeFromParam 从参数原始文本中提取类型部分（PARAMETER 关系用）。

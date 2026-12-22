@@ -256,6 +256,239 @@ func resolveSimpleScoped(gc core.GlobalContext, fc core.FileContext, scopeStart,
 	return nil
 }
 
+// ResolveTypeNameScoped 按声明元素 ownerQN 的作用域解析类型名，用于声明处结构关系
+// （泛型实参、throws、参数/返回类型文本等，调用点只有元素 QN 而没有 AST 节点）。
+// 解析顺序与 binder 一致：词法外层链 + 各层继承成员类型（单类型导入优先），
+// 未命中再走 ResolveTypeStrict（同包/通配导入/全局 QN + 外部兜底）。
+func ResolveTypeNameScoped(gc core.GlobalContext, fc core.FileContext, ownerQN, raw string) *model.CodeElement {
+	clean := Clean(raw)
+	if clean == "" {
+		return nil
+	}
+	if !strings.Contains(clean, ".") && ownerQN != "" && !hasSingleTypeImport(fc, clean) {
+		owner := GetOwnerClassQNScoped(gc, fc, &model.CodeElement{QualifiedName: ownerQN})
+		for scope := owner; scope != ""; {
+			if entry, ok := core.FindByQualifiedNameScoped(gc, fc, scope+"."+clean); ok && IsTypeKind(entry.Element.Kind) {
+				return entry.Element
+			}
+			if elem := ResolveInheritedMemberType(gc, fc, scope, clean); elem != nil {
+				return elem
+			}
+			parent, ok := core.FindByQualifiedNameScoped(gc, fc, scope)
+			if !ok || parent.Element.Kind == model.Package {
+				break
+			}
+			scope = parent.ParentQN
+		}
+	}
+	return ResolveTypeStrict(gc, fc, raw)
+}
+
+// ResolveTypeNameAt 在 node 所在的词法/声明作用域解析类型名，仅返回源码内类型命中，
+// 未命中返回 nil（由调用方决定外部兜底口径）。
+//
+// 这是表达式/动作层（接收者类型、cast/new/throws、switch 选择器、类型兜底等）的
+// 统一解析入口，避免各入口各写一套短名查找而漏掉某些作用域。解析顺序：
+//  1. 精确 QN（含点分嵌套）；
+//  2. 基本类型；
+//  3. 文件内短名（按 node 外层类作用域消歧）；
+//  4. node 外层类链 + 各层继承成员类型（实现类引用父接口/父类嵌套类型）；
+//  5. 点分嵌套：首段按上述作用域解析后拼后缀（外层可来自继承）；
+//  6. 单类型导入（JLS §7.5.1，优先于同包）；
+//  7. 同包 / 通配导入 / 静态导入 / 全局 QN（PreciseResolveType）。
+func ResolveTypeNameAt(gc core.GlobalContext, fc core.FileContext, node coreast.Node, raw string) *model.CodeElement {
+	return resolveTypeNameAt(gc, fc, node, raw, 0)
+}
+
+func resolveTypeNameAt(gc core.GlobalContext, fc core.FileContext, node coreast.Node, raw string, depth int) *model.CodeElement {
+	simple := Clean(raw)
+	if simple == "" || depth > 8 {
+		return nil
+	}
+
+	// 1. 精确 QN。
+	if def, ok := core.FindByQualifiedNameScoped(gc, fc, simple); ok && IsTypeKind(def.Element.Kind) {
+		return def.Element
+	}
+	// 2. 基本类型。
+	if IsPrimitiveType(simple) {
+		return &model.CodeElement{Name: simple, QualifiedName: simple, Kind: model.Primitive, IsFormExternal: true}
+	}
+
+	// 3. 文件内短名（node 作用域消歧）。
+	if defs, ok := fc.FindByShortName(simple); ok {
+		for _, d := range ResolveInScope(gc, fc, node, defs) {
+			if IsTypeKind(d.Element.Kind) {
+				return d.Element
+			}
+		}
+	}
+
+	// 3.5 类型变量上界：`<T extends Base.Inner>` 时 T 的成员按上界类型解析。
+	if elem := resolveTypeParameterBound(gc, fc, node, simple, depth); elem != nil {
+		return elem
+	}
+
+	// 4. 词法外层类链 + 继承成员类型。
+	// 只上溯到类边界：包级类型的可见性受单类型导入遮蔽（JLS §7.5.1），必须留给
+	// 第 6 步的单类型导入统一裁决，不能在此按「包.短名」提前命中同包类型。
+	if scope, ok := typeScopeAt(fc, node); ok {
+		for scope != "" {
+			owner, found := core.FindByQualifiedNameScoped(gc, fc, scope)
+			if !found || owner.Element.Kind == model.Package {
+				break
+			}
+			if def, ok := core.FindByQualifiedNameScoped(gc, fc, scope+"."+simple); ok && IsTypeKind(def.Element.Kind) {
+				return def.Element
+			}
+			if elem := ResolveInheritedMemberType(gc, fc, scope, simple); elem != nil {
+				return elem
+			}
+			scope = owner.ParentQN
+		}
+	}
+
+	// 5. 点分嵌套：首段可能来自词法/继承作用域（如继承的 Inner.Deep）。
+	if idx := strings.Index(simple, "."); idx > 0 {
+		if outer := resolveTypeNameAt(gc, fc, node, simple[:idx], depth+1); outer != nil {
+			if def, found := core.FindByQualifiedNameScoped(gc, fc, outer.QualifiedName+simple[idx:]); found && IsTypeKind(def.Element.Kind) {
+				return def.Element
+			}
+		}
+	}
+
+	// 6. 单类型导入。
+	if elem, ok := resolveBySingleTypeImport(gc, fc, simple); ok && IsTypeKind(elem.Kind) {
+		return elem
+	}
+
+	// 7. 同包 / 通配导入 / 静态导入 / 全局 QN。
+	if defs := PreciseResolveType(gc, fc, simple); len(defs) > 0 {
+		return defs[0].Element
+	}
+	return nil
+}
+
+// resolveTypeParameterBound 解析类型变量 simple 的上界类型（`<T extends Base.Inner>`）。
+// 依次查最近方法、最近类及其词法外层类的 type_parameters；上界再按同一作用域解析。
+// 无上界（隐式 Object）或上界为外部类型时返回 nil（不产类型依赖）。
+func resolveTypeParameterBound(gc core.GlobalContext, fc core.FileContext, node coreast.Node, simple string, depth int) *model.CodeElement {
+	if node == nil || simple == "" {
+		return nil
+	}
+	if method := GetBestElement(fc, node, []model.ElementKind{model.Method}); method != nil {
+		if bound := typeParameterBoundOf(method, simple); bound != "" {
+			return resolveTypeNameAt(gc, fc, node, bound, depth+1)
+		}
+	}
+	cls := GetBestElement(fc, node, []model.ElementKind{
+		model.Class, model.Interface, model.Enum, model.KAnnotation, model.AnonymousClass,
+	})
+	for cls != nil {
+		entry, ok := core.FindByQualifiedNameScoped(gc, fc, cls.QualifiedName)
+		if !ok {
+			break
+		}
+		if bound := typeParameterBoundOf(entry.Element, simple); bound != "" {
+			return resolveTypeNameAt(gc, fc, node, bound, depth+1)
+		}
+		if entry.ParentQN == "" {
+			break
+		}
+		parent, ok := core.FindByQualifiedNameScoped(gc, fc, entry.ParentQN)
+		if !ok || !IsTypeKind(parent.Element.Kind) {
+			break
+		}
+		cls = parent.Element
+	}
+	return nil
+}
+
+// typeParameterBoundOf 从元素的 type_parameters 原始文本中取出指定类型变量的上界。
+// 文本形如 `<T extends Base.Inner, U extends Number & Comparable<U>>`：
+// 按顶层逗号切分声明，取 `NAME extends BOUND` 的首个上界（多界取第一个）。
+func typeParameterBoundOf(elem *model.CodeElement, name string) string {
+	if elem == nil || elem.Extra == nil {
+		return ""
+	}
+	raw, _ := elem.Extra.Mores[constants.ClassTypeParameters].(string)
+	if raw == "" {
+		raw, _ = elem.Extra.Mores[constants.MethodTypeParameters].(string)
+	}
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "<")
+	raw = strings.TrimSuffix(raw, ">")
+	if raw == "" {
+		return ""
+	}
+	for _, decl := range splitTopLevel(raw, ',') {
+		fields := strings.Fields(decl)
+		if len(fields) < 3 || fields[0] != name || fields[1] != "extends" {
+			continue
+		}
+		bound := strings.Join(fields[2:], " ")
+		if idx := strings.Index(bound, "&"); idx >= 0 {
+			bound = strings.TrimSpace(bound[:idx])
+		}
+		return bound
+	}
+	return ""
+}
+
+// splitTopLevel 按 sep 切分，忽略 <>、()、[] 内的分隔符。
+func splitTopLevel(s string, sep rune) []string {
+	var out []string
+	angle, paren, bracket := 0, 0, 0
+	start := 0
+	for i, r := range s {
+		switch r {
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 {
+				angle--
+			}
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		default:
+			if r == sep && angle == 0 && paren == 0 && bracket == 0 {
+				out = append(out, strings.TrimSpace(s[start:i]))
+				start = i + len(string(r))
+			}
+		}
+	}
+	if start <= len(s) {
+		if tail := strings.TrimSpace(s[start:]); tail != "" {
+			out = append(out, tail)
+		}
+	}
+	return out
+}
+
+// typeScopeAt 返回 node 所在的最内层类型（类/接口/枚举/注解/匿名类）QN。
+func typeScopeAt(fc core.FileContext, node coreast.Node) (string, bool) {
+	if node == nil {
+		return "", false
+	}
+	scope := GetBestElement(fc, node, []model.ElementKind{
+		model.Class, model.Interface, model.Enum, model.KAnnotation, model.AnonymousClass,
+	})
+	if scope == nil {
+		return "", false
+	}
+	return scope.QualifiedName, true
+}
+
 // ResolveInheritedMemberType 在 ownerQN 对应类型（类/接口/枚举/注解）的继承链上
 // 查找名为 simple 的成员类型。用于「实现类按简单名引用父接口/父类声明的嵌套类型」
 // 的场景（如 `MethodReference implements Assignment` 内的 `AssignmentType`）。
