@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
 // MacroKind 宏种类。
@@ -531,7 +532,7 @@ func alignasSpecLen(s string) (int, bool) {
 
 // resolveIncludePath 解析 include 目标为已知文件集中的绝对路径。
 func resolveIncludePath(from, raw string, fileSet map[string]bool, byBase map[string][]string) string {
-	raw = strings.ReplaceAll(raw, "\\", "/")
+	raw = helper.NormalizePathSeparators(raw)
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
@@ -560,5 +561,5 @@ func normalizeMacroPath(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
-	return filepath.ToSlash(p)
+	return helper.NormalizePathSeparators(p)
 }

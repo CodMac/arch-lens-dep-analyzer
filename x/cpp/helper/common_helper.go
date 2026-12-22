@@ -25,6 +25,13 @@ func SplitQN(qn string) []string {
 	return strings.Split(qn, QNSep)
 }
 
+// NormalizePathSeparators 无条件把 Windows 反斜杠替换为 '/'。
+// 与 filepath.ToSlash 不同，它在所有平台都把 `\` 视为分隔符，保证
+// Windows 风格 include（`..\ofApp.h`）在非 Windows 上也按同一规范解析。
+func NormalizePathSeparators(p string) string {
+	return strings.ReplaceAll(p, "\\", "/")
+}
+
 // GetNodeContent 返回节点覆盖的源码文本。
 func GetNodeContent(n coreast.Node, src []byte) string {
 	if n == nil {

@@ -159,6 +159,8 @@ func TestLinkerCppImplLinkNestedInclude(t *testing.T) {
 		{"linker/cpp/impl_nested_include/app/sub/helper.cpp", "linker/cpp/impl_nested_include/app/sub/helper.h"},
 		{"linker/cpp/impl_nested_include/other/helper.cpp", "linker/cpp/impl_nested_include/other/helper.h"},
 		{"linker/cpp/impl_nested_include/app/sub/deep.cpp", "linker/cpp/impl_nested_include/app/ofApp.h"},
+		// Windows 反斜杠 include 与 '/' 路径同规范解析。
+		{"linker/cpp/impl_nested_include/app/sub/win.cpp", "linker/cpp/impl_nested_include/app/ofApp.h"},
 	}
 	for _, w := range want {
 		w := w

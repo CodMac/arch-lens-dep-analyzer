@@ -303,3 +303,21 @@ func TestFunctionPointerSignatureStripsComments(t *testing.T) {
 		}
 	}
 }
+
+// TestNormalizePathSeparators 反斜杠归一化与运行平台无关：
+// 任意平台都应把 `\` 视为目录分隔符。
+func TestNormalizePathSeparators(t *testing.T) {
+	cases := map[string]string{
+		`..\ofApp.h`:      "../ofApp.h",
+		`sub\deep\foo.h`:  "sub/deep/foo.h",
+		"already/slash.h": "already/slash.h",
+		`mixed\path/to.h`: "mixed/path/to.h",
+		`no_separator.h`:  "no_separator.h",
+		"":                "",
+	}
+	for in, want := range cases {
+		if got := helper.NormalizePathSeparators(in); got != want {
+			t.Errorf("NormalizePathSeparators(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

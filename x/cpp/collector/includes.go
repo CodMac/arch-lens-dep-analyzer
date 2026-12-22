@@ -42,6 +42,9 @@ func (c *Collector) handleInclude(node coreast.Node, fCtx core.FileContext) {
 	if raw == "" {
 		return
 	}
+	// Windows 风格反斜杠统一为 '/'，使 RawImportPath 与项目内路径（统一 '/'
+	// 分隔）在同一规范下参与精确/后缀/相对匹配。
+	raw = helper.NormalizePathSeparators(raw)
 	isSystem := pathNode.Kind() == "system_lib_string"
 	alias := raw
 	if i := strings.LastIndexAny(raw, "/\\"); i >= 0 {

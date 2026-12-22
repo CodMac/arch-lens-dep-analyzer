@@ -271,6 +271,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | 同一 QN+签名在多个文件各有定义（条件编译桩类、合并副本、inline 分支） | **每份定义各自建链**：去重键含定义文件路径，避免后到定义被误判为重复而丢失 |
 | 声明所在头文件不在定义文件的 include 闭包内 | **不配对**：C++ 定义必须能看到其声明，否则会把不同翻译单元中同签名的独立函数（如各测试程序的 `main`）误配 |
 | 多个目录存在同名头文件（各示例工程各有 `ofApp.h`） | include 解析按「包含文件同目录 → 根相对精确 → 路径后缀择近（公共目录前缀最长，同分取字典序最小）」只解析出**一个**目标；否则全部同名头文件互相可见，声明-定义交叉配对会呈乘积级膨胀 |
+| Windows 反斜杠 include（`#include "..\ofApp.h"`、`<sub\foo.h>`） | Collector 存储前统一把 `\` 归一为 `/`；Linker/上下文解析与 Extractor 查找再做一次防御性归一，跨平台行为一致 |
 | 只声明无定义（`extern int extFunc()`） | 声明照常产出，**不建 ImplLink** |
 | 全局变量 `extern` 声明 + 定义（`extern int g;` ↔ `int g = 0;`） | 按 `QN + 原始类型` 配对，建 ImplLink（`cpp.is_declaration=true` 端为声明） |
 | `extern int g = 0;`（带初始化器的 extern） | 是**定义**，不标声明，不作为 ImplLink 声明端 |

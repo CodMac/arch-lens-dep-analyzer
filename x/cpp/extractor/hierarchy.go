@@ -118,15 +118,11 @@ func (e *Extractor) includedFilePaths(fCtx core.FileContext, gc core.GlobalConte
 				fileIdx = e.includeIndex(gc)
 			}
 			if target := fileIdx.lookup(imp.RawImportPath, fCtx.FilePath()); target != nil {
-				out[normalizeSlashes(target.QualifiedName)] = true
+				out[helper.NormalizePathSeparators(target.QualifiedName)] = true
 			}
 		}
 	}
 	return out
-}
-
-func normalizeSlashes(p string) string {
-	return strings.ReplaceAll(p, "\\", "/")
 }
 
 // includeIndex 返回按全局上下文缓存的 include 路径索引（只读，构建一次）。
@@ -165,7 +161,7 @@ func newFileIncludeIndex(gc core.GlobalContext) *fileIncludeIndex {
 		if def.Element.Kind != model.File {
 			continue
 		}
-		qn := strings.ReplaceAll(def.Element.QualifiedName, "\\", "/")
+		qn := helper.NormalizePathSeparators(def.Element.QualifiedName)
 		base := qn
 		if i := strings.LastIndex(base, "/"); i >= 0 {
 			base = base[i+1:]
@@ -182,8 +178,8 @@ func (idx *fileIncludeIndex) lookup(raw, fromFile string) *model.CodeElement {
 	if idx == nil {
 		return nil
 	}
-	raw = strings.ReplaceAll(raw, "\\", "/")
-	fromFile = strings.ReplaceAll(fromFile, "\\", "/")
+	raw = helper.NormalizePathSeparators(raw)
+	fromFile = helper.NormalizePathSeparators(fromFile)
 	base := raw
 	if i := strings.LastIndex(base, "/"); i >= 0 {
 		base = base[i+1:]
@@ -201,7 +197,7 @@ func (idx *fileIncludeIndex) lookup(raw, fromFile string) *model.CodeElement {
 		}
 		want = path.Clean(want)
 		for _, elem := range idx.byBase[base] {
-			if strings.ReplaceAll(elem.QualifiedName, "\\", "/") == want {
+			if helper.NormalizePathSeparators(elem.QualifiedName) == want {
 				return elem
 			}
 		}
@@ -217,14 +213,14 @@ func (idx *fileIncludeIndex) lookup(raw, fromFile string) *model.CodeElement {
 			want = dir + "/" + raw
 		}
 		for _, elem := range idx.byBase[base] {
-			if strings.ReplaceAll(elem.QualifiedName, "\\", "/") == want {
+			if helper.NormalizePathSeparators(elem.QualifiedName) == want {
 				return elem
 			}
 		}
 	}
 	suffix := "/" + raw
 	for _, elem := range idx.byBase[base] {
-		qn := strings.ReplaceAll(elem.QualifiedName, "\\", "/")
+		qn := helper.NormalizePathSeparators(elem.QualifiedName)
 		if qn == raw || strings.HasSuffix(qn, suffix) {
 			return elem
 		}

@@ -5,7 +5,6 @@ package linker
 
 import (
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
@@ -308,11 +307,11 @@ func (c *includeClosureCache) visible(from string) map[string]bool {
 // （如各示例工程各有 ofApp.h）时，若把全部候选都视为可见，ImplLink 会把不同
 // 翻译单元的声明-定义交叉配对，关系数呈乘积级膨胀。
 func resolveIncludePath(files map[string]core.FileContext, from, raw string) []string {
-	raw = filepath.ToSlash(raw)
+	raw = helper.NormalizePathSeparators(raw)
 	if raw == "" {
 		return nil
 	}
-	from = filepath.ToSlash(from)
+	from = helper.NormalizePathSeparators(from)
 
 	// 1. 相对包含文件所在目录解析（含显式 ./ ../）。
 	if !strings.HasPrefix(raw, "/") && from != "" {
