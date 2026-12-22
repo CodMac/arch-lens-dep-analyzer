@@ -673,7 +673,16 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 		if c.IsClaimed(s) {
 			continue
 		}
-		if !isAllCapsName(name) {
+		// 类型产出宏（`#define map_type(m,t) typename map_type_(m,t)`）即使小写，
+		// 在返回类型位置也按类型宏处理（`static map_type(A,B) f(...)`）。
+		typeMacro := isAllCapsName(name)
+		if !typeMacro {
+			if info, ok := c.cat.lookup(name); ok && info.Kind == MacroFunction &&
+				strings.Contains(info.Body, "typename") {
+				typeMacro = true
+			}
+		}
+		if !typeMacro {
 			continue
 		}
 		// 前一个非空白字符为 `=`/`.`/`->` 时是初始化器或成员调用，不是声明类型。
@@ -719,7 +728,7 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 			continue
 		}
 		switch c.src[k] {
-		case ';', ',', '[', ')', '=':
+		case ';', ',', '[', ')', '=', '(':
 			c.blank(j, close+1)
 		}
 	}

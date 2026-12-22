@@ -766,6 +766,9 @@ var declBodyKeywords = map[string]bool{
 	"typedef": true, "using": true, "template": true, "namespace": true,
 	"friend": true, "static": true, "const": true, "constexpr": true,
 	"extern": true,
+	// 编译期断言宏（`#define template_compile_assert(c,n) static_assert(c,#n)`）
+	// 是类作用域合法的声明式语句。
+	"static_assert": true, "_Static_assert": true,
 	// 展开体以类型关键字开头的声明（如 STRINGPIECE_BINARY_PREDICATE →
 	// `bool operator<(...) const { ... }`）。按声明式宏整行置空，避免
 	// 未展开的宏调用在类体内成为语法错误。
@@ -795,6 +798,12 @@ func declLikeBody(body string, t *Catalog, visiting map[string]bool) bool {
 	}
 	tok := b[s:i]
 	if declBodyKeywords[tok] {
+		return true
+	}
+	// 展开体定义运算符成员（`BCHAIN_OPERATOR(op)` →
+	// `_bchain<T> operator op (T) const { ... }`）：首个 token 是返回类型，
+	// 但体内 ` operator ` 表明这是声明式宏，调用行整行置空。
+	if strings.Contains(b, " operator ") || strings.HasPrefix(b, "operator ") {
 		return true
 	}
 	// 形如 `TypeName(args); ...`：展开体是构造器/成员函数声明

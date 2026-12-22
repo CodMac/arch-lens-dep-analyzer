@@ -203,6 +203,33 @@ func normalizeSyntaxKeywords(out, src []byte) {
 					i++
 					continue
 				}
+				// 表达式中的转换运算符调用 `!operator bool()`：置空 `operator` 后
+				// 得到 `!      bool()`，tree-sitter 按函数式转换/调用解析。仅当
+				// 前一非空白字符是运算符/分隔符（排除返回类型 + `operator bool()`
+				// 声明形态），且后接内置类型关键字与 `(` 时处理。
+				p := s - 1
+				for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+					p--
+				}
+				// 行首 `operator bool() const` 是转换运算符声明，不能置空。
+				exprCtx := s != firstNonSpace(line) && (p < 0 || line[p] == '!' || line[p] == '(' ||
+					line[p] == '=' || line[p] == ',' || line[p] == ';' || line[p] == '{')
+				j := i
+				for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+					j++
+				}
+				k := j
+				for k < len(line) && isIdentChar(line[k]) {
+					k++
+				}
+				if exprCtx && k > j && builtinTypeWords[string(line[j:k])] {
+					for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+						k++
+					}
+					if k < len(line) && line[k] == '(' {
+						blankRange(out, pos+s, pos+i)
+					}
+				}
 			case "__FILE__", "__DATE__", "__TIME__", "__TIMESTAMP__",
 				"__func__", "__FUNCTION__":
 				// 这些预定义宏在语法树里是标识符，但标准语义是字符串字面量。

@@ -5,6 +5,19 @@ import (
 	"strings"
 )
 
+// isPureStringLiteral 判断展开体是否恰为一个普通字符串字面量（`"..."`）。
+func isPureStringLiteral(body string) bool {
+	if len(body) < 2 || body[0] != '"' || body[len(body)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(body)-1; i++ {
+		if body[i] == '"' && body[i-1] != '\\' {
+			return false
+		}
+	}
+	return true
+}
+
 func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 	pos := 0
 	inDirective := false
@@ -60,6 +73,26 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 				if isVisibilityMacro(name) {
 					d.Blank(pos+s, pos+i)
 					continue
+				}
+				// 展开体恰为字符串字面量的对象式宏（`#define OS_STRING "Linux"`）：
+				// 在字符串拼接位置（`"prefix " OS_STRING " suffix"`）未展开时，
+				// 标识符夹在字符串字面量之间会让 tree-sitter 判 ERROR。等长改写为
+				// 同宽度字符串字面量（`"          "`），保留拼接语法。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					body := strings.TrimSpace(info.Body)
+					if isPureStringLiteral(body) && i-s >= 2 {
+						d.Blank(pos+s, pos+i)
+						d.out[pos+s] = '"'
+						d.out[pos+i-1] = '"'
+						continue
+					}
+					// 展开体恰为类型关键字（`#define PROPERTIES union`）：等长写回
+					// 关键字，使 `PROPERTIES { ... };` 恢复为匿名 union 声明。
+					if body == "union" || body == "struct" || body == "class" || body == "enum" {
+						d.Blank(pos+s, pos+i)
+						copy(d.out[pos+s:pos+i], body)
+						continue
+					}
 				}
 				// Qt 兼容的 emit 标记（AUI 定义为 `(*this) ^`）：去掉后
 				// `emit this->changed()` 恢复为普通调用表达式。
@@ -510,6 +543,15 @@ func blankStandaloneMacros(d *Document, cat *Catalog) {
 			if ok && info.Kind == MacroFunction {
 				pos = eol + 1
 				continue
+			}
+			// 展开体是类型关键字（`#define PROPERTIES union`）：由属性规则等长
+			// 写回 `union`，此处不能整行置空，否则匿名 union 声明丢失。
+			if ok {
+				switch strings.TrimSpace(info.Body) {
+				case "union", "struct", "class", "enum":
+					pos = eol + 1
+					continue
+				}
 			}
 			i := bytes.Index(line, []byte(name))
 			if i >= 0 {
