@@ -285,11 +285,19 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 				// 等长改写为「保留可变实参、置空宏名/括号/具名实参」；否则
 				// 未展开的宏调用会让 tree-sitter 把整个类或函数体判为 ERROR，
 				// 丢掉类元素与成员归属。
-				if skip, ok := cat.vaArgsPassthrough(name); ok {
+				if skip, semi, ok := cat.vaArgsPassthrough(name); ok {
 					if open, end, ok := callSpanAcross(d.src, pos+i); ok {
+						// 认领宏名 token，阻止行级规则（standalone/声明类型宏）
+						// 再次把整段调用置空，吞掉已保留的可变实参。
+						d.Claim(pos + s)
 						keep := argStartAt(d.src, open, end, skip)
 						d.Blank(pos+s, keep)
 						d.Blank(end-1, end)
+						// 展开体自带分号（`#define DECL(...) __VA_ARGS__;`）：
+						// 调用点未写分号时把右括号位等长补成 `;`。
+						if semi {
+							d.Rewrite(end-1, end, ";")
+						}
 						i = end - pos
 						continue
 					}

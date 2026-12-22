@@ -173,7 +173,11 @@ func newCatalog(src []byte, macros, global map[string]MacroInfo) *Catalog {
 			// 它的翻译单元内生效。项目级并集若把它套到无关文件，会把同名
 			// 真实函数/方法调用（`void C::swap(C&)`、`a.swap(b)`）当成宏调用
 			// 整段置空，产出空名字方法与丢失的 CALL。
-			if skipKeywords && info.Kind == MacroFunction && !isMacroLikeName(name) {
+			// 判据是「名字含小写字母」而非「非宏名形态」：`SWAP`/`REQUIRE` 这类
+			// 无下划线的全大写函数宏仍可能是跨文件的公共宏，应继续参与项目级
+			// 兜底；只有 `swap`/`min`/`move` 这类普通标识符形态的实现局部宏
+			// 才会与真实函数/方法同名。
+			if skipKeywords && info.Kind == MacroFunction && hasLowerLetter(name) {
 				continue
 			}
 			if info.Kind == MacroFunction {
@@ -227,15 +231,22 @@ func (t *Catalog) lookup(name string) (MacroInfo, bool) {
 // （`#define OF_DEPRECATED_MSG(message, ...) __VA_ARGS__`）。这类宏不改变
 // 语法，只把可变实参原样展开，归一化时应丢弃宏名、括号与 `...` 之前的
 // 具名实参，保留可变实参本身。返回需要丢弃的具名实参个数。
-func (t *Catalog) vaArgsPassthrough(name string) (int, bool) {
+func (t *Catalog) vaArgsPassthrough(name string) (fixed int, addSemicolon bool, ok bool) {
 	info, ok := t.info[name]
 	if !ok || info.Kind != MacroFunction {
-		return 0, false
+		return 0, false, false
 	}
-	if strings.TrimSpace(info.Body) != "__VA_ARGS__" {
-		return 0, false
+	// 允许展开体末尾带分号（`#define DECL(...) __VA_ARGS__;`）：宏本身补一个
+	// 分号，调用点未写分号时也必须补回；调用点已有分号则多出空语句，合法。
+	body := strings.TrimSpace(info.Body)
+	if strings.HasSuffix(body, ";") {
+		addSemicolon = true
+		body = strings.TrimSpace(strings.TrimSuffix(body, ";"))
 	}
-	return info.FixedParams, true
+	if body != "__VA_ARGS__" {
+		return 0, false, false
+	}
+	return info.FixedParams, addSemicolon, true
 }
 
 // isAttributeObject 判定 name 是否为「空展开/纯属性」的对象式宏。

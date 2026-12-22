@@ -145,6 +145,31 @@ func TestLinkerCppVariableImplLinkElaborated(t *testing.T) {
 	})
 }
 
+// TestLinkerCppImplLinkNestedInclude 嵌套目录中的显式相对 include（`../ofApp.h`）
+// 与尖括号 include（`<helper.h>`）都必须按定义文件所在目录择近配对：
+//   - app/sub/helper.cpp 只与 app/sub/helper.h 配对；
+//   - other/helper.cpp 只与 other/helper.h 配对，不得挂到 app/sub/helper.h；
+//   - app/sub/deep.cpp 的 `../ofApp.h` 与 app/ofApp.h 配对。
+func TestLinkerCppImplLinkNestedInclude(t *testing.T) {
+	paths := testsupport.ResolveTree(t, "linker/cpp/impl_nested_include", ".h", ".cpp")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	type pair struct{ src, dst string }
+	want := []pair{
+		{"linker/cpp/impl_nested_include/app/sub/helper.cpp", "linker/cpp/impl_nested_include/app/sub/helper.h"},
+		{"linker/cpp/impl_nested_include/other/helper.cpp", "linker/cpp/impl_nested_include/other/helper.h"},
+		{"linker/cpp/impl_nested_include/app/sub/deep.cpp", "linker/cpp/impl_nested_include/app/ofApp.h"},
+	}
+	for _, w := range want {
+		w := w
+		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink &&
+				r.Source.Path == w.src && r.Source.Kind == model.Method &&
+				r.Target.Path == w.dst && r.Target.Kind == model.MethodDecl
+		})
+	}
+}
+
 // TestLinkerCppImplLinkSameBasenameHeaders 不同目录存在同名头文件（各示例工程
 // 各有 ofApp.h）时，ImplLink 只能与定义文件所在目录的同名头文件配对，
 // 不得把所有同名头文件都视为可见，否则关系数呈乘积级膨胀。

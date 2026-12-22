@@ -166,7 +166,7 @@ func callSpanAcross(src []byte, from int) (open, end int, ok bool) {
 // 实参不足 skip 个时返回 end-1（即保留空内容）。顶层逗号判定计入
 // ()/[]/{} 嵌套深度并跳过字符串/字符字面量。
 func argStartAt(src []byte, open, end, skip int) int {
-	if open < 0 || end-1 <= open {
+	if open < 0 || end-1 <= open || skip <= 0 {
 		return open + 1
 	}
 	depth := 0
@@ -266,6 +266,17 @@ func isMacroLikeName(s string) bool {
 		}
 	}
 	return true
+}
+
+// hasLowerLetter 判断标识符是否含小写字母（即普通标识符形态，
+// 而非 `SWAP`/`REQUIRE` 这类全大写宏名形态）。
+func hasLowerLetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'a' && s[i] <= 'z' {
+			return true
+		}
+	}
+	return false
 }
 
 // isVisibilityMacro 判定宏名是否形如可见性/导出/调用约定宏：

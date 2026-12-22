@@ -2844,3 +2844,99 @@ func TestOperatorAssignMultilineReturnType(t *testing.T) {
 		t.Errorf("operator= definition wrongly rewritten as *this =:\n%s", out)
 	}
 }
+
+// TestNormalizeVaArgsPassthroughEdges 覆盖透传宏的形态矩阵：
+// 无具名参数 / 1 个 / 2 个具名参数、实参含嵌套逗号与字符串逗号、跨行调用、
+// 零可变实参、展开体末尾带分号。
+func TestNormalizeVaArgsPassthroughEdges(t *testing.T) {
+	file := filepath.Join(testsupport.TestDataDir, "preproc", "macro_passthrough_edges", "input.cpp")
+	dir := filepath.Dir(file)
+	idx := preproc.BuildMacroIndex(dir, []string{file})
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := preproc.NormalizeMacrosWith(src, idx.ForFile(file), idx.Global())
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	code := stripDefineLines(out)
+	for _, bad := range []string{"KEEP_ALL(", "KEEP_LAST(", "KEEP_AFTER_TWO(", "DECL_SEMI("} {
+		if bytes.Contains(code, []byte(bad)) {
+			t.Errorf("passthrough wrapper should be removed: %q\n%s", bad, out)
+		}
+	}
+	wants := []string{
+		"void legacy(int a, int b)",
+		"int x = 0",
+		"int y = 1",
+		"int z = 3",
+		"std::pair<int, int> p = {1, 2}",
+		"int multi = 4",
+		"int q = 5",
+	}
+	for _, want := range wants {
+		if !bytes.Contains(code, []byte(want)) {
+			t.Errorf("variadic argument lost, missing %q:\n%s", want, out)
+		}
+	}
+	parser := sitter.NewParser()
+	parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+	tree := parser.Parse(out, nil)
+	if nerr := countPreprocParseErrors(tree.RootNode()); nerr != 0 {
+		t.Fatalf("normalized source still has %d parse errors:\n%s", nerr, out)
+	}
+}
+
+// TestOperatorAssignDeclForms 覆盖行首 operator= 的声明形态：多行返回类型后的
+// 纯声明、noexcept、= delete、= default 必须保留；真正的方法内调用仍改写为
+// `*this =`。
+func TestOperatorAssignDeclForms(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/operator_assign_decl_forms/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	for _, want := range []string{
+		"operator=(const char *value)",
+		"operator=(const S &other) noexcept",
+		"operator=(const Param &other) = delete",
+		"operator=(Param &&other) = default",
+	} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("operator= declaration form mangled, missing %q:\n%s", want, out)
+		}
+	}
+	if got := bytes.Count(out, []byte("*this   =")); got != 3 {
+		t.Errorf("want 3 call rewrites, got %d:\n%s", got, out)
+	}
+	if bytes.Contains(out, []byte("*this   =(const")) || bytes.Contains(out, []byte("*this   =(Param")) {
+		t.Errorf("declaration wrongly rewritten as call:\n%s", out)
+	}
+	// `= delete` / `= default` 的引用形参写法本身是 tree-sitter-cpp 的语法边界，
+	// 这里只断言改写判定正确，不要求整段 ERROR-free。
+}
+
+// TestGlobalUppercaseFunctionMacroStillShared 回归：项目级并集只排除「含小写
+// 字母」的函数式宏；`SWAP`/`REQUIRE` 这类全大写（可无下划线）函数宏仍应作为
+// 跨文件公共宏在未 include 定义文件的 TU 中生效。
+func TestGlobalUppercaseFunctionMacroStillShared(t *testing.T) {
+	dir := filepath.Join(testsupport.TestDataDir, "preproc", "global_uppercase_function_macro")
+	def := filepath.Join(dir, "def.cpp")
+	use := filepath.Join(dir, "use.cpp")
+	idx := preproc.BuildMacroIndex(dir, []string{def, use})
+	if _, ok := idx.ForFile(use)["SWAP"]; ok {
+		t.Fatalf("use.cpp must not see SWAP in its own TU")
+	}
+	if _, ok := idx.Global()["SWAP"]; !ok {
+		t.Fatalf("uppercase function macro must be in project-wide union")
+	}
+	src, err := os.ReadFile(use)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := preproc.NormalizeMacrosWith(src, idx.ForFile(use), idx.Global())
+	if bytes.Contains(out, []byte("SWAP")) {
+		t.Errorf("uppercase function macro should still be applied globally:\n%s", out)
+	}
+}

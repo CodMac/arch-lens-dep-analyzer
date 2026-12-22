@@ -216,13 +216,7 @@ func normalizeSyntaxKeywords(out, src []byte) {
 					}
 					definition := close < 0
 					if close >= 0 {
-						j := close + 1
-						for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
-							j++
-						}
-						if j < len(line) && line[j] == '{' {
-							definition = true
-						}
+						definition = operatorAssignLooksDecl(line, i+1, close)
 					}
 					if !definition {
 						copy(out[pos+s:pos+s+len("operator=")], []byte("*this   ="))
@@ -846,4 +840,154 @@ func rebuildWithBlanked(m []byte, sub [][]byte, blankIdx int) []byte {
 		return out[:len(m)]
 	}
 	return out
+}
+
+// operatorAssignLooksDecl 判定行首 `operator=(...)` 是声明/定义而非表达式调用。
+// open 指向 '('，close 指向匹配的 ')”。返回类型写在上一行时该形态才会落在
+// 行首；此处结合括号后的限定符与实参形态区分：
+//   - `) {` / `) noexcept(...) {` / `) const {` → 定义；
+//   - `) = delete|default|0` / `) -> T` → 声明；
+//   - `) ;` → 实参像形参列表时视为声明，否则是调用 `operator=(rhs);`。
+func operatorAssignLooksDecl(line []byte, open, close int) bool {
+	j := close + 1
+	for j < len(line) {
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			j++
+		}
+		if j >= len(line) {
+			return true // 限定符/函数体在下一行
+		}
+		if w, n := identWordAt(line, j); n > 0 {
+			switch w {
+			case "const", "volatile", "override", "final", "mutable":
+				j += n
+				continue
+			case "noexcept", "throw":
+				j += n
+				k := j
+				for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+					k++
+				}
+				if k < len(line) && line[k] == '(' {
+					depth := 0
+					for ; k < len(line); k++ {
+						if line[k] == '(' {
+							depth++
+						} else if line[k] == ')' {
+							depth--
+							if depth == 0 {
+								k++
+								break
+							}
+						}
+					}
+					j = k
+				}
+				continue
+			}
+		}
+		if line[j] == '&' {
+			j++
+			if j < len(line) && line[j] == '&' {
+				j++
+			}
+			continue
+		}
+		break
+	}
+	if j >= len(line) {
+		return true
+	}
+	switch {
+	case line[j] == '{':
+		return true
+	case line[j] == ';':
+		return operatorAssignArgsAreParams(line, open, close)
+	case line[j] == '=':
+		k := j + 1
+		for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+			k++
+		}
+		if k < len(line) && (line[k] == '0' || line[k] == 'd') {
+			return true
+		}
+	case line[j] == '-' && j+1 < len(line) && line[j+1] == '>':
+		return true
+	}
+	return false
+}
+
+// operatorAssignArgsAreParams 粗判实参列表是否为形参声明列表。
+// 形参的典型信号：内置类型/限定符关键字、限定名 `::`、或「首字母大写的
+// 类型名 + 另一个标识符」。普通表达式实参（`rhs`、`a * b`）不含这些信号。
+func operatorAssignArgsAreParams(line []byte, open, close int) bool {
+	args := line[open+1 : close]
+	start, depth := 0, 0
+	for k := 0; k <= len(args); k++ {
+		atEnd := k == len(args)
+		if !atEnd {
+			switch args[k] {
+			case '(', '[', '{', '<':
+				depth++
+				continue
+			case ')', ']', '}', '>':
+				if depth > 0 {
+					depth--
+				}
+				continue
+			}
+		}
+		if !atEnd && !(args[k] == ',' && depth == 0) {
+			continue
+		}
+		if argLooksParam(args[start:k]) {
+			return true
+		}
+		start = k + 1
+	}
+	return false
+}
+
+func argLooksParam(arg []byte) bool {
+	var idents []string
+	for i := 0; i < len(arg); {
+		if arg[i] == ':' && i+1 < len(arg) && arg[i+1] == ':' {
+			return true
+		}
+		if !isIdentStartByte(arg[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < len(arg) && isIdentChar(arg[i]) {
+			i++
+		}
+		tok := string(arg[s:i])
+		if builtinTypeWords[tok] || declQualifierWords[tok] ||
+			tok == "const" || tok == "volatile" ||
+			tok == "struct" || tok == "class" || tok == "typename" ||
+			tok == "unsigned" || tok == "signed" || tok == "long" || tok == "short" {
+			return true
+		}
+		idents = append(idents, tok)
+	}
+	if len(idents) == 0 {
+		return false
+	}
+	if len(idents[0]) > 0 && idents[0][0] >= 'A' && idents[0][0] <= 'Z' && len(idents) >= 2 {
+		return true
+	}
+	return false
+}
+
+// wordAt 读取 pos 起的标识符，返回原文与长度（非标识符返回长度 0）。
+func identWordAt(b []byte, pos int) (string, int) {
+	if pos >= len(b) || !isIdentStartByte(b[pos]) {
+		return "", 0
+	}
+	s := pos
+	for pos < len(b) && isIdentChar(b[pos]) {
+		pos++
+	}
+	return string(b[s:pos]), pos - s
 }
