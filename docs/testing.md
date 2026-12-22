@@ -216,7 +216,7 @@ func PrintRelations(t *testing.T, rels []*model.DependencyRelation)
 **目标**：输入完整的 testdata 源码树，断言引擎完整输出（JSONL 确定性快照）。
 
 ```go
-// x/java/test/e2e_test.go、x/cpp/test/e2e_test.go
+// x/java/test/e2e_test.go、x/cpp/test/e2e/e2e_test.go
 func TestE2EGolden(t *testing.T) {
     // 1. 收集全部 testdata 下的源文件（Java: *.java；C/C++: *.c/*.h/*.cpp/*.hpp/*.cc/*.cxx）
     // 2. 跑完整五阶段流水线（LevelBalanced）
@@ -251,7 +251,7 @@ go test ./x/cpp/test/...
 
 # 更新 e2e 黄金快照
 go test ./x/java/test -run TestE2EGolden -update
-go test ./x/cpp/test  -run TestE2EGolden -update
+go test ./x/cpp/test/e2e -run TestE2EGolden -update
 
 # 覆盖率
 # go test ./... -coverprofile=cover.out && go tool cover -html=cover.out

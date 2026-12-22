@@ -808,7 +808,7 @@ type expr struct {
 
 ```bash
 go test ./x/cpp/...                                  # 全部 C/C++ 测试
-go test ./x/cpp/test -run TestE2EGolden -update      # 刷新黄金基线
+go test ./x/cpp/test/e2e -run TestE2EGolden -update  # 刷新黄金基线
 go run ./cmd/analyzer -lang cpp -path <dir> -out-dir <out>
 go run ./cmd/analyzer -lang c   -path <dir> -out-dir <out>
 ```

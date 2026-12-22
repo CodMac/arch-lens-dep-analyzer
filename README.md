@@ -227,7 +227,7 @@ go test ./x/cpp/test/...
 
 # 更新 e2e 黄金快照
 go test ./x/java/test -run TestE2EGolden -update
-go test ./x/cpp/test -run TestE2EGolden -update
+go test ./x/cpp/test/e2e -run TestE2EGolden -update
 ```
 
 ---
