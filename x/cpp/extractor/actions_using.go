@@ -3,6 +3,7 @@ package extractor
 import (
 	"strings"
 
+	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
@@ -113,7 +114,7 @@ func (ac *actionCtx) handleUsingNamespace(node coreast.Node) {
 // `boost::property_tree::xml_parser` 内）按当前命名空间逐级补前缀，
 // 命中源码命名空间后返回其 QN，否则按外部符号兜底。
 func (ac *actionCtx) resolveNamespaceTarget(source *model.CodeElement, name string) *model.CodeElement {
-	if entry, ok := ac.gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Namespace {
+	if entry, ok := core.FindByQualifiedNameScoped(ac.gc, ac.fCtx, name); ok && entry.Element.Kind == model.Namespace {
 		return entry.Element
 	}
 	if source != nil {
@@ -129,7 +130,7 @@ func (ac *actionCtx) resolveNamespaceTarget(source *model.CodeElement, name stri
 			ns = helper.PkgOf(source.QualifiedName)
 		}
 		for ns != "" {
-			if entry, ok := ac.gc.FindByQualifiedName(helper.BuildQN(ns, name)); ok &&
+			if entry, ok := core.FindByQualifiedNameScoped(ac.gc, ac.fCtx, helper.BuildQN(ns, name)); ok &&
 				entry.Element.Kind == model.Namespace {
 				return entry.Element
 			}
@@ -184,7 +185,7 @@ func (ac *actionCtx) handleNamespaceAlias(node coreast.Node) {
 	// 源码内命名空间解析到元素；外部命名空间（google/boost::python）兜底为外部
 	// Namespace，与 `using namespace ns;` 一致，避免别名依赖被静默丢弃。
 	var target *model.CodeElement
-	if entry, ok := ac.gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Namespace {
+	if entry, ok := core.FindByQualifiedNameScoped(ac.gc, ac.fCtx, name); ok && entry.Element.Kind == model.Namespace {
 		target = entry.Element
 	} else {
 		target = helper.NewExternalElement(model.Namespace, name, name)

@@ -105,7 +105,7 @@ func (e *Extractor) extractFriendRels(fCtx core.FileContext, gc core.GlobalConte
 // resolveFriendFunc 按 "名(签名)" 在类所在命名空间及上层作用域查找友元函数。
 func (e *Extractor) resolveFriendFunc(gc core.GlobalContext, fCtx core.FileContext, classQN, text string) *model.CodeElement {
 	for scope := helper.PkgOf(classQN); ; {
-		if entry, ok := gc.FindByQualifiedName(helper.BuildQN(scope, text)); ok {
+		if entry, ok := core.FindByQualifiedNameScoped(gc, fCtx, helper.BuildQN(scope, text)); ok {
 			return entry.Element
 		}
 		next := helper.PkgOf(scope)

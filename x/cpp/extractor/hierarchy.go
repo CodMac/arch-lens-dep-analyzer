@@ -58,11 +58,7 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 		}
 		// 父元素优先按本文件解析：跨文件同 QN 类型（各文件各有一个 Outer）时，
 		// 全局查找只会返回其中一个，导致子元素全部挂到同一父元素上。
-		parent, ok := fCtx.FindByQualifiedName(entry.ParentQN)
-		if !ok {
-			// 父级不在本文件：类外/跨文件定义，回退全局查找。
-			parent, ok = gc.FindByQualifiedName(entry.ParentQN)
-		}
+		parent, ok := e.resolveContainParent(fCtx, gc, entry.ParentQN)
 		if !ok {
 			continue
 		}
@@ -76,6 +72,61 @@ func (e *Extractor) extractHierarchy(fCtx core.FileContext, gc core.GlobalContex
 		})
 	}
 	return rels
+}
+
+// resolveContainParent 解析 CONTAIN 的父元素。
+//
+// 父级优先在本文件解析；类外成员定义等合法跨文件场景回退全局。当同一 QN 存在
+// 多份副本（合并源、示例工程重复文件）时，全局主索引只返回其中一份，可能把子元素
+// 挂到另一份副本上。此时只在候选里选与当前翻译单元相关的条目：本文件自身，或本文件
+// 直接 include 的头文件；没有相关候选时保留主索引语义（避免破坏无法建立 include 关系
+// 的纯声明场景）。
+func (e *Extractor) resolveContainParent(fCtx core.FileContext, gc core.GlobalContext, parentQN string) (*core.DefinitionEntry, bool) {
+	if parent, ok := fCtx.FindByQualifiedName(parentQN); ok {
+		return parent, true
+	}
+	all := gc.FindAllByQualifiedName(parentQN)
+	if len(all) <= 1 {
+		return gc.FindByQualifiedName(parentQN)
+	}
+	included := e.includedFilePaths(fCtx, gc)
+	if len(included) > 0 {
+		for _, cand := range all {
+			if core.SameFilePath(cand.Element.Path, fCtx.FilePath()) {
+				return cand, true
+			}
+			for inc := range included {
+				if core.SameFilePath(cand.Element.Path, inc) {
+					return cand, true
+				}
+			}
+		}
+	}
+	return gc.FindByQualifiedName(parentQN)
+}
+
+// includedFilePaths 返回本文件已解析的项目内 include 目标路径集合（正斜杠）。
+func (e *Extractor) includedFilePaths(fCtx core.FileContext, gc core.GlobalContext) map[string]bool {
+	out := make(map[string]bool)
+	var fileIdx *fileIncludeIndex
+	for _, imports := range fCtx.Imports() {
+		for _, imp := range imports {
+			if imp.BoolAttr(constants.ImportAttrIsSystem) {
+				continue
+			}
+			if fileIdx == nil {
+				fileIdx = e.includeIndex(gc)
+			}
+			if target := fileIdx.lookup(imp.RawImportPath, fCtx.FilePath()); target != nil {
+				out[normalizeSlashes(target.QualifiedName)] = true
+			}
+		}
+	}
+	return out
+}
+
+func normalizeSlashes(p string) string {
+	return strings.ReplaceAll(p, "\\", "/")
 }
 
 // includeIndex 返回按全局上下文缓存的 include 路径索引（只读，构建一次）。

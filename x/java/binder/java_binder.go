@@ -102,7 +102,7 @@ func (b *Binder) resolveToQNScoped(gc core.GlobalContext, fCtx core.FileContext,
 
 	// 类型参数（如 <ACCESS extends ...> 的 ACCESS）不是真实类型依赖：
 	// 保留原始文本，避免被同名的枚举常量/字段/类遮蔽（R3）。
-	if helper.IsDeclaredTypeParameter(gc, ownerQN, rawType) {
+	if helper.IsDeclaredTypeParameter(gc, fCtx, ownerQN, rawType) {
 		return rawType
 	}
 
@@ -111,13 +111,13 @@ func (b *Binder) resolveToQNScoped(gc core.GlobalContext, fCtx core.FileContext,
 	// 跳过作用域上溯（其可能命中同包外层类，如 C-4 core.Parameter 遮蔽
 	// io.r2dbc.spi.Parameter），直接走严格类型解析的 import 优先级。
 	if !strings.Contains(rawType, ".") && ownerQN != "" && !hasSingleTypeImport(fCtx, rawType) {
-		owner := helper.GetOwnerClassQN(gc, &model.CodeElement{QualifiedName: ownerQN})
+		owner := helper.GetOwnerClassQNScoped(gc, fCtx, &model.CodeElement{QualifiedName: ownerQN})
 		for scope := owner; scope != ""; {
 			scoped := scope + "." + rawType
-			if entry, ok := gc.FindByQualifiedName(scoped); ok && helper.IsTypeKind(entry.Element.Kind) {
+			if entry, ok := core.FindByQualifiedNameScoped(gc, fCtx, scoped); ok && helper.IsTypeKind(entry.Element.Kind) {
 				return entry.Element.QualifiedName
 			}
-			parentEntry, ok := gc.FindByQualifiedName(scope)
+			parentEntry, ok := core.FindByQualifiedNameScoped(gc, fCtx, scope)
 			if !ok {
 				break
 			}

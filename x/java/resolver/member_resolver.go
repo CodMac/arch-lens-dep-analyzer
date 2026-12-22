@@ -57,7 +57,7 @@ func (mr *MemberResolver) collectMethodCandidates(container *model.CodeElement, 
 
 		// 在当前容器查找同名方法。
 		prefix := mr.gc.BuildQualifiedName(elem.QualifiedName, symbol)
-		if entries, ok := mr.gc.FindOverloadCandidates(prefix); ok {
+		if entries, ok := core.FindOverloadCandidatesScoped(mr.gc, mr.fc, prefix); ok {
 			for _, e := range entries {
 				if e.Element.Kind != model.Method {
 					continue
@@ -111,7 +111,7 @@ func (mr *MemberResolver) ResolveField(container *model.CodeElement, symbol stri
 
 	// 直接命中。
 	targetQN := mr.gc.BuildQualifiedName(container.QualifiedName, symbol)
-	if entry, ok := mr.gc.FindByQualifiedName(targetQN); ok {
+	if entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN); ok {
 		if mr.checkVisibility(container, entry) {
 			isIllegalStatic := isStatic && entry.Element.Kind == model.Field && !slices.Contains(entry.Element.Extra.Modifiers, "static")
 			if !isIllegalStatic {
@@ -159,7 +159,7 @@ func (mr *MemberResolver) resolveFromInheritanceGuarded(elem *model.CodeElement,
 		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, rawSuper); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := mr.gc.BuildQualifiedName(parent.QualifiedName, symbol)
-			if entry, ok := mr.gc.FindByQualifiedName(targetQN); ok {
+			if entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN); ok {
 				if mr.checkVisibility(elem, entry) {
 					if !isStatic || slices.Contains(entry.Element.Extra.Modifiers, "static") {
 						return entry.Element
@@ -250,7 +250,7 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 
 // isAssignable 判断 inferred 是否为 defined 的子类/实现类。
 func (mr *MemberResolver) isAssignable(definedType, inferred string) bool {
-	if defs, ok := mr.gc.FindByQualifiedName(definedType); ok {
+	if defs, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, definedType); ok {
 		return helper.IsSubClassOf(mr.gc, mr.fc, defs.Element.QualifiedName, inferred) ||
 			helper.IsSubClassOf(mr.gc, mr.fc, inferred, defs.Element.QualifiedName)
 	}
@@ -305,7 +305,7 @@ func (mr *MemberResolver) checkVisibility(container *model.CodeElement, target *
 
 	// protected 子类。
 	if slices.Contains(mods, "protected") {
-		sourceClass := helper.GetOwnerClassQN(mr.gc, container)
+		sourceClass := helper.GetOwnerClassQNScoped(mr.gc, mr.fc, container)
 		return helper.IsSubClassOf(mr.gc, mr.fc, sourceClass, target.ParentQN)
 	}
 

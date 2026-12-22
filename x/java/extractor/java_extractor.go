@@ -186,7 +186,7 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 					typePart := e.extractTypeFromParam(p)
 					var target *model.CodeElement
 					if i < len(qnParams) && qnParams[i] != "" {
-						if entry, found := gc.FindByQualifiedName(qnParams[i]); found {
+						if entry, found := core.FindByQualifiedNameScoped(gc, fCtx, qnParams[i]); found {
 							target = entry.Element
 						}
 					}
@@ -217,7 +217,7 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 			// 构造器隐式返回自身类型：为构造器补一条指向宿主类的 RETURN。
 			// 构造器无返回类型字段（MethodReturnType 缺失），但 Java 语义上构造调用即产出该类实例。
 			if isCtor, ok := elem.Extra.Mores[constants.MethodIsConstructor].(bool); ok && isCtor {
-				if host, found := gc.FindByQualifiedName(entry.ParentQN); found {
+				if host, found := core.FindByQualifiedNameScoped(gc, fCtx, entry.ParentQN); found {
 					rels = append(rels, &model.DependencyRelation{
 						Type: model.Return, Source: elem, Target: host.Element,
 						Mores: map[string]interface{}{constants.RelRawText: entry.ParentQN},
@@ -683,7 +683,7 @@ func (e *Extractor) isUseRel(node coreast.Node, target *model.CodeElement) bool 
 func (e *Extractor) resolveTypeForElement(gc core.GlobalContext, fCtx core.FileContext, elem *model.CodeElement, raw string) *model.CodeElement {
 	if elem != nil && elem.Extra != nil {
 		if qn, ok := elem.Extra.Mores[constants.MethodReturnTypeWithQN].(string); ok && qn != "" {
-			if entry, found := gc.FindByQualifiedName(qn); found {
+			if entry, found := core.FindByQualifiedNameScoped(gc, fCtx, qn); found {
 				return entry.Element
 			}
 		}

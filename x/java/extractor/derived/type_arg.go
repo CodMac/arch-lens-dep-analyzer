@@ -149,7 +149,7 @@ func (e *TypeArgExtractor) collectAllTypeArgs(rt string, source *model.CodeEleme
 	args := e.parseTypeArgs(rt)
 	for i, arg := range args {
 		// 类型参数（如 <ACCESS extends ...> 的 ACCESS）不是真实类型依赖。
-		if helper.IsDeclaredTypeParameter(ctx.GC, source.QualifiedName, helper.Clean(arg)) {
+		if helper.IsDeclaredTypeParameter(ctx.GC, ctx.FC, source.QualifiedName, helper.Clean(arg)) {
 			continue
 		}
 		target := helper.ResolveTypeStrict(ctx.GC, ctx.FC, arg)

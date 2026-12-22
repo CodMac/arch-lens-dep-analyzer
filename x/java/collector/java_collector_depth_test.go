@@ -47,6 +47,32 @@ func TestCollectDefinitions_ShallowAST(t *testing.T) {
 	}
 }
 
+// TestCollectSingleSegmentPackage 回归：单段包名（`package p;`）在 tree-sitter-java
+// 中是 identifier（非 scoped_identifier，也无 name 字段），必须被识别；
+// 否则整个文件被误当作默认包，QN 丢失包前缀并与其他文件的同名类错误合并。
+func TestCollectSingleSegmentPackage(t *testing.T) {
+	src := `package p;
+class CrossA {
+    class Helper {}
+}`
+	sf := parseJava(t, "a/CrossA.java", src)
+	defer sf.Close()
+
+	fc, err := New(symbol_resolver.New()).CollectDefinitions(sf)
+	if err != nil {
+		t.Fatalf("CollectDefinitions error: %v", err)
+	}
+	if _, ok := fc.FindByQualifiedName("p.CrossA"); !ok {
+		t.Errorf("expected package-qualified QN p.CrossA, not found")
+	}
+	if _, ok := fc.FindByQualifiedName("p.CrossA.Helper"); !ok {
+		t.Errorf("expected nested QN p.CrossA.Helper, not found")
+	}
+	if _, ok := fc.FindByQualifiedName("CrossA"); ok {
+		t.Errorf("unexpected default-package QN CrossA")
+	}
+}
+
 // TestCollectDefinitions_DeepASTNoPanic 断言深度超过 maxASTDepth 的嵌套表达式
 // 不会导致 panic/栈溢出，CollectDefinitions 正常返回且浅层类型仍被收集。
 func TestCollectDefinitions_DeepASTNoPanic(t *testing.T) {

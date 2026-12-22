@@ -322,7 +322,7 @@ func (ac *actionCtx) resolveDelegatingCtor(classQN, className string, node corea
 	if args := node.NamedChild(1); args != nil && args.Kind() == "argument_list" {
 		argc = args.NamedChildCount()
 	}
-	entries, ok := ac.gc.FindOverloadCandidates(helper.BuildQN(classQN, className))
+	entries, ok := core.FindOverloadCandidatesScoped(ac.gc, ac.fCtx, helper.BuildQN(classQN, className))
 	if !ok {
 		return nil
 	}
@@ -370,7 +370,7 @@ func (ac *actionCtx) handleDesignatedInit(node coreast.Node) {
 	if typ == nil {
 		return
 	}
-	target, ok := ac.gc.FindByQualifiedName(typ.QualifiedName + "::" + fieldName)
+	target, ok := core.FindByQualifiedNameScoped(ac.gc, ac.fCtx, typ.QualifiedName+"::"+fieldName)
 	if !ok || target.Element.Kind != model.Field {
 		return
 	}

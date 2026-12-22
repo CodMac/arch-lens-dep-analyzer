@@ -63,7 +63,7 @@ func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) [
 
 	// 短符号，包内查找
 	pkgQN := gc.BuildQualifiedName(PackageNameOf(fc), symbol)
-	if def, ok := gc.FindByQualifiedName(pkgQN); ok {
+	if def, ok := core.FindByQualifiedNameScoped(gc, fc, pkgQN); ok {
 		return []*core.DefinitionEntry{def}
 	}
 
@@ -72,13 +72,13 @@ func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) [
 		for _, imp := range imps {
 			if imp.BoolAttr(constants.ImportAttrIsWildcard) {
 				basePath := strings.TrimSuffix(imp.RawImportPath, "*")
-				if def, ok := gc.FindByQualifiedName(basePath + symbol); ok {
+				if def, ok := core.FindByQualifiedNameScoped(gc, fc, basePath+symbol); ok {
 					return []*core.DefinitionEntry{def}
 				}
 			}
 		}
 	}
-	if def, ok := gc.FindByQualifiedName(symbol); ok {
+	if def, ok := core.FindByQualifiedNameScoped(gc, fc, symbol); ok {
 		return []*core.DefinitionEntry{def}
 	}
 
@@ -126,7 +126,7 @@ func PreciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol strin
 
 	// 短符号，包内查找。
 	pkgQN := gc.BuildQualifiedName(PackageNameOf(fc), symbol)
-	if def, ok := gc.FindByQualifiedName(pkgQN); ok && isTypeKind(def.Element.Kind) {
+	if def, ok := core.FindByQualifiedNameScoped(gc, fc, pkgQN); ok && isTypeKind(def.Element.Kind) {
 		return []*core.DefinitionEntry{def}
 	}
 
@@ -135,7 +135,7 @@ func PreciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol strin
 		for _, imp := range imps {
 			if imp.BoolAttr(constants.ImportAttrIsWildcard) {
 				basePath := strings.TrimSuffix(imp.RawImportPath, "*")
-				if def, ok := gc.FindByQualifiedName(basePath + symbol); ok && isTypeKind(def.Element.Kind) {
+				if def, ok := core.FindByQualifiedNameScoped(gc, fc, basePath+symbol); ok && isTypeKind(def.Element.Kind) {
 					return []*core.DefinitionEntry{def}
 				}
 			}
@@ -143,7 +143,7 @@ func PreciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol strin
 	}
 
 	// 全局 QN。
-	if def, ok := gc.FindByQualifiedName(symbol); ok && isTypeKind(def.Element.Kind) {
+	if def, ok := core.FindByQualifiedNameScoped(gc, fc, symbol); ok && isTypeKind(def.Element.Kind) {
 		return []*core.DefinitionEntry{def}
 	}
 
@@ -181,7 +181,7 @@ func resolveDottedNestedType(gc core.GlobalContext, fc core.FileContext, symbol 
 			continue
 		}
 		fullQN := outerDefs[0].Element.QualifiedName + "." + suffix
-		if def, ok := gc.FindByQualifiedName(fullQN); ok && isTypeKind(def.Element.Kind) {
+		if def, ok := core.FindByQualifiedNameScoped(gc, fc, fullQN); ok && isTypeKind(def.Element.Kind) {
 			return def
 		}
 	}
@@ -206,7 +206,7 @@ func ResolveTypeStrictScoped(gc core.GlobalContext, fc core.FileContext, scopeSt
 		// 解析首段，再拼剩余后缀。
 		if idx := strings.Index(simple, "."); idx > 0 {
 			if outer := resolveSimpleScoped(gc, fc, scopeStart, simple[:idx]); outer != nil {
-				if def, ok := gc.FindByQualifiedName(outer.QualifiedName + simple[idx:]); ok && IsTypeKind(def.Element.Kind) {
+				if def, ok := core.FindByQualifiedNameScoped(gc, fc, outer.QualifiedName+simple[idx:]); ok && IsTypeKind(def.Element.Kind) {
 					return def.Element
 				}
 			}
@@ -234,20 +234,20 @@ func resolveSimpleScoped(gc core.GlobalContext, fc core.FileContext, scopeStart,
 		if !visited[scope] {
 			visited[scope] = true
 			// 1. 词法作用域内的成员类型（含自身嵌套、外层类型嵌套）。
-			if entry, ok := gc.FindByQualifiedName(scope + "." + simple); ok && IsTypeKind(entry.Element.Kind) {
+			if entry, ok := core.FindByQualifiedNameScoped(gc, fc, scope+"."+simple); ok && IsTypeKind(entry.Element.Kind) {
 				return entry.Element
 			}
 			// 2. 继承的成员类型：子类可按简单名引用父类/接口中声明的嵌套类型
 			//    （如 Child extends Base 内 `class Inner extends Nested`，Nested
 			//    声明在 Base 中）。仅查词法链会漏掉这类目标，退化为外部裸名后
 			//    被噪声过滤，导致 EXTEND/IMPLEMENT 缺失。
-			if owner, ok := gc.FindByQualifiedName(scope); ok && IsTypeKind(owner.Element.Kind) {
+			if owner, ok := core.FindByQualifiedNameScoped(gc, fc, scope); ok && IsTypeKind(owner.Element.Kind) {
 				if elem := findInheritedMemberType(gc, fc, owner.Element, simple, make(map[string]bool)); elem != nil {
 					return elem
 				}
 			}
 		}
-		parent, ok := gc.FindByQualifiedName(scope)
+		parent, ok := core.FindByQualifiedNameScoped(gc, fc, scope)
 		if !ok || parent.Element.Kind == model.Package {
 			break
 		}
@@ -290,7 +290,7 @@ func findInheritedMemberType(gc core.GlobalContext, fc core.FileContext, owner *
 			if parent == nil || !IsTypeKind(parent.Kind) {
 				continue
 			}
-			if def, ok := gc.FindByQualifiedName(parent.QualifiedName + "." + simple); ok && IsTypeKind(def.Element.Kind) {
+			if def, ok := core.FindByQualifiedNameScoped(gc, fc, parent.QualifiedName+"."+simple); ok && IsTypeKind(def.Element.Kind) {
 				return def.Element
 			}
 			if elem := findInheritedMemberType(gc, fc, parent, simple, visited); elem != nil {
@@ -416,12 +416,12 @@ func resolveBySingleTypeImport(gc core.GlobalContext, fc core.FileContext, symbo
 // （类 `<ACCESS extends ...>` / 方法 `<E extends Number>`）。
 // 类型参数不是真实类型依赖，类型位置不应产关系；多字母类型参数（如 ACCESS）
 // 无法靠 IsTypeVariable 的「单大写字母」规则识别，需查声明。
-func IsDeclaredTypeParameter(gc core.GlobalContext, ownerQN, name string) bool {
+func IsDeclaredTypeParameter(gc core.GlobalContext, fc core.FileContext, ownerQN, name string) bool {
 	if name == "" || ownerQN == "" {
 		return false
 	}
 	for scope := ownerQN; scope != ""; {
-		entry, ok := gc.FindByQualifiedName(scope)
+		entry, ok := core.FindByQualifiedNameScoped(gc, fc, scope)
 		if !ok {
 			break
 		}
@@ -534,7 +534,7 @@ func resolveDottedNested(gc core.GlobalContext, fc core.FileContext, symbol stri
 			continue
 		}
 		fullQN := elem.QualifiedName + "." + suffix
-		if def, ok := gc.FindByQualifiedName(fullQN); ok {
+		if def, ok := core.FindByQualifiedNameScoped(gc, fc, fullQN); ok {
 			return def
 		}
 	}
@@ -580,7 +580,7 @@ func ResolveInScope(gc core.GlobalContext, fc core.FileContext, node coreast.Nod
 				}
 			}
 		}
-		parentEntry, ok := gc.FindByQualifiedName(scope)
+		parentEntry, ok := core.FindByQualifiedNameScoped(gc, fc, scope)
 		if !ok {
 			break
 		}
@@ -722,13 +722,19 @@ func GetRealPackage(gc core.GlobalContext, elem *model.CodeElement) string {
 
 // GetOwnerClassQN 获得 Element 的持有类 QN。
 func GetOwnerClassQN(gc core.GlobalContext, elem *model.CodeElement) string {
+	return GetOwnerClassQNScoped(gc, nil, elem)
+}
+
+// GetOwnerClassQNScoped 与 GetOwnerClassQN 相同，但父级链查找优先在 fc 内解析，
+// 避免跨文件同 QN 时回溯到另一份同名副本的父链。
+func GetOwnerClassQNScoped(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement) string {
 	curr := elem
 	for curr != nil {
 		if curr.Kind == model.Class || curr.Kind == model.Interface || curr.Kind == model.AnonymousClass {
 			return curr.QualifiedName
 		}
-		if entry, ok := gc.FindByQualifiedName(curr.QualifiedName); ok && entry.ParentQN != "" {
-			if next, ok := gc.FindByQualifiedName(entry.ParentQN); ok {
+		if entry, ok := core.FindByQualifiedNameScoped(gc, fc, curr.QualifiedName); ok && entry.ParentQN != "" {
+			if next, ok := core.FindByQualifiedNameScoped(gc, fc, entry.ParentQN); ok {
 				curr = next.Element
 				continue
 			}
@@ -740,11 +746,16 @@ func GetOwnerClassQN(gc core.GlobalContext, elem *model.CodeElement) string {
 
 // GetOwnerClass 获得 Element 的持有类 CodeElement。
 func GetOwnerClass(gc core.GlobalContext, elem *model.CodeElement) *model.CodeElement {
-	qn := GetOwnerClassQN(gc, elem)
+	return GetOwnerClassScoped(gc, nil, elem)
+}
+
+// GetOwnerClassScoped 与 GetOwnerClass 相同，持有类查找优先在 fc 内解析。
+func GetOwnerClassScoped(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement) *model.CodeElement {
+	qn := GetOwnerClassQNScoped(gc, fc, elem)
 	if qn == "" {
 		return nil
 	}
-	if entry, ok := gc.FindByQualifiedName(qn); ok {
+	if entry, ok := core.FindByQualifiedNameScoped(gc, fc, qn); ok {
 		return entry.Element
 	}
 	return nil
@@ -806,7 +817,7 @@ func isSubClassOfRecursive(gc core.GlobalContext, fc core.FileContext, srcQN, su
 		return true
 	}
 
-	entry, ok := gc.FindByQualifiedName(srcQN)
+	entry, ok := core.FindByQualifiedNameScoped(gc, fc, srcQN)
 	if !ok || entry.Element.Extra == nil {
 		return false
 	}

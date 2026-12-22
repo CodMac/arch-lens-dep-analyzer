@@ -165,6 +165,10 @@ func (c *Collector) processTopLevelDeclarations(fCtx core.FileContext) {
 		case "package_declaration":
 			if ident := helper.FindNamedChildOfType(child, "scoped_identifier"); ident != nil {
 				setPackageName(fCtx, helper.GetNodeContent(ident, *fCtx.SourceBytes()))
+			} else if nameNode := helper.FindNamedChildOfType(child, "identifier"); nameNode != nil {
+				// 单段包名（`package p;`）在 tree-sitter-java 中是 identifier，
+				// 不是 scoped_identifier，也没有 name 字段；此前被静默当作默认包。
+				setPackageName(fCtx, helper.GetNodeContent(nameNode, *fCtx.SourceBytes()))
 			} else if nameNode := child.ChildByFieldName("name"); nameNode != nil {
 				setPackageName(fCtx, helper.GetNodeContent(nameNode, *fCtx.SourceBytes()))
 			}

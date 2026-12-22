@@ -110,7 +110,7 @@ func (r *SymbolResolver) ResolveTypeText(gc core.GlobalContext, fc core.FileCont
 			scoped := helper.BuildQN(scope, base)
 			// 只接受类型：局部变量/字段可能与类型同名（`segment_type` 展开为
 			// `segment` 后，块内变量 `segment` 会抢先命中），变量不是类型 QN。
-			if entry, ok := gc.FindByQualifiedName(scoped); ok && isTypeElementKind(entry.Element.Kind) {
+			if entry, ok := core.FindByQualifiedNameScoped(gc, fc, scoped); ok && isTypeElementKind(entry.Element.Kind) {
 				return entry.Element.QualifiedName
 			}
 			next := helper.PkgOf(scope)
@@ -195,14 +195,14 @@ func (r *SymbolResolver) expandAlias(gc core.GlobalContext, fc core.FileContext,
 // 全局同名候选多于一个时返回 nil（歧义）。
 func (r *SymbolResolver) findAliasElem(gc core.GlobalContext, fc core.FileContext, ownerQN, name string) *model.CodeElement {
 	if strings.Contains(name, helper.QNSep) {
-		if entry, ok := gc.FindByQualifiedName(name); ok && entry.Element.Kind == model.Type {
+		if entry, ok := core.FindByQualifiedNameScoped(gc, fc, name); ok && entry.Element.Kind == model.Type {
 			return entry.Element
 		}
 		return nil
 	}
 	// owner 词法作用域上溯：Outer::Inner::v 的 alias_t 先查 Outer::Inner::alias_t。
 	for scope := helper.PkgOf(ownerQN); scope != ""; {
-		if entry, ok := gc.FindByQualifiedName(helper.BuildQN(scope, name)); ok && entry.Element.Kind == model.Type {
+		if entry, ok := core.FindByQualifiedNameScoped(gc, fc, helper.BuildQN(scope, name)); ok && entry.Element.Kind == model.Type {
 			return entry.Element
 		}
 		next := helper.PkgOf(scope)

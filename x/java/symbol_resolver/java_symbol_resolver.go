@@ -336,7 +336,7 @@ func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, f
 
 	// 1. 当前层级直接匹配。
 	targetQN := r.BuildQualifiedName(previousQN, symbol)
-	if entry, ok := gc.FindByQualifiedName(targetQN); ok {
+	if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok {
 		if r.checkVisibility(gc, fc, container, entry) {
 			isIllegalStatic := isStatic && entry.Element.Kind == model.Field && !slices.Contains(entry.Element.Extra.Modifiers, "static")
 			if !isIllegalStatic {
@@ -345,7 +345,7 @@ func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, f
 		}
 	}
 
-	previousEntry, ok := gc.FindByQualifiedName(previousQN)
+	previousEntry, ok := core.FindByQualifiedNameScoped(gc, fc, previousQN)
 	if !ok {
 		return nil
 	}
@@ -391,7 +391,7 @@ func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc
 		if parents := helper.ResolveInheritanceParent(gc, fc, elem, cleanSuper); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := r.BuildQualifiedName(parent.QualifiedName, symbol)
-			if entry, ok := gc.FindByQualifiedName(targetQN); ok {
+			if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok {
 				if r.checkVisibility(gc, fc, source, entry) {
 					if !isStatic || slices.Contains(entry.Element.Extra.Modifiers, "static") {
 						return entry.Element
@@ -432,7 +432,7 @@ func (r *SymbolResolver) checkVisibility(gc core.GlobalContext, fc core.FileCont
 	}
 
 	if slices.Contains(mods, "protected") {
-		sourceClass := helper.GetOwnerClassQN(gc, container)
+		sourceClass := helper.GetOwnerClassQNScoped(gc, fc, container)
 		return helper.IsSubClassOf(gc, fc, sourceClass, target.ParentQN)
 	}
 

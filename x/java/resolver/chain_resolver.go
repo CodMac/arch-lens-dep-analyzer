@@ -651,7 +651,7 @@ func (cr *ChainResolver) resolveTypeStrictAt(node coreast.Node, name string) *mo
 	// helper.Clean 会把 QN 在首个 "(" 处截断（方法 QN 自带参数列表），
 	// 先按原样精确查找可避免嵌套类的声明类型解析失败。
 	if name != "" {
-		if def, ok := cr.gc.FindByQualifiedName(name); ok && isTypeKind(def.Element.Kind) {
+		if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, name); ok && isTypeKind(def.Element.Kind) {
 			return def.Element
 		}
 	}
@@ -677,22 +677,22 @@ func (cr *ChainResolver) resolveTypeStrictAt(node coreast.Node, name string) *mo
 		for _, imp := range imps {
 			if imp.BoolAttr(constants.ImportAttrIsWildcard) {
 				basePath := strings.TrimSuffix(imp.RawImportPath, "*")
-				if def, ok := cr.gc.FindByQualifiedName(basePath + clean); ok && isTypeKind(def.Element.Kind) {
+				if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, basePath+clean); ok && isTypeKind(def.Element.Kind) {
 					return def.Element
 				}
 				continue
 			}
-			if def, ok := cr.gc.FindByQualifiedName(imp.RawImportPath); ok && isTypeKind(def.Element.Kind) {
+			if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, imp.RawImportPath); ok && isTypeKind(def.Element.Kind) {
 				return def.Element
 			}
 		}
 	}
 	if pkgQN := cr.gc.BuildQualifiedName(helper.PackageNameOf(cr.fc), clean); pkgQN != clean {
-		if def, ok := cr.gc.FindByQualifiedName(pkgQN); ok && isTypeKind(def.Element.Kind) {
+		if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, pkgQN); ok && isTypeKind(def.Element.Kind) {
 			return def.Element
 		}
 	}
-	if def, ok := cr.gc.FindByQualifiedName(clean); ok && isTypeKind(def.Element.Kind) {
+	if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, clean); ok && isTypeKind(def.Element.Kind) {
 		return def.Element
 	}
 
@@ -815,7 +815,7 @@ func (cr *ChainResolver) isFieldOfCurrentClass(node coreast.Node, field *model.C
 	if cls == nil || field == nil {
 		return false
 	}
-	owner := helper.GetOwnerClassQN(cr.gc, field)
+	owner := helper.GetOwnerClassQNScoped(cr.gc, cr.fc, field)
 	return owner != "" && owner == cls.QualifiedName
 }
 
@@ -864,13 +864,13 @@ func (cr *ChainResolver) outerClassOf(elem *model.CodeElement) *model.CodeElemen
 	if elem == nil || elem.QualifiedName == "" {
 		return nil
 	}
-	entry, ok := cr.gc.FindByQualifiedName(elem.QualifiedName)
+	entry, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, elem.QualifiedName)
 	if !ok {
 		return nil
 	}
 	prevQN := entry.ParentQN
 	for prevQN != "" {
-		if parent, ok := cr.gc.FindByQualifiedName(prevQN); ok {
+		if parent, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, prevQN); ok {
 			if isTypeKind(parent.Element.Kind) {
 				return parent.Element
 			}
