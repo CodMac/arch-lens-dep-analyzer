@@ -273,6 +273,15 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 		return nil
 	}
 
+	// switch 分支标签里的裸枚举常量（`case RED:`）在 Java 中省略了枚举类型前缀，
+	// 通用作用域查找会把它当成外部字段。按选择器表达式的静态枚举类型补全为
+	// `EnumType.RED`，避免依赖边指向不存在的裸名外部符号。
+	if relType == model.Use {
+		if enumConst := r.resolveSwitchLabelEnumConstant(gc, fc, node); enumConst != nil {
+			return enumConst
+		}
+	}
+
 	// ① NodeContextResolver 提取双轨上下文。
 	ctxResolver := resolver.NewNodeContextResolver()
 	ctx := ctxResolver.Resolve(node, relType)
@@ -654,6 +663,70 @@ func (r *SymbolResolver) findInvocationNode(n coreast.Node) coreast.Node {
 		}
 	}
 	return nil
+}
+
+// resolveSwitchLabelEnumConstant 解析 switch 分支标签中的裸枚举常量。
+// 仅处理 `case RED:` / `case RED, GREEN:` / `case RED ->` 形态（标识符直接挂在
+// switch_label 下）；通过选择器表达式的声明类型定位枚举，再按短名取枚举常量。
+// 选择器类型不可知（方法调用链、var 等）时返回 nil，交回通用解析。
+func (r *SymbolResolver) resolveSwitchLabelEnumConstant(gc core.GlobalContext, fc core.FileContext, node coreast.Node) *model.CodeElement {
+	if node.Kind() != "identifier" {
+		return nil
+	}
+	parent := node.Parent()
+	if parent == nil || parent.Kind() != "switch_label" {
+		return nil
+	}
+	var switchExpr coreast.Node
+	for curr := parent.Parent(); curr != nil; curr = curr.Parent() {
+		if curr.Kind() == "switch_expression" {
+			switchExpr = curr
+			break
+		}
+		if curr.Kind() == "class_body" || curr.Kind() == "program" {
+			return nil
+		}
+	}
+	if switchExpr == nil {
+		return nil
+	}
+	cond := switchExpr.ChildByFieldName("condition")
+	if cond == nil {
+		return nil
+	}
+	selector := coreast.Node(cond)
+	if cond.NamedChildCount() > 0 {
+		selector = cond.NamedChild(0)
+	}
+	sel := r.ResolveAction(gc, fc, selector, model.Use)
+	if sel == nil || sel.Extra == nil {
+		return nil
+	}
+	raw := ""
+	if v, ok := sel.Extra.Mores[constants.VariableRawType].(string); ok {
+		raw = v
+	}
+	if raw == "" {
+		if v, ok := sel.Extra.Mores[constants.FieldRawType].(string); ok {
+			raw = v
+		}
+	}
+	if raw == "" {
+		return nil
+	}
+	enumType := r.ResolveType(gc, fc, raw, model.Class)
+	if enumType == nil || enumType.Kind != model.Enum {
+		return nil
+	}
+	name := strings.TrimSpace(node.Utf8Text(*fc.SourceBytes()))
+	if name == "" {
+		return nil
+	}
+	entry, ok := core.FindByQualifiedNameScoped(gc, fc, enumType.QualifiedName+"."+name)
+	if !ok || entry.Element.Kind != model.EnumConstant {
+		return nil
+	}
+	return entry.Element
 }
 
 // =============================================================================

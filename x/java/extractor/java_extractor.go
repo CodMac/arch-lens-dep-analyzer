@@ -528,7 +528,17 @@ func (e *Extractor) mapAction(capName string, node coreast.Node, fCtx core.FileC
 		return []ActionTarget{{RelType: model.Assign, TargetNode: node, ContextNode: ctxNode, Target: e.resolver.ResolveAction(gc, fCtx, node, model.Assign)}}
 
 	case "id_atom":
-		ctxNode = helper.FindNearestKind(node, "expression_statement", "local_variable_declaration", "enhanced_for_statement", "binary_expression", "cast_expression", "array_access", "parenthesized_expression", "field_access", "lambda_expression", "assignment_expression", "return_statement")
+		// 上下文白名单必须覆盖裸标识符可能出现的全部语句/声明位置。
+		// FindNearestKind 遇到第一个 *_statement 或 class_body 即停止，因此漏列一种
+		// 语句形态会让该形态下的变量/字段引用被静默丢弃（如字段初始化器、throw 实参、
+		// super/this 实参、assert 条件、switch case 标签、注解/枚举常量实参）。
+		ctxNode = helper.FindNearestKind(node,
+			"expression_statement", "local_variable_declaration", "enhanced_for_statement",
+			"binary_expression", "cast_expression", "array_access", "parenthesized_expression",
+			"field_access", "lambda_expression", "assignment_expression", "return_statement",
+			"throw_statement", "assert_statement", "yield_statement",
+			"explicit_constructor_invocation", "field_declaration",
+			"switch_label", "annotation_argument_list", "enum_constant")
 		if ctxNode == nil {
 			return nil
 		}
@@ -633,8 +643,10 @@ func isMethodRefObjectIdent(node coreast.Node) bool {
 
 // isUseRel 判定 Use 关系是否成立（排除定义点与调用/引用名称位置）。
 func (e *Extractor) isUseRel(node coreast.Node, target *model.CodeElement) bool {
-	// 1. 快速定位符号：如果不是变量或字段，直接 pass
-	if target == nil || (target.Kind != model.Variable && target.Kind != model.Field) {
+	// 1. 快速定位符号：如果不是变量或字段，直接 pass。
+	// 枚举常量也算值引用：`case RED:` / `case RED ->` 与静态导入的裸常量名
+	// 解析为 EnumConstant，此前被这里整体丢弃，导致枚举常量依赖边缺失。
+	if target == nil || (target.Kind != model.Variable && target.Kind != model.Field && target.Kind != model.EnumConstant) {
 		return false
 	}
 

@@ -2518,3 +2518,53 @@ func TestExtractorHeritageImportPrecedence(t *testing.T) {
 		t.Errorf("IMPLEMENT 被错绑到嵌套枚举 %s，应指向单类型导入的 %s", nestedQN, ifaceQN)
 	}
 }
+
+// TestExtractorUseContextGaps 验证 id_atom 上下文白名单曾漏掉的语句位置：
+// 字段初始化器、显式构造调用实参、throw 实参、assert 条件、switch 分支标签、
+// 注解实参中的裸标识符引用都应产出 USE（此前被静默丢弃）。
+// 其中 switch 分支的裸枚举常量还需按选择器类型补全为 EnumType.CONST，
+// 否则会错误解析为外部裸名字段。
+func TestExtractorUseContextGaps(t *testing.T) {
+	paths := resolveSuitePaths(t, "use/case11")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const pkg = "com.example.rel.use.case11.ContextGapSuite"
+	cases := []struct {
+		source     string
+		wantTarget string
+		wantKind   model.ElementKind
+		wantLine   int
+	}{
+		// 字段初始化器：构造器实参 / 直接引用 / 静态方法实参 / 方法接收者
+		{pkg + ".B", pkg + ".A", model.Field, 19},
+		{pkg + ".C", pkg + ".A", model.Field, 20},
+		{pkg + ".D", pkg + ".A", model.Field, 21},
+		{pkg + ".E", pkg + ".A", model.Field, 22},
+		// 显式构造调用 super(a)
+		{pkg + ".ContextGapSuite(Object)", pkg + ".ContextGapSuite(Object).a", model.Variable, 27},
+		// throw new RuntimeException(..., e)
+		{pkg + ".throwArg(Throwable)", pkg + ".throwArg(Throwable).e", model.Variable, 32},
+		// assert flag : a
+		{pkg + ".assertArg(boolean,Object)", pkg + ".assertArg(boolean,Object).flag", model.Variable, 37},
+		{pkg + ".assertArg(boolean,Object)", pkg + ".assertArg(boolean,Object).a", model.Variable, 37},
+		// switch 冒号形态：case RED: / case GREEN:
+		{pkg + ".colon(Color)", pkg + ".Color.RED", model.EnumConstant, 43},
+		{pkg + ".colon(Color)", pkg + ".Color.GREEN", model.EnumConstant, 44},
+		// switch 箭头形态：case RED ->
+		{pkg + ".arrow(Color)", pkg + ".Color.RED", model.EnumConstant, 52},
+		// 注解实参：@SuppressWarnings(NAME)
+		{pkg + ".annotated()", pkg + ".NAME", model.Field, 58},
+	}
+
+	for _, c := range cases {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == c.source &&
+				r.Target.QualifiedName == c.wantTarget && r.Target.Kind == c.wantKind &&
+				r.Location != nil && r.Location.StartLine == c.wantLine
+		})
+		if found == nil {
+			t.Errorf("USE %s -> %s (kind=%s, line %d) not found", c.source, c.wantTarget, c.wantKind, c.wantLine)
+		}
+	}
+}
