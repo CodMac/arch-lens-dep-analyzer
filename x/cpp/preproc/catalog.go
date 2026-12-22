@@ -447,8 +447,17 @@ func (t *Catalog) conditionKeywordBody(body string, visiting map[string]bool) st
 		if rest == "" || rest == "constexpr" {
 			return "if"
 		}
+		// 自带条件头的宏（`#define GUARD(x) if (x)`）在调用点由实参提供
+		// 条件（`GUARD(cond)`）。展开体只剩条件头、没有语句体时，把宏名改写
+		// 为关键字并保留调用实参即可得到完整语句，`else` 仍能配对。
+		if h := strings.TrimPrefix(rest, "constexpr"); h != rest {
+			rest = strings.TrimSpace(h)
+		}
+		if headerOnlyParen(rest) {
+			return "if"
+		}
 	case "while", "switch":
-		if rest == "" {
+		if rest == "" || headerOnlyParen(rest) {
 			return first
 		}
 	}
@@ -460,6 +469,27 @@ func (t *Catalog) conditionKeywordBody(body string, visiting map[string]bool) st
 		}
 	}
 	return ""
+}
+
+// headerOnlyParen 判断 rest 是否恰为一个括号条件头（`(...)`），其后无语句体。
+// 用于识别「宏只提供 if/while/switch 条件头，条件/语句体由调用点提供」的形态。
+func headerOnlyParen(rest string) bool {
+	if rest == "" || rest[0] != '(' {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(rest[i+1:]) == ""
+			}
+		}
+	}
+	return false
 }
 
 func (t *Catalog) isControlFlowObject(name string) bool {
@@ -682,6 +712,11 @@ func (t *Catalog) typeMacroBody(name string, visiting map[string]bool) bool {
 			return true
 		}
 	}
+	// 限定名/模板名/const 限定的类型表达式（`std::vector<T>`、`T::type`、
+	// `const T`）：首 token 后紧跟 `::` 或 `<`，或首 token 本身是限定词。
+	if typeExpressionHead(b) {
+		return true
+	}
 	// 展开体是另一个宏调用：递归到其展开体。
 	i := 0
 	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
@@ -702,6 +737,41 @@ func (t *Catalog) typeMacroBody(name string, visiting map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// typeExpressionHead 判断展开体是否以「类型表达式」开头：
+// 限定名（`std::...`）、模板名（`Type<...>`）、const/volatile 限定，
+// 或类型限定词。仅看首 token 及其后的 `::`/`<`，避免把普通函数调用
+// （`foo(...)`）误判为类型宏。
+func typeExpressionHead(b string) bool {
+	if strings.HasPrefix(b, "::") {
+		return true
+	}
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	s := i
+	for i < len(b) && isIdentChar(b[i]) {
+		i++
+	}
+	if i == s {
+		return false
+	}
+	first := b[s:i]
+	switch first {
+	case "const", "volatile", "signed", "unsigned", "long", "short",
+		"typename", "decltype", "auto", "mutable":
+		return true
+	}
+	j := i
+	for j < len(b) && (b[j] == ' ' || b[j] == '\t') {
+		j++
+	}
+	if j < len(b) && b[j] == '<' {
+		return true
+	}
+	return j+1 < len(b) && b[j] == ':' && b[j+1] == ':'
 }
 
 // isPasteMacro 判定函数式宏是否为「名字拼接宏」（展开体含 ##）。
@@ -782,7 +852,15 @@ var declBodyKeywords = map[string]bool{
 // declLikeBody 判定宏展开体是否以声明开头；展开体若是另一个宏调用则递归判定。
 func declLikeBody(body string, t *Catalog, visiting map[string]bool) bool {
 	b := strings.TrimSpace(body)
-	if b == "" || strings.HasPrefix(b, "[[") {
+	// 前导标准属性（`[[nodiscard]] int f();`）无语义，剥掉后按剩余声明判定。
+	for strings.HasPrefix(b, "[[") {
+		j := strings.Index(b, "]]")
+		if j < 0 {
+			break
+		}
+		b = strings.TrimSpace(b[j+2:])
+	}
+	if b == "" {
 		return false
 	}
 	i := 0

@@ -1890,9 +1890,12 @@ func TestLeadingMacroCustomType(t *testing.T) {
 	if !bytes.Contains(out, []byte("xml_node::append_attribute(const char_t* name_)")) {
 		t.Errorf("qualified declarator must remain: %q", out)
 	}
-	// 无 `(` 的变量声明不应触发置空。
-	if !bytes.Contains(out, []byte("GTEST_API_ SomeType plain_variable;")) {
-		t.Errorf("plain variable declaration should be untouched: %q", out)
+	// 注解宏后接无 `(` 的变量声明同样按属性宏置空，但声明本身必须保留。
+	if bytes.Contains(out, []byte("GTEST_API_ SomeType plain_variable;")) {
+		t.Errorf("annotation macro before variable declaration should be blanked: %q", out)
+	}
+	if !bytes.Contains(out, []byte("SomeType plain_variable;")) {
+		t.Errorf("variable declaration must remain: %q", out)
 	}
 }
 

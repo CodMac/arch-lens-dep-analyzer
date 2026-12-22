@@ -52,7 +52,6 @@ func (c *blankLineCtx) blankLeadingObjectMacros() {
 	for j < c.eol && isIdentChar(c.src[j]) {
 		j++
 	}
-	next := string(c.src[s:j])
 	qualified := j+1 < c.eol && c.src[j] == ':' && c.src[j+1] == ':'
 	// 宏后立即是 `A::B(`（限定声明符，且没有额外类型 token）：更可能是
 	// 「未知返回类型 + 类外定义」——`ULONG_PTR WinIoCompletionPort::nextKey()`，
@@ -74,11 +73,10 @@ func (c *blankLineCtx) blankLeadingObjectMacros() {
 			return
 		}
 	}
-	// 自定义类型返回类型：`GTEST_API_ AssertionResult AssertionSuccess(...)`、
-	// `PUGI__FN xml_memory_page* compact_get_page(...)`、
-	// `PUGI__FN xml_attribute xml_node::append_attribute(...)`。
-	// 判据：宏之后形如「类型 + 声明符(」。
-	if !builtinTypeWords[next] && !qualified && !looksLikeDeclarator(c.src[:c.eol], s) {
+	// 自定义类型返回类型/变量声明：`GTEST_API_ AssertionResult f(...)`、
+	// `PUGI__FN xml_attribute x;`、`MY_ATTR const int g = 0;`。
+	// 判据：宏之后是「声明起始形态」（类型/限定词/声明关键字 + 声明符）。
+	if !qualified && !looksLikeDeclarationAfter(c.src[:c.eol], s) {
 		return
 	}
 	for _, sp := range spans {
@@ -131,6 +129,112 @@ func looksLikeDeclarator(line []byte, from int) bool {
 	return false
 }
 
+// qualifiedDeclaratorAfter 判断 line[from:] 是否为「一个标识符 + :: + 标识符 + (」
+// 形态（`ULONG_PTR W::nextKey(`）——即未知返回类型后直接跟类外定义。此时前一个
+// 宏更可能是返回类型而非注解宏，不能置空。
+func qualifiedDeclaratorAfter(line []byte, from int) bool {
+	i := from
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	s := i
+	for i < len(line) && isIdentChar(line[i]) {
+		i++
+	}
+	if i == s || i+1 >= len(line) || line[i] != ':' || line[i+1] != ':' {
+		return false
+	}
+	i += 2
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	s = i
+	for i < len(line) && isIdentChar(line[i]) {
+		i++
+	}
+	if i == s {
+		return false
+	}
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return i < len(line) && line[i] == '('
+}
+
+// declStarterWords 是声明开头可能出现的类型/声明关键字。命中即说明行首
+// 未知宏之后确实是声明，可按属性宏置空。
+var declStarterWords = func() map[string]bool {
+	m := map[string]bool{
+		"struct": true, "class": true, "union": true, "enum": true,
+		"typedef": true, "using": true, "template": true, "namespace": true,
+		"friend": true, "typename": true, "decltype": true, "mutable": true,
+		"register": true, "thread_local": true, "alignas": true,
+	}
+	for w := range builtinTypeWords {
+		m[w] = true
+	}
+	for w := range declQualifierWords {
+		m[w] = true
+	}
+	return m
+}()
+
+// looksLikeDeclarationAfter 判断 line[from:] 是否形如声明（而非表达式/语句）。
+// 既接受 `Type f(`（有声明符），也接受 `const int x;`、`MyType v = ...;`、
+// `int a[3];`、`enum E {` 等无 `(` 的声明。
+func looksLikeDeclarationAfter(line []byte, from int) bool {
+	i := from
+	idents := 0
+	sawStart := false
+	destructor := false
+	for i < len(line) {
+		c := line[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case c == ':' && i+1 < len(line) && line[i+1] == ':':
+			i += 2
+		case c == '~':
+			destructor = true
+			i++
+		case c == '*' || c == '&':
+			i++
+		case c == '<':
+			depth := 0
+			for i < len(line) {
+				if line[i] == '<' {
+					depth++
+				} else if line[i] == '>' {
+					depth--
+					if depth == 0 {
+						i++
+						break
+					}
+				}
+				i++
+			}
+		case isIdentChar(c):
+			s := i
+			for i < len(line) && isIdentChar(line[i]) {
+				i++
+			}
+			if declStarterWords[string(line[s:i])] {
+				sawStart = true
+			}
+			idents++
+		case c == '(':
+			return destructor || sawStart || idents >= 2 || looksLikeDeclarator(line, from)
+		case c == ';' || c == ',' || c == '=' || c == '[' || c == '{':
+			// 只有一个标识符时更可能是「未知类型宏 + 变量名」
+			// （`CGRAPH_UNIQUE_LOCK lock;`），不能当注解宏置空。
+			return sawStart || idents >= 2
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // blankTrailingMacroAfterParen 置空函数声明符 `)` 之后的尾随对象式宏。
 //
 // 例：`PUGI__FN void f() PUGIXML_NOEXCEPT {` → 置空 PUGIXML_NOEXCEPT。
@@ -138,39 +242,134 @@ func looksLikeDeclarator(line []byte, from int) bool {
 // 仅当宏后紧跟 `{` / `;` / 行尾时处理。
 func (c *blankLineCtx) blankTrailingMacroAfterParen() {
 	line := c.src[c.pos:c.eol]
-	// 找到最后一个 `)`（声明符结束），其后只允许空白 + 宏 + 空白 + `{`/`;`/行尾。
-	close := bytes.LastIndexByte(line, ')')
-	if close < 0 {
+	// 逐个 `)` 尝试：声明符后缀可能不在行尾（`void f() ATTR { g(); }` 的
+	// 最后一个 `)` 属于函数体里的调用），也可能包含多个后缀宏/限定符
+	// （`void f() const & ATTR1 ATTR2;`、`void f() noexcept(...) ATTR {`）。
+	for close := 0; close < len(line); close++ {
+		if line[close] != ')' {
+			continue
+		}
+		// 顶层赋值号说明 `)` 属于表达式（cast/调用），不是声明符结束。
+		if hasTopLevelAssign(line, 0, close) {
+			continue
+		}
+		spans, ok := c.suffixMacroSpans(line, close+1)
+		if !ok || len(spans) == 0 {
+			continue
+		}
+		for _, sp := range spans {
+			c.blank(c.pos+sp[0], c.pos+sp[1])
+		}
 		return
 	}
-	i := close + 1
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r') {
-		i++
+}
+
+// suffixKeyword 是声明符 `)` 之后允许出现的非宏说明符/限定符。
+var suffixKeyword = map[string]bool{
+	"const": true, "volatile": true, "noexcept": true, "throw": true,
+	"override": true, "final": true, "mutable": true, "constexpr": true,
+	"consteval": true, "constinit": true, "__restrict": true, "__restrict__": true,
+}
+
+// suffixMacroSpans 从 from 起扫描声明符后缀，返回需置空的对象/函数式属性宏区间。
+// 只有整个后缀都由「说明符 + 属性宏」组成、并以 `{`/`;`/`=`/`,`/`:`/`)`/行尾
+// 结束时才接受；夹杂其它 token（表达式、返回类型箭头等）时返回 false。
+func (c *blankLineCtx) suffixMacroSpans(line []byte, from int) ([][2]int, bool) {
+	var spans [][2]int
+	j := from
+	for {
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t' || line[j] == '\r') {
+			j++
+		}
+		if j >= len(line) {
+			return spans, true
+		}
+		switch ch := line[j]; ch {
+		case '{', ';', '=', ',', ':', ')':
+			return spans, true
+		case '&', '*':
+			j++
+			continue
+		case '[':
+			if j+1 < len(line) && line[j+1] == '[' {
+				if rel := bytes.Index(line[j+2:], []byte("]]")); rel >= 0 {
+					j = j + 2 + rel + 2
+					continue
+				}
+			}
+			return spans, false
+		}
+		if !isIdentStartByte(line[j]) {
+			return spans, false
+		}
+		s := j
+		for j < len(line) && isIdentChar(line[j]) {
+			j++
+		}
+		word := string(line[s:j])
+		if suffixKeyword[word] {
+			j = skipOptionalParens(line, j)
+			continue
+		}
+		if word == "__attribute__" || word == "__declspec" || word == "_Pragma" {
+			if k, ok := balancedCallEnd(line, j); ok {
+				j = k
+				continue
+			}
+			return spans, false
+		}
+		if !c.cat.isObject(word) {
+			return spans, false
+		}
+		if _, known := c.cat.lookup(word); known && !c.cat.HasRole(word, RoleAttributeObject) && !isAllCapsName(word) {
+			// 已定义且非属性的对象宏是真实类型/值，不能当后缀属性置空。
+			return spans, false
+		}
+		end := j
+		if k, ok := balancedCallEnd(line, j); ok {
+			end = k
+		}
+		spans = append(spans, [2]int{s, end})
+		j = end
 	}
-	s := i
-	for i < len(line) && isIdentChar(line[i]) {
-		i++
-	}
-	if i == s {
-		return
-	}
-	name := string(line[s:i])
-	if !c.cat.isObject(name) {
-		return
-	}
-	j := i
-	for j < len(line) && (line[j] == ' ' || line[j] == '\t' || line[j] == '\r') {
+}
+
+// skipOptionalParens 跳过紧随其后的括号组（`noexcept(...)`/`throw(...)`）。
+func skipOptionalParens(line []byte, from int) int {
+	j := from
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
 		j++
 	}
-	if j < len(line) && line[j] != '{' && line[j] != ';' {
-		return
+	if j < len(line) && line[j] == '(' {
+		if end, ok := balancedCallEnd(line, j); ok {
+			return end
+		}
 	}
-	// `size_t pg = (size_t) u_vm_page_sz;`：`)` 之前有顶层赋值号说明这是
-	// 表达式（cast 后接宏），不是声明符尾部，不能把宏当属性置空。
-	if hasTopLevelAssign(line, 0, close) {
-		return
+	return from
+}
+
+// balancedCallEnd 从 '(' 起配平括号，返回右括号后一位。
+func balancedCallEnd(line []byte, from int) (int, bool) {
+	j := from
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+		j++
 	}
-	c.blank(c.pos+s, c.pos+i)
+	if j >= len(line) || line[j] != '(' {
+		return from, false
+	}
+	depth := 0
+	for k := j; k < len(line); k++ {
+		switch line[k] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return k + 1, true
+			}
+		}
+	}
+	return from, false
 }
 
 // hasTopLevelAssign 判断 [from,to) 内括号深度 0 处是否有赋值号。
@@ -673,16 +872,9 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 		if c.IsClaimed(s) {
 			continue
 		}
-		// 类型产出宏（`#define map_type(m,t) typename map_type_(m,t)`）即使小写，
-		// 在返回类型位置也按类型宏处理（`static map_type(A,B) f(...)`）。
-		typeMacro := isAllCapsName(name)
-		if !typeMacro {
-			if info, ok := c.cat.lookup(name); ok && info.Kind == MacroFunction &&
-				strings.Contains(info.Body, "typename") {
-				typeMacro = true
-			}
-		}
-		if !typeMacro {
+		// 类型产出宏（`#define vec_of(T) std::vector<T>`、`map_type(m,t)`）：
+		// 全大写名，或 Catalog 判定的类型宏角色（typename/decltype/限定名/模板名）。
+		if !isAllCapsName(name) && !c.cat.HasRole(name, RoleType) {
 			continue
 		}
 		// 前一个非空白字符为 `=`/`.`/`->` 时是初始化器或成员调用，不是声明类型。
@@ -690,7 +882,8 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 		for p >= c.pos && (c.src[p] == ' ' || c.src[p] == '\t') {
 			p--
 		}
-		if p >= c.pos && (c.src[p] == '=' || c.src[p] == '.' || c.src[p] == '>') {
+		aliasType := p >= c.pos && c.src[p] == '=' && bytes.Contains(c.src[c.pos:s], []byte("using"))
+		if !aliasType && p >= c.pos && (c.src[p] == '=' || c.src[p] == '.' || c.src[p] == '>') {
 			continue
 		}
 		j := i
@@ -705,15 +898,57 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 			continue
 		}
 		k := close + 1
-		for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
-			k++
-		}
-		// 指针声明符：`LIST_HEAD(a, b) *hmap;`（宏名即类型，`*` 属于声明符）。
-		if k < len(c.src) && c.src[k] == '*' {
-			k++
-			for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t') {
+		skipWS := func() {
+			for k < len(c.src) && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r' || c.src[k] == '\n') {
 				k++
 			}
+		}
+		skipWS()
+		// 嵌套限定名（`TYPE_OF(Foo)::bar v;`）与模板续接（`vec_of(T)<U>`）。
+		for k+1 < len(c.src) && c.src[k] == ':' && c.src[k+1] == ':' {
+			k += 2
+			skipWS()
+			if k >= len(c.src) || !isIdentStartByte(c.src[k]) {
+				break
+			}
+			for k < len(c.src) && isIdentChar(c.src[k]) {
+				k++
+			}
+			skipWS()
+			if k < len(c.src) && c.src[k] == '<' {
+				if end, ok := angleListEnd(c.src, k); ok {
+					k = end
+					skipWS()
+				}
+			}
+		}
+		skipCV := func() {
+			for {
+				switch {
+				case hasWordAt(c.src, k, "const"):
+					k += len("const")
+				case hasWordAt(c.src, k, "volatile"):
+					k += len("volatile")
+				default:
+					return
+				}
+				skipWS()
+			}
+		}
+		skipCV()
+		// 指针/引用声明符：`LIST_HEAD(a, b) *hmap;`、`TYPE_OF(x) &ref;`。
+		for k < len(c.src) && (c.src[k] == '*' || (c.src[k] == '&' && !(k+1 < len(c.src) && c.src[k+1] == '&'))) {
+			k++
+			skipWS()
+			skipCV()
+		}
+		// 类型用作模板实参 / using 别名 / 无声明符位置（`std::vector<vec_of(int)>`、
+		// `using A = vec_of(int);`）：置空实参即可。
+		typeRole := c.cat.HasRole(name, RoleType)
+		if k < len(c.src) && (c.src[k] == '>' || (c.src[k] == ';' && typeRole) ||
+			(c.src[k] == '&' && k+1 < len(c.src) && c.src[k+1] == '&')) {
+			c.blank(j, close+1)
+			continue
 		}
 		if k >= len(c.src) || !isIdentStartByte(c.src[k]) {
 			continue

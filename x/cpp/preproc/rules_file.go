@@ -5,17 +5,233 @@ import (
 	"strings"
 )
 
-// isPureStringLiteral 判断展开体是否恰为一个普通字符串字面量（`"..."`）。
-func isPureStringLiteral(body string) bool {
-	if len(body) < 2 || body[0] != '"' || body[len(body)-1] != '"' {
+// stringLiteralKind 判断展开体是否只由一个或多个字符串字面量组成
+// （`"x"`、`"a" "b"`、`L"x"`、`R"(x)"`）。返回编码前缀（可能为空）与是否
+// 原始字符串。调用点据此等长改写为同宽字符串字面量，恢复字符串拼接语法。
+func stringLiteralKind(body string) (prefix string, raw, ok bool) {
+	b := strings.TrimSpace(body)
+	if b == "" {
+		return "", false, false
+	}
+	first := true
+	for {
+		b = strings.TrimSpace(b)
+		if b == "" {
+			break
+		}
+		p := ""
+		i := 0
+		for i < len(b) && i < 3 {
+			c := b[i]
+			if c == 'u' || c == 'U' || c == 'L' || c == 'R' {
+				p += string(c)
+				i++
+				continue
+			}
+			if c == '8' && p == "u" {
+				p += "8"
+				i++
+				continue
+			}
+			break
+		}
+		isRaw := strings.HasSuffix(p, "R")
+		if isRaw {
+			p = strings.TrimSuffix(p, "R")
+		}
+		if i >= len(b) || b[i] != '"' {
+			return "", false, false
+		}
+		if first {
+			prefix = p
+			raw = isRaw
+			first = false
+		} else if p != prefix || isRaw != raw {
+			prefix, raw = "", false
+		}
+		i++
+		if isRaw {
+			delimStart := i
+			for i < len(b) && b[i] != '(' {
+				i++
+			}
+			if i >= len(b) {
+				return "", false, false
+			}
+			delim := b[delimStart:i]
+			i++
+			close := strings.Index(b[i:], ")"+delim+`"`)
+			if close < 0 {
+				return "", false, false
+			}
+			i += close + len(")"+delim+`"`)
+		} else {
+			closed := false
+			for i < len(b) {
+				if b[i] == '\\' {
+					i += 2
+					continue
+				}
+				if b[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", false, false
+			}
+		}
+		b = b[i:]
+	}
+	return prefix, raw, true
+}
+
+// controlFlowObjectReplacement 给出控制流对象宏在语句起始处的等长改写：
+//   - 关键字-only（`if`/`if constexpr`）：调用点提供 `(cond)` 时改写为关键字；
+//   - 自带条件头（`if (1)`）：优先写回宏体，宽度不足时写 `if(1)` 等价形态；
+//   - `for`：写回宏体或 `for(;;)`；`do`：返回空串表示置空（块后 `while` 仍合法）。
+//
+// ok=false 表示当前宽度无法安全改写，交由调用方回退。
+func controlFlowObjectReplacement(body string, width int, userCond bool) (string, bool) {
+	if body == "" {
+		return "", false
+	}
+	i := 0
+	for i < len(body) && isIdentChar(body[i]) {
+		i++
+	}
+	kw := body[:i]
+	rest := strings.TrimSpace(body[i:])
+	switch kw {
+	case "if", "while", "switch":
+		if rest == "" || rest == "constexpr" {
+			if userCond {
+				return kw, true
+			}
+			return "", false
+		}
+		r := rest
+		if strings.HasPrefix(r, "constexpr") {
+			r = strings.TrimSpace(strings.TrimPrefix(r, "constexpr"))
+		}
+		if !headerOnlyParen(r) {
+			return "", false
+		}
+		if userCond {
+			return kw, true
+		}
+		if len(body) <= width {
+			return body, true
+		}
+		synth := kw + "(1)"
+		if len(synth) <= width {
+			return synth, true
+		}
+		return "", false
+	case "for":
+		if len(body) <= width {
+			return body, true
+		}
+		if len("for(;;)") <= width {
+			return "for(;;)", true
+		}
+		return "", false
+	case "do":
+		return "", true
+	}
+	return "", false
+}
+
+// nextPureStringMacro 判断 line[i:] 跳过空白后是否为另一个「展开体为字符串
+// 字面量」的对象式宏，是则返回该宏的起止（行内下标）。
+func nextPureStringMacro(line []byte, i int, cat *Catalog) (int, int, bool) {
+	j := i
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+		j++
+	}
+	start := j
+	for j < len(line) && isIdentChar(line[j]) {
+		j++
+	}
+	if j == start {
+		return 0, 0, false
+	}
+	info, ok := cat.lookup(string(line[start:j]))
+	if !ok || info.Kind != MacroObject {
+		return 0, 0, false
+	}
+	if _, _, ok := stringLiteralKind(strings.TrimSpace(info.Body)); !ok {
+		return 0, 0, false
+	}
+	return start, j, true
+}
+
+// isStringStartAt 判断 src[i:] 是否以字符串字面量开头（可带编码前缀）。
+func isStringStartAt(src []byte, i int) bool {
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	if i >= len(src) {
 		return false
 	}
-	for i := 1; i < len(body)-1; i++ {
-		if body[i] == '"' && body[i-1] != '\\' {
+	if src[i] == '"' {
+		return true
+	}
+	for k := 0; k < 3 && i < len(src); k++ {
+		c := src[i]
+		if c == 'u' || c == 'U' || c == 'L' || c == 'R' || (c == '8' && k > 0) {
+			i++
+			continue
+		}
+		break
+	}
+	return i < len(src) && src[i] == '"'
+}
+
+// isStringEndBefore 判断 src[:i] 是否以字符串字面量结尾（右引号）。
+func isStringEndBefore(src []byte, i int) bool {
+	j := i - 1
+	for j >= 0 && (src[j] == ' ' || src[j] == '\t') {
+		j--
+	}
+	return j >= 0 && src[j] == '"'
+}
+
+// indentOnlyBefore 判断 pos 之前到行首是否只有空白（即 token 是物理行首 token）。
+func indentOnlyBefore(src []byte, pos int) bool {
+	for i := pos - 1; i >= 0; i-- {
+		if src[i] == '\n' {
+			return true
+		}
+		if src[i] != ' ' && src[i] != '\t' && src[i] != '\r' {
 			return false
 		}
 	}
 	return true
+}
+
+// atStatementStart 判断 pos 处 token 是否位于语句起始位置：行首或紧跟在
+// `{ } ; : )` 之后（`else` 也视为语句起始）。用于避免把表达式位置的控制流宏
+// 改写成 `if/while`。
+func atStatementStart(src []byte, pos int) bool {
+	i := pos - 1
+	for i >= 0 && (src[i] == ' ' || src[i] == '\t') {
+		i--
+	}
+	if i < 0 || src[i] == '\n' {
+		return true
+	}
+	switch src[i] {
+	case '{', '}', ';', ':', ')':
+		return true
+	}
+	j := i
+	for j >= 0 && isIdentChar(src[j]) {
+		j--
+	}
+	return string(src[j+1:i+1]) == "else"
 }
 
 func blankAttributeObjectMacros(d *Document, cat *Catalog) {
@@ -63,9 +279,10 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					i++
 				}
 				name := string(line[s:i])
-				// 守卫宏（展开体为 if）由行级规则等长改写为 `if (cond)`，
+				// 行首守卫宏（展开体为 if）由行级规则等长改写为 `if (cond)`，
 				// 不能在此按控制流调用整段置空，否则条件表达式丢失。
-				if cat.HasRole(name, RoleGuard) {
+				// 非行首交给下方控制流调用分支改写，保持 `else` 配对。
+				if cat.HasRole(name, RoleGuard) && indentOnlyBefore(d.src, pos+s) {
 					continue
 				}
 				// 可见性/导出宏（API_AUI_CORE、AUI_EXPORT、ZEXPORT 等）不参与
@@ -74,23 +291,53 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					d.Blank(pos+s, pos+i)
 					continue
 				}
-				// 展开体恰为字符串字面量的对象式宏（`#define OS_STRING "Linux"`）：
-				// 在字符串拼接位置（`"prefix " OS_STRING " suffix"`）未展开时，
-				// 标识符夹在字符串字面量之间会让 tree-sitter 判 ERROR。等长改写为
-				// 同宽度字符串字面量（`"          "`），保留拼接语法。
+				// 展开体只由字符串字面量组成的对象式宏（`#define OS_STRING "Linux"`、
+				// `#define MSG "a" "b"`、`#define WS L"x"`、原始字符串）：在拼接位置
+				// 未展开时标识符夹在字符串之间会让 tree-sitter 判 ERROR。等长改写为
+				// 同宽字符串字面量；宽度不足以容纳引号时，若相邻是字符串字面量就整体
+				// 置空（相邻字符串仍拼接），右侧相邻字符串宏则合并为一段。
 				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
 					body := strings.TrimSpace(info.Body)
-					if isPureStringLiteral(body) && i-s >= 2 {
-						d.Blank(pos+s, pos+i)
-						d.out[pos+s] = '"'
-						d.out[pos+i-1] = '"'
-						continue
+					if prefix, raw, strOK := stringLiteralKind(body); strOK {
+						width := i - s
+						p := prefix
+						if raw || len(p)+2 > width {
+							p = ""
+						}
+						if width >= len(p)+2 {
+							d.Blank(pos+s, pos+i)
+							copy(d.out[pos+s:], p)
+							d.out[pos+s+len(p)] = '"'
+							d.out[pos+i-1] = '"'
+							continue
+						}
+						if isStringEndBefore(d.src, pos+s) || isStringStartAt(d.src, pos+i) {
+							d.Blank(pos+s, pos+i)
+							continue
+						}
+						if _, end, ok2 := nextPureStringMacro(line, i, cat); ok2 {
+							w := end - s
+							p2 := p
+							if len(p2)+2 > w {
+								p2 = ""
+							}
+							if w >= len(p2)+2 {
+								d.Blank(pos+s, pos+end)
+								copy(d.out[pos+s:], p2)
+								d.out[pos+s+len(p2)] = '"'
+								d.out[pos+end-1] = '"'
+								i = end
+								continue
+							}
+						}
 					}
 					// 展开体恰为类型关键字（`#define PROPERTIES union`）：等长写回
-					// 关键字，使 `PROPERTIES { ... };` 恢复为匿名 union 声明。
+					// 关键字。宏名宽度不足时保持原样（等长约束下的限制）。
 					if body == "union" || body == "struct" || body == "class" || body == "enum" {
-						d.Blank(pos+s, pos+i)
-						copy(d.out[pos+s:pos+i], body)
+						if len(body) <= i-s {
+							d.Blank(pos+s, pos+i)
+							copy(d.out[pos+s:], body)
+						}
 						continue
 					}
 				}
@@ -186,6 +433,20 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 						}
 					}
 				}
+				// 未被索引的注解宏位于语句起始处、其后是声明时（如类体内的
+				// `MY_ATTR ~S();`、`MY_ATTR int x;`），按属性宏置空。
+				if _, known := cat.lookup(name); !known && isMacroLikeName(name) &&
+					atStatementStart(d.src, pos+s) {
+					j := i
+					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+						j++
+					}
+					if (j >= len(line) || line[j] != '(') && !qualifiedDeclaratorAfter(line, i) &&
+						looksLikeDeclarationAfter(line, i) {
+						d.Blank(pos+s, pos+i)
+						continue
+					}
+				}
 				// 未知语句宏前缀（如 `ASSERT_OK obj->method()`）：本文件看不到
 				// 定义时，全大写宏名后跟「标识符 + . / ->」视为语句标记，置空后
 				// 成员链仍为合法表达式语句。
@@ -209,11 +470,27 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 						}
 					}
 				}
-				// 控制流对象宏（协程宏等）仅当其后紧跟块 `{` 时置空：
-				// 置空后块成为普通复合语句；若后接 `;` 则是语句宏，保留调用关系。
-				if cat.HasRole(name, RoleControlFlowObject) && nextNonSpaceIs(d.src, pos+i, '{') {
-					d.Blank(pos+s, pos+i)
-					continue
+				// 控制流对象宏（`#define IF_DEBUG if (1)`、协程宏等）。语句起始处
+				// 不能简单置空：若宏提供的是条件头，置空会留下裸块使 `else` 悬空。
+				// 优先等长写回条件头（或等价 `if(1)`/`while(1)`），保留 `else` 配对。
+				if cat.HasRole(name, RoleControlFlowObject) && atStatementStart(d.src, pos+s) {
+					// 只处理对象式宏；函数式控制流宏（GUARD/ASSERT 等）由下方
+					// RoleControlFlowCall 分支统一处理。
+					if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+						userCond := nextNonSpaceIs(d.src, pos+i, '(')
+						if repl, ok2 := controlFlowObjectReplacement(strings.TrimSpace(info.Body), i-s, userCond); ok2 {
+							if repl != "" {
+								writeToken(d.out, pos+s, i-s, repl)
+							} else {
+								d.Blank(pos+s, pos+i)
+							}
+							continue
+						}
+						if nextNonSpaceIs(d.src, pos+i, '{') {
+							d.Blank(pos+s, pos+i)
+							continue
+						}
+					}
 				}
 				// 名字拼接宏（如 VERSIONED_NAME(x) → prefix_##x）：
 				// 保留内层标识符，置空包装宏名与括号（GAP-6）。
@@ -221,6 +498,20 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					if open, end, ok := callSpan(line, i); ok {
 						inner := strings.TrimSpace(string(line[open+1 : end-1]))
 						if isSimpleIdentifier(inner) {
+							// 拼接宏生成函数名且调用后紧跟块（`TEST_CASE(x) { }`）：
+							// 合成等长声明，把内层标识符对齐到原实参位置。
+							ext := end
+							for ext < len(line) && (line[ext] == ' ' || line[ext] == '\t') {
+								ext++
+							}
+							if ext < len(line) && line[ext] == '{' {
+								if repl := synthTestFuncDecl(name, inner, ext-s); repl != "" {
+									d.Blank(pos+s, pos+ext)
+									copy(d.out[pos+s:pos+ext], repl)
+									i = len(line)
+									continue
+								}
+							}
 							d.Blank(pos+s, pos+open+1)
 							d.Blank(pos+end-1, pos+end)
 							i = end
@@ -236,6 +527,17 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 						}
 					}
 					continue
+				}
+				// 声明式函数宏在类体/命名空间任意位置（不要求行首）且后接 `;`/`}`
+				// 时整段置空：`class K { DECL_ATTR(f) };` 未展开会成为非法表达式。
+				if cat.HasRole(name, RoleDeclLike) {
+					if _, end, ok := callSpan(line, i); ok {
+						if nextNonSpaceIs(d.src, pos+end, ';') || nextNonSpaceIs(d.src, pos+end, '}') {
+							d.Blank(pos+s, pos+end)
+							i = end
+							continue
+						}
+					}
 				}
 				// 默认实参宏（如 DEFAULT_COMPLETION_TOKEN(e) → = typename ...::type()）：
 				// 连同前导 `=` 一起置空，避免留下悬空默认值（GAP-12）。
@@ -256,7 +558,7 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 				}
 				// 类型宏作函数式转换 `TYPE(args)(expr)`（如 REBIND_ALLOC(...)(alloc)）：
 				// 置空类型宏调用后剩 `(expr)`，仍是合法表达式。
-				if cat.HasRole(name, RoleType) {
+				if cat.HasRole(name, RoleType) && !cat.HasRole(name, RoleLambdaTail) {
 					if _, end, ok := callSpan(line, i); ok && nextNonSpaceIs(d.src, pos+end, '(') {
 						d.Blank(pos+s, pos+end)
 						i = end
@@ -302,7 +604,8 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 						// 关键字，保留实参中的条件。整体置空会留下裸块并让后续
 						// `else`/`else if` 失去配对，触发整段语法塌陷。
 						if kw := cat.conditionKeyword(name); kw != "" && end > 0 &&
-							strings.TrimSpace(string(line[j+1:end-1])) != "" {
+							strings.TrimSpace(string(line[j+1:end-1])) != "" &&
+							atStatementStart(d.src, pos+s) {
 							d.Blank(pos+s, pos+i)
 							copy(d.out[pos+s:pos+i], kw)
 							i = end
