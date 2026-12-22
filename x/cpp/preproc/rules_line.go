@@ -856,6 +856,71 @@ func (c *blankLineCtx) rewriteGuardMacroToIf(s, e int) {
 	copy(c.out[s:], []byte("if"))
 }
 
+// functionDeclaratorSuffix 判断 k 处（已跳过空白）是否是函数声明符后缀，
+// 用于区分「全大写函数名 NAME(...)」与「类型产出宏 NAME(...) 声明符」。
+// 仅看 `)` 之后的 token，不依赖宏是否在 Catalog 中可见。
+func functionDeclaratorSuffix(src []byte, k int) bool {
+	skipWS := func(p int) int {
+		for p < len(src) && (src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n') {
+			p++
+		}
+		return p
+	}
+	for {
+		k = skipWS(k)
+		if k >= len(src) {
+			return true
+		}
+		// cv/mutable 限定可能与类型宏后的声明符同名（`LIST_HEAD(a,b) const *p;`），
+		// 只有其后仍是函数后缀时才按函数处理；否则继续按类型宏路径判定。
+		matched := false
+		for _, w := range []string{"const", "volatile", "mutable"} {
+			if hasWordAt(src, k, w) {
+				k = skipWS(k + len(w))
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+		break
+	}
+	if k >= len(src) {
+		return true
+	}
+	switch src[k] {
+	case ';', '{', '=':
+		return true
+	case '-':
+		return k+1 < len(src) && src[k+1] == '>'
+	case '&':
+		j := skipWS(k + 1)
+		if j < len(src) && src[j] == '&' {
+			j = skipWS(j + 1)
+		}
+		if j >= len(src) {
+			return true
+		}
+		switch src[j] {
+		case ';', '{', '=':
+			return true
+		}
+		for _, w := range []string{"noexcept", "const", "volatile", "override", "final", "requires"} {
+			if hasWordAt(src, j, w) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, w := range []string{"noexcept", "override", "final", "requires", "throw"} {
+		if hasWordAt(src, k, w) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 	for i := c.pos; i < c.eol; {
 		if !isIdentStartByte(c.src[i]) {
@@ -904,6 +969,13 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 			}
 		}
 		skipWS()
+		// 全大写函数名与类型产出宏的区分：`NAME(...)` 后直接进入函数声明符
+		// 后缀（`;`/`{`/`noexcept`/`const`/`override`/`->`/`=`/引用限定）时，
+		// NAME 是函数名而非类型宏。否则 `int32 FPS() noexcept;` 的 `()` 会被
+		// 当作类型宏实参置空，函数退化为缺失元素。
+		if !c.cat.HasRole(name, RoleType) && functionDeclaratorSuffix(c.src, k) {
+			continue
+		}
 		// 嵌套限定名（`TYPE_OF(Foo)::bar v;`）与模板续接（`vec_of(T)<U>`）。
 		for k+1 < len(c.src) && c.src[k] == ':' && c.src[k+1] == ':' {
 			k += 2

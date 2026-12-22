@@ -2940,3 +2940,40 @@ func TestGlobalUppercaseFunctionMacroStillShared(t *testing.T) {
 		t.Errorf("uppercase function macro should still be applied globally:\n%s", out)
 	}
 }
+
+// TestAllCapsFunctionNamesNotTreatedAsTypeMacros 全大写函数名（FPS/GCD/LCM）
+// 与「类型产出宏 NAME(...) 声明符」形态相同，不能把函数声明的 `()` 当作
+// 宏实参置空，否则函数退化为缺失元素/无签名 QN。类型宏仍应只置空实参。
+func TestAllCapsFunctionNamesNotTreatedAsTypeMacros(t *testing.T) {
+	file := filepath.Join(testsupport.TestDataDir, "preproc", "allcaps_function_names", "input.cpp")
+	idx := preproc.BuildMacroIndex(filepath.Dir(file), []string{file})
+	src, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := preproc.NormalizeMacrosWith(src, idx.ForFile(file), idx.Global())
+	if len(out) != len(src) {
+		t.Fatalf("length changed")
+	}
+	code := stripDefineLines(out)
+	for _, want := range []string{
+		"int32 FPS() noexcept;",
+		"int GCD(int a, int b);",
+		"void LCM() const;",
+		"void FLAG() const;",
+		"void OVERRIDE_LIKE() noexcept;",
+		"virtual void PURE() = 0;",
+		"int DATA();",
+		"void DELETED() = delete;",
+	} {
+		if !bytes.Contains(code, []byte(want)) {
+			t.Errorf("all-caps function declaration mangled, missing %q:\n%s", want, out)
+		}
+	}
+	// 类型产出宏仍只置空实参。
+	for _, bad := range []string{"vec_of(", "TYPE_OF("} {
+		if bytes.Contains(code, []byte(bad)) {
+			t.Errorf("type macro args should still be blanked: %q\n%s", bad, out)
+		}
+	}
+}
