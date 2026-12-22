@@ -763,46 +763,32 @@ func (cr *ChainResolver) hasExplicitReceiver(node coreast.Node) bool {
 	return false
 }
 
-// resolveStaticImportedMethod 解析裸名调用的静态导入方法（`import static a.b.C.foo;`）。
+// resolveStaticImportedMethod 解析裸名调用的静态导入方法，同时覆盖
+// 显式导入（`import static a.b.C.foo;`）与通配导入（`import static a.b.C.*;`）。
 // import 路径不含参数列表，而方法 QN 含 `(参数)`，精确查找会 miss，故用「去参 QN」
 // 的重载候选索引命中；仅在存在对应静态导入时生效，避免把无导入的裸名误解析到
 // 同包/全局的同名方法。
 func (cr *ChainResolver) resolveStaticImportedMethod(symbol string) *model.CodeElement {
-	imps, ok := cr.fc.Imports()[symbol]
-	if !ok {
-		return nil
-	}
-	for _, imp := range imps {
-		if imp.BoolAttr(constants.ImportAttrIsWildcard) {
-			continue
-		}
-		if imp.Kind != model.Constant {
-			continue
-		}
-		if cands, ok := cr.gc.FindOverloadCandidates(imp.RawImportPath); ok && len(cands) > 0 {
+	for _, qn := range helper.StaticImportMemberQNs(cr.fc, symbol) {
+		if cands, ok := cr.gc.FindOverloadCandidates(qn); ok && len(cands) > 0 {
 			return cands[0].Element
 		}
 	}
 	return nil
 }
 
-// isStaticImportTarget 判断 symbol 是否通过 `import static` 导入了 elem。
-// 值位置上的裸名字段引用（如 `import static a.b.Document.URL;` 后的 URL）
-// 依赖此判定：类型兜底经 PreciseResolve 命中该字段后，需确认它确实由静态导入引入，
-// 才允许作为合法字段使用返回，避免误放行无关的同名跨类字段。
+// isStaticImportTarget 判断 symbol 是否通过 `import static` 导入了 elem
+// （显式导入或通配导入）。
+// 值位置上的裸名字段/常量引用（如 `import static a.b.Document.URL;` 后的 URL，
+// 或 `import static a.b.Document.*;` 后的 URL）依赖此判定：类型兜底经
+// PreciseResolve 命中该字段后，需确认它确实由静态导入引入，才允许作为合法
+// 字段使用返回，避免误放行无关的同名跨类字段。
 func (cr *ChainResolver) isStaticImportTarget(symbol string, elem *model.CodeElement) bool {
 	if elem == nil || elem.QualifiedName == "" {
 		return false
 	}
-	imps, ok := cr.fc.Imports()[symbol]
-	if !ok {
-		return false
-	}
-	for _, imp := range imps {
-		if imp.BoolAttr(constants.ImportAttrIsWildcard) {
-			continue
-		}
-		if imp.Kind == model.Constant && imp.RawImportPath == elem.QualifiedName {
+	for _, qn := range helper.StaticImportMemberQNs(cr.fc, symbol) {
+		if qn == elem.QualifiedName {
 			return true
 		}
 	}

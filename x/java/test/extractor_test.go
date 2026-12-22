@@ -2362,6 +2362,68 @@ func TestExtractorStaticImportedMethodCall(t *testing.T) {
 	}
 }
 
+// TestExtractorWildcardStaticImportMembers 回归「通配静态导入（import static a.b.C.*;）
+// 的成员解析」：此前只有显式静态导入（import static a.b.C.foo;）可见，通配静态导入
+// 的字段/方法成员被整体跳过，裸名引用退化为外部符号（LevelBalanced 下关系静默丢失）。
+//
+// 断言：
+//  1. `switch (tag) { case INT/FLOAT/STRING }` 中的裸名常量 -> USE 内部字段 Tags.INT 等；
+//  2. 裸名字段引用 `return INT;` -> USE 内部字段 Tags.INT；
+//  3. 裸名方法调用 `calc(value)` -> CALL 内部方法 Tags.calc(int)；
+//  4. `case RED`（通配静态导入的枚举类型）-> USE 内部枚举常量 Tags.Color.RED。
+//
+// 参考真实案例 JDA ExTermDecoder。
+func TestExtractorWildcardStaticImportMembers(t *testing.T) {
+	paths := resolveSuitePaths(t, "static_import_wildcard")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		decodeQN   = "com.example.rel.static_import_wildcard.WildcardStaticUser.decode(int)"
+		colorQN    = "com.example.rel.static_import_wildcard.WildcardStaticUser.color(Color)"
+		fieldRefQN = "com.example.rel.static_import_wildcard.WildcardStaticUser.fieldRef()"
+		methodQN   = "com.example.rel.static_import_wildcard.WildcardStaticUser.methodRef(int)"
+		calcQN     = "com.example.rel.static_import_wildcard.Tags.calc(int)"
+		intQN      = "com.example.rel.static_import_wildcard.Tags.INT"
+		floatQN    = "com.example.rel.static_import_wildcard.Tags.FLOAT"
+		stringQN   = "com.example.rel.static_import_wildcard.Tags.STRING"
+		redQN      = "com.example.rel.static_import_wildcard.Tags.Color.RED"
+	)
+
+	assertUseField := func(srcQN, targetQN string) {
+		t.Helper()
+		if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == srcQN &&
+				r.Target.QualifiedName == targetQN && r.Target.Kind == model.Field
+		}); rel == nil {
+			t.Errorf("USE %s -> %s (内部 FIELD) 未找到：通配静态导入字段应解析为内部成员", srcQN, targetQN)
+		}
+	}
+
+	assertUseField(decodeQN, intQN)
+	assertUseField(decodeQN, floatQN)
+	assertUseField(decodeQN, stringQN)
+	assertUseField(fieldRefQN, intQN)
+
+	// 通配静态导入的枚举常量（switch 分支）仍应指向内部枚举常量。
+	if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == colorQN &&
+			r.Target.QualifiedName == redQN && r.Target.Kind == model.EnumConstant
+	}); rel == nil {
+		t.Errorf("USE %s -> %s (内部 ENUM_CONSTANT) 未找到", colorQN, redQN)
+	}
+
+	// 通配静态导入的方法裸名调用 -> 内部 CALL。
+	if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == methodQN &&
+			r.Target.QualifiedName == calcQN && r.Target.Kind == model.Method && !r.Target.IsFormExternal
+	}); rel == nil {
+		t.Errorf("CALL %s -> %s (内部 METHOD) 未找到：通配静态导入方法裸名调用应产出 CALL", methodQN, calcQN)
+	}
+}
+
 // TestExtractorMultiDeclaratorSource 回归「多声明符字段初始化器动作归属」缺陷：
 //   - 采集层：`String B = "y", C = A + B;` 中 B、C 属于同一 field_declaration，
 //     每个字段元素的 Location 应取各自的 variable_declarator 区间（同 StartLine、不同 StartColumn），

@@ -301,6 +301,39 @@ func findInheritedMemberType(gc core.GlobalContext, fc core.FileContext, owner *
 	return nil
 }
 
+// StaticImportMemberQNs 返回裸名 symbol 通过静态导入可见的候选成员限定名。
+// 静态导入有两种形态，均需展开为「成员 QN」参与查找：
+//   - 显式：import static a.b.C.foo;  -> a.b.C.foo
+//   - 通配：import static a.b.C.*;    -> a.b.C.foo
+//
+// 通配静态导入在 FileContext 中以 "*" 为键、Kind=Constant，无法按 symbol 直接命中，
+// 必须遍历 import 表展开；否则裸名字段/方法引用会退化为外部符号（随后被
+// LevelBalanced 过滤，表现为整条 USE/CALL 静默丢失）。
+func StaticImportMemberQNs(fc core.FileContext, symbol string) []string {
+	if symbol == "" {
+		return nil
+	}
+	var qns []string
+	if imps, ok := fc.Imports()[symbol]; ok {
+		for _, imp := range imps {
+			if imp.BoolAttr(constants.ImportAttrIsWildcard) || imp.Kind != model.Constant {
+				continue
+			}
+			qns = append(qns, imp.RawImportPath)
+		}
+	}
+	for _, imps := range fc.Imports() {
+		for _, imp := range imps {
+			if !imp.BoolAttr(constants.ImportAttrIsWildcard) || imp.Kind != model.Constant {
+				continue
+			}
+			basePath := strings.TrimSuffix(imp.RawImportPath, "*") // 保留结尾 '.'
+			qns = append(qns, basePath+symbol)
+		}
+	}
+	return qns
+}
+
 // hasSingleTypeImport 判断文件是否存在指定短名的非通配符单类型导入。
 func hasSingleTypeImport(fc core.FileContext, shortName string) bool {
 	imps, ok := fc.Imports()[shortName]
