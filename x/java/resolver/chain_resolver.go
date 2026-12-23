@@ -211,6 +211,29 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 	return nil
 }
 
+// isPackageLevelTypeShadowedByImport 判断作用域回溯得到的元素是否为「同包顶层类型」，
+// 且该短名存在指向其它 QN 的单类型导入。此时应按 JLS §7.5.1 让 import 优先，
+// 由类型解析入口重新解析，而不是直接当作接收者类型。
+func (cr *ChainResolver) isPackageLevelTypeShadowedByImport(ele *model.CodeElement, symbol string) bool {
+	if !isTypeKind(ele.Kind) {
+		return false
+	}
+	// 只有包级顶层类型（QN == 包名.短名）才受 import 遮蔽；成员/嵌套类型由作用域优先。
+	pkgQN := cr.gc.BuildQualifiedName(helper.PackageNameOf(cr.fc), symbol)
+	if pkgQN == "" || ele.QualifiedName != pkgQN {
+		return false
+	}
+	for _, imp := range cr.fc.Imports()[symbol] {
+		if imp.BoolAttr(constants.ImportAttrIsWildcard) || imp.Kind == model.Constant {
+			continue
+		}
+		if imp.RawImportPath != ele.QualifiedName {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveSegment 解析链中的一段。
 func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionSegment, argCount int, inferredTypes []string) *model.CodeElement {
 	if curr == nil {
@@ -251,6 +274,14 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 	// 实例变量/字段接收者：先按声明类型解析成员，再回退到变量自身 QN。
 	// 例：user.getName() 中 curr=Variable(user)，声明类型 User -> 在 User 上查 getName。
 	if curr.Kind == model.Variable || curr.Kind == model.Field {
+		// 声明类型不可知（lambda 推断形参 inferred / var）的普通方法调用：无法确定成员类型，
+		// 既解析不到源码方法、也不应据未知类型构造外部伪符号（否则产出
+		// `inferred.getRestructureMapper()` / `var.foo()` 之类的悬空 CALL）。与 docs 中
+		// 「var 接收者 CALL 不产出、USE 照常」的口径一致。
+		// 方法引用例外：仍走底部分支的「词法外层 + 短名」兜底（input::getGroup）。
+		if seg.Kind == SegmentMethod && !seg.IsMethodRef && cr.receiverTypeUnknown(curr) {
+			return nil
+		}
 		// 方法引用且声明类型不可知（lambda 形参 inferred / var）：无法确定成员，
 		// 交由底部 SegmentMethod 分支走「词法外层 + 短名」兜底，
 		// 避免在此按外部类型构造 `inferred.getGroup()` 伪符号。
@@ -505,7 +536,17 @@ func (cr *ChainResolver) resolveIdent(head ExpressionHead) *model.CodeElement {
 
 	// 1. 尝试作为变量/字段（当前作用域链）。
 	if ele := cr.resolveVarInScope(head.ASTNode, symbol); ele != nil {
-		return ele
+		// 作用域回溯会在包层级用「包QN.短名」命中同包的顶层<b>类型</b>：例如文件
+		// import p1.AResource，而所在包 p2 恰有同名类 p2.AResource 时，
+		// resolveVarInScope 返回 p2.AResource（Class），绕过 JLS §7.5.1
+		//「单类型导入优先于同包」，使方法引用/类名接收者解析到错误的同包类型。
+		// 仅对「包级顶层类型命中」且存在指向别处的单类型导入时交回类型解析入口；
+		// 成员类型（如继承/词法外层的 Inner）按 JLS 作用域本就优先于导入，保留命中。
+		if cr.isPackageLevelTypeShadowedByImport(ele, symbol) {
+			// fall through 到第 2 步类型解析（按导入优先级裁决）
+		} else {
+			return ele
+		}
 	}
 
 	// 2. 尝试作为类型名兜底。

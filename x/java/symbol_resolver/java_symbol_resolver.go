@@ -56,16 +56,18 @@ func (r *SymbolResolver) ResolveType(gc core.GlobalContext, fc core.FileContext,
 		return &model.CodeElement{Name: symbol, QualifiedName: symbol, Kind: model.Primitive, IsFormExternal: true}
 	}
 
-	// ② 泛型类型变量（单大写字母 T/E/S/K/V）：不是真实类型依赖，不产外部。
-	if helper.IsTypeVariable(symbol) {
-		return nil
-	}
-
 	// 注意：此处不过滤非类型命中。resolveIdent 的方法引用兜底（this::foo / Type::foo）
 	// 依赖 ResolveType 返回同名 Method；类型位置的同名遮蔽过滤放在调用方
 	// （chain_resolver.resolveTypeFromNameAt / receiverContainer）。
+	// 单大写字母符号可能是真实类型（如测试 Bean `A`/`B`，或 import 进来的 `X`），
+	// 必须先尝试解析；只有解析不到时才当作泛型类型变量（T/E/S/K/V）。
 	if entries := helper.PreciseResolve(gc, fc, symbol); len(entries) > 0 {
 		return entries[0].Element
+	}
+
+	// ② 泛型类型变量（单大写字母 T/E/S/K/V）：不是真实类型依赖，不产外部。
+	if helper.IsTypeVariable(symbol) {
+		return nil
 	}
 
 	// ③ 外部兜底：分配包归属。有 import 用 import 包前缀，否则归 <external>。
