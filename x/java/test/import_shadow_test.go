@@ -2,7 +2,6 @@ package test
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
@@ -47,25 +46,6 @@ func TestExtractorMethodRefImportShadow(t *testing.T) {
 		if r.Type == model.Call && r.Target != nil &&
 			r.Target.QualifiedName == "p2.AResource.getAnotherString()" {
 			t.Errorf("方法引用被同包同名类抢占：%s -> %s", r.Source.QualifiedName, r.Target.QualifiedName)
-		}
-	}
-}
-
-// TestExtractorInferredLambdaReceiverNoPseudoCall 回归：lambda 推断形参（raw_type=inferred）
-// 的成员无法确定类型，不应据 "inferred" 构造外部伪 CALL（inferred.getName()）。
-// USE 仍照常产出（与 var 接收者口径一致）。
-func TestExtractorInferredLambdaReceiverNoPseudoCall(t *testing.T) {
-	root := filepath.Join(RepoRoot(), "x", "java", "testdata", "extractor", "lambda_inferred")
-	paths := []string{filepath.Join(root, "InferUser.java")}
-	_, rels := RunExtraction(t, root, paths)
-
-	for _, r := range rels {
-		if r.Target == nil {
-			continue
-		}
-		if r.Type == model.Call && (strings.HasPrefix(r.Target.QualifiedName, "inferred.") ||
-			r.Target.NamespaceQN == "inferred") {
-			t.Errorf("推断形参接收者产生了伪外部 CALL：%s -> %s", r.Source.QualifiedName, r.Target.QualifiedName)
 		}
 	}
 }

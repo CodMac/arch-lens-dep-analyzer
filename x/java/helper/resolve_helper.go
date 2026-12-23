@@ -548,6 +548,22 @@ func findInheritedMemberType(gc core.GlobalContext, fc core.FileContext, owner *
 	return nil
 }
 
+// IsUnknownDeclaredType 判断变量/字段的声明类型是否不可知（lambda 推断形参
+// `inferred`、`var`、以及未写入类型元数据的空值 / `unknown`）。
+// 这类接收者无法确定成员所在类型：普通成员调用不得据此构造外部伪符号
+// （`inferred.foo()` / `x.foo()`），与 docs 「var 接收者 CALL 不产出、USE 照常」一致。
+func IsUnknownDeclaredType(elem *model.CodeElement) bool {
+	if elem == nil || elem.Extra == nil {
+		return false
+	}
+	t, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	if t == "" {
+		t, _ = elem.Extra.Mores[constants.FieldRawType].(string)
+	}
+	t = Clean(t)
+	return t == "" || t == "inferred" || t == "var" || t == "unknown"
+}
+
 // StaticImportMemberQNs 返回裸名 symbol 通过静态导入可见的候选成员限定名。
 // 静态导入有两种形态，均需展开为「成员 QN」参与查找：
 //   - 显式：import static a.b.C.foo;  -> a.b.C.foo

@@ -356,6 +356,13 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 				(curr.Kind == model.Variable || curr.Kind == model.Field) && cr.receiverTypeUnknown(curr))
 		}
 		if resolved == nil {
+			// 方法引用的接收者类型不可知（lambda 推断形参 / var）：既无法确定成员，
+			// 也不得按变量自身 QN 拼出 `...lambda$N.x.getName()` 之类的伪方法引用。
+			// 返回 nil 使链回退到接收者变量，由动作层按「未知类型不产 CALL」丢弃。
+			if seg.IsMethodRef && (curr.Kind == model.Variable || curr.Kind == model.Field) &&
+				cr.receiverTypeUnknown(curr) {
+				return nil
+			}
 			// 兜底：构造外部方法符号。
 			return model.NewExternalElement(model.Method, seg.Name, cr.gc.BuildQualifiedName(curr.QualifiedName, seg.Name))
 		}
@@ -422,17 +429,9 @@ func (cr *ChainResolver) resolveMethodRefInEnclosing(seg ExpressionSegment, argC
 	return nil
 }
 
-// receiverTypeUnknown 判断变量/字段的声明类型是否不可知（lambda 形参 inferred / 空）。
+// receiverTypeUnknown 判断变量/字段的声明类型是否不可知（lambda 形参 inferred / var / 空）。
 func (cr *ChainResolver) receiverTypeUnknown(elem *model.CodeElement) bool {
-	if elem == nil || elem.Extra == nil {
-		return false
-	}
-	t, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
-	if t == "" {
-		t, _ = elem.Extra.Mores[constants.FieldRawType].(string)
-	}
-	t = helper.Clean(t)
-	return t == "" || t == "inferred" || t == "var"
+	return helper.IsUnknownDeclaredType(elem)
 }
 
 // resolveConstructor 在目标类型及其父类链上查找构造器元素（含重载消解）。
@@ -792,12 +791,16 @@ func (cr *ChainResolver) qualifySpecializedType(raw, sp string, member *model.Co
 	qargs := make([]string, 0, len(args))
 	for _, a := range args {
 		ca := helper.Clean(a)
-		if ca == "" || ca == "?" || helper.IsTypeVariable(ca) {
+		if ca == "" || ca == "?" {
 			return outer + suffix
 		}
 		// 实参允许是外部类型（如 String）；只要求能解析为类型元素。
+		// 必须先解析再判类型变量：单大写字母也可能是真实类（如测试 Bean `A`），
+		// 只有在符号表中确实解析不到时才当作类型变量丢弃（同 ResolveType 口径）。
 		ae := cr.resolveTypeStrictAt(node, ca)
 		if ae == nil || !isTypeKind(ae.Kind) {
+			// 解析不到（真正的类型变量 T/E 已被 resolveTypeStrictAt 过滤）：
+			// 丢弃泛型实参，仅保留外层类型，避免用不可见简单名污染 QN。
 			return outer + suffix
 		}
 		qargs = append(qargs, ae.QualifiedName)

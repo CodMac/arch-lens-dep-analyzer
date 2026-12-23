@@ -240,6 +240,12 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 		// 实例变量调用。
 		if container == nil {
 			if recvVar := r.ResolveVar(gc, fc, node, "", receiver); recvVar != nil {
+				// 接收者声明类型不可知（lambda 推断形参 / var）：无法确定成员类型，
+				// 不得退回「当前位置最近类」按同名方法推测（否则实参类型推断会选中
+				// 外层类的同名方法，进而错配重载）。返回 nil 表示返回类型未知。
+				if helper.IsUnknownDeclaredType(recvVar) {
+					return nil
+				}
 				typeQN, _ := recvVar.Extra.Mores[constants.VariableTypeWithQN].(string)
 				if typeQN == "" {
 					typeQN, _ = recvVar.Extra.Mores[constants.VariableRawType].(string)
@@ -889,6 +895,22 @@ func (r *SymbolResolver) generateContextualFallback(gc core.GlobalContext, fc co
 		return nil
 	}
 	base = helper.Clean(base)
+
+	// Call 关系的兜底不得据「类型不可知」的接收者构造外部伪符号：
+	//   - 标识符变量/字段声明类型为 inferred / var / 空（如 lambda 形参 `x.getName()`）：
+	//     链在方法段前断裂，回退到接收者变量，按 head 名拼出 `x.getName()` 是伪依赖；
+	//   - 头部类型是无法解析的单大写字母类型变量（如 `((T) o).foo()`）：同理。
+	// 源码内解析得到的正常接收者不受影响（其类型已确定，走 receiverContainer 分支）。
+	if relType == model.Call {
+		if chain.Head.Type == resolver.HeadIdent && chain.Head.ASTNode != nil {
+			if v := r.ResolveVar(gc, fc, chain.Head.ASTNode, "", base); helper.IsUnknownDeclaredType(v) {
+				return nil
+			}
+		}
+		if helper.IsTypeVariable(base) && len(helper.PreciseResolve(gc, fc, base)) == 0 {
+			return nil
+		}
+	}
 
 	// 查 import 表升级为完整 QN 并分配包归属。
 	qualified := base
