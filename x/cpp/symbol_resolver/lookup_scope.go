@@ -149,6 +149,14 @@ func (r *SymbolResolver) lookupTypeAt(rc *resolveCtx, node coreast.Node, name st
 	}
 	defer rc.leave(key)
 	gc, fc := rc.gc, rc.fc
+	// 模板形参不是真实类型依赖：它在当前模板内的实际类型未知，绝不能跨作用域/跨
+	// 文件回退到同名类型。否则 `template<Allocator A> struct String` 内的 `A::alloc`
+	// 会命中其它文件的 `using A = If<...>`（进而展开成毫不相关的类型），产生错误的
+	// CALL/CAST/USE 目标。返回 nil 交给上层按「未知接收者」处理。
+	if node != nil && !strings.Contains(name, helper.QNSep) &&
+		r.templateParamAtElem(fc, node, helper.BaseTypeName(name)) {
+		return nil
+	}
 	if node != nil && !strings.Contains(name, helper.QNSep) {
 		for _, scope := range r.scopeChain(fc, node) {
 			// using 声明在声明所在作用域引入符号，优先于全局作用域（空 scope）。
@@ -263,9 +271,14 @@ func (r *SymbolResolver) lookupType(gc core.GlobalContext, fc core.FileContext, 
 		}
 	}
 	// 全局短名（跨文件）。按 QN 排序，避免同名类型命中依赖注册顺序。
-	// 函数内局部类型不参与跨文件短名匹配。
+	// 函数内局部类型不参与跨文件短名匹配。单大写字母名是模板类型变量（T/E/A…），
+	// 只接受本文件内的真实类型，不能被其它文件的同名 typedef/using 污染
+	// （与 LookupTypeQN 同口径）。
 	for _, def := range r.sortedGlobalShortName(gc, name) {
 		if isTypeKind(def.Element.Kind) && !isLocalScopeQN(def.Element.EnclosingQN) {
+			if helper.IsTypeVariable(name) && def.Element.Path != fc.FilePath() {
+				continue
+			}
 			return def.Element
 		}
 	}
@@ -456,6 +469,17 @@ func (r *SymbolResolver) externalTypeOf(raw string) *model.CodeElement {
 		return nil
 	}
 	return helper.NewExternalElement(model.Class, base, raw)
+}
+
+// typeChainHasExternal 判断类型自身或其基类链上是否存在外部类型元素。
+// 用于区分「成员确由外部基类提供」与「源码类型根本没有该成员（别名/依赖类型）」。
+func (r *SymbolResolver) typeChainHasExternal(gc core.GlobalContext, fc core.FileContext, owner *model.CodeElement) bool {
+	for _, o := range r.typeChain(gc, fc, owner, 0) {
+		if o.IsFormExternal {
+			return true
+		}
+	}
+	return false
 }
 
 // typeChain 返回类型自身及其基类链（广度优先，去环）。

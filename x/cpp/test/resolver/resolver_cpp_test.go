@@ -1973,3 +1973,55 @@ func TestResolverCppUsingScopeLeak(t *testing.T) {
 		}
 	}
 }
+
+// TestResolverCppTemplateParamReceiverNoForeignBind 回归：模板形参作为限定接收者
+// （`A::make()` / `Dtype::make()`）时实际类型未知，绝不能跨文件绑定到同名类型；
+// 源码类型缺少成员时不得合成幻影外部方法；真正的外部接收者仍产外部方法。
+func TestResolverCppTemplateParamReceiverNoForeignBind(t *testing.T) {
+	gc, path := cppResolveGroup(t, "resolver/cpp/template_param_collision", "tparam.cpp")
+	fc := cppFileContext(t, gc, path)
+	root, content := cppParse(t, fc)
+
+	// 提取器把 call_expression 的 function 字段交给 ResolveAction，这里复刻该入口
+	// （整调用节点走的是另一条归一化路径）。
+	callFn := func(call string) coreast.Node {
+		n := cppFindCall(t, root, content, call)
+		if fn := n.ChildByFieldName("function"); fn != nil {
+			return fn
+		}
+		return n
+	}
+
+	// 单字母模板形参 A 与多字母模板形参 Dtype：都应返回 nil（不产 CALL），
+	// 不能命中 collider.h 的 `using A = Impostor` / `struct Dtype`。
+	for _, call := range []string{"A::make()", "Dtype::make()"} {
+		if elem := gc.Resolver().ResolveAction(gc, fc, callFn(call), model.Call); elem != nil {
+			t.Errorf("ResolveAction(%q) = %s (kind=%s ext=%v), want nil: 模板形参不得绑定到外部同名类型",
+				call, elem.QualifiedName, elem.Kind, elem.IsFormExternal)
+		}
+	}
+
+	// 源码类型 Real 没有 nope 成员：成员式与限定式都不应合成 `Real::nope` 幻影外部方法。
+	for _, call := range []string{"r.nope()", "Real::nope()"} {
+		if elem := gc.Resolver().ResolveAction(gc, fc, callFn(call), model.Call); elem != nil {
+			t.Errorf("ResolveAction(%q) = %s, want nil: 源码类型无该成员，不应产幻影外部方法",
+				call, elem.QualifiedName)
+		}
+	}
+
+	// 真正的外部接收者（std::vector<int>）仍应产出外部方法，收紧不误伤。
+	cppAssertResolve(t, gc, fc, cppFindCall(t, root, content, "v.push_back(1)"), model.Call,
+		"std::vector::push_back", model.Method, true)
+
+	// 流水线级：CALL 目标不得出现 collide::* 幻影，且保留 std::vector::push_back。
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata",
+		testsupport.ResolvePaths(t, "resolver/cpp/template_param_collision", "*.cpp", "*.h"), core.LevelRaw)
+	for _, r := range ec.Relations {
+		if r.Type == model.Call && r.Target != nil && strings.Contains(r.Target.QualifiedName, "collide::") {
+			t.Errorf("幻影 CALL 到无关 collider 类型: %s (from %s)", r.Target.QualifiedName, r.Source.QualifiedName)
+		}
+	}
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Target.QualifiedName == "std::vector::push_back" && r.Target.IsFormExternal
+	})
+}

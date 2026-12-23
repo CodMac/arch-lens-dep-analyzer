@@ -153,6 +153,23 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 		// 兜底：外部函数。仅当接收者是合法限定标识符（A::B）时才拼前缀；
 		// 否则（self_->x、foo().bar()、decltype(...) 等表达式）退化为裸名，
 		// 避免把源码表达式写进 QN（GAP-1）。
+		// 但接收者是**源码类型**（Class/Struct/Type/Enum）且其类型链（含基类）上无外部
+		// 类型时，该成员在源码类型上根本不存在（别名/依赖类型误指），合成
+		// `源码类型::成员` 只会得到幻影外部函数，故不产关系。
+		if e.recv != nil {
+			var rt *model.CodeElement
+			if e.form == formScoped || e.recv.form == formIdent || e.recv.form == formScoped {
+				rt = r.scopeReceiverType(rc, e.recv)
+			} else {
+				rt = r.memberReceiverType(rc, e)
+			}
+			// 命名空间接收者除外：`using std::set;` 中 std 可能是源码命名空间，
+			// 而 set 是外部声明的符号，仍应按外部函数保留。
+			if rt != nil && rt.Kind != model.Namespace && isTypeKind(rt.Kind) &&
+				!rt.IsFormExternal && !r.typeChainHasExternal(gc, fc, rt) {
+				return nil
+			}
+		}
 		qn := e.name
 		// 优先用归一化后的接收者（已剥离模板实参/typename）；表达式型接收者
 		// （成员访问/调用/文本）仍退回原文并由 normalizeQualifiedReceiver 拒绝。
@@ -324,8 +341,15 @@ func (r *SymbolResolver) resolveFunc(rc *resolveCtx, e *expr) *model.CodeElement
 			if t := r.lookupType(gc, fc, helper.BuildQN(recvType.QualifiedName, e.name)); t != nil && isTypeKind(t.Kind) {
 				return r.lookupConstructor(rc, t, call)
 			}
-			// 外部接收者类型：产外部方法。
-			return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))
+			// 外部接收者类型：产外部方法。但接收者若是**源码类型**且在类型链（含基类）
+			// 上找不到该成员，说明它并非调用的真实宿主（多为别名/条件类型展开或依赖
+			// 类型），此时合成 `源码类型::成员` 只会得到幻影外部方法（如把
+			// `using A = Conditional<...>` 展开成 `detail::If::make`）。仅当接收者或
+			// 其某基类确为外部类型（成员可能继承自外部基类）时才产外部方法。
+			if recvType.IsFormExternal || r.typeChainHasExternal(gc, fc, recvType) {
+				return helper.NewExternalElement(model.Method, e.name, helper.BuildQN(recvType.QualifiedName, e.name))
+			}
+			return nil
 		}
 		// 接收者存在但类型未知：不能忽略接收者按非限定名查找
 		// （否则 zz.freeFn() 会误命中全局 freeFn）。
