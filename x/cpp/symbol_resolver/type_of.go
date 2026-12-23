@@ -43,7 +43,12 @@ func (r *SymbolResolver) typeOf(rc *resolveCtx, e *expr) (out *model.CodeElement
 		if e.typeText == "" {
 			return nil
 		}
-		return r.expandAliasType(gc, fc, r.lookupType(gc, fc, helper.BaseTypeName(e.typeText)))
+		// 转换为模板形参（static_cast<Dtype>(p) / (Dtype*)p）后的成员链：
+		// 目标类型未知，不能跨文件绑到同名真实类型。
+		if r.lexicalTemplateParam(fc, e.node, e.typeText) {
+			return nil
+		}
+		return r.expandAliasType(gc, fc, r.lookupTypeAt(rc, e.node, helper.BaseTypeName(e.typeText)))
 
 	case formCall:
 		return r.returnTypeOf(rc, r.resolveFunc(rc, e))
@@ -65,7 +70,12 @@ func (r *SymbolResolver) typeOf(rc *resolveCtx, e *expr) (out *model.CodeElement
 		}
 		// A::B 先按完整限定名当类型（namespace/嵌套类），再按成员变量。
 		if e.node != nil {
-			if t := r.lookupType(gc, fc, helper.BaseTypeName(helper.GetNodeContent(e.node, *fc.SourceBytes()))); t != nil {
+			text := helper.BaseTypeName(helper.GetNodeContent(e.node, *fc.SourceBytes()))
+			// 依赖限定名（A::type / Dtype::value_type）首段是模板形参：类型未知。
+			if r.lexicalTemplateParam(fc, e.node, text) {
+				return nil
+			}
+			if t := r.lookupTypeAt(rc, e.node, text); t != nil {
 				return r.expandAliasType(gc, fc, t)
 			}
 		}
@@ -170,7 +180,10 @@ func (r *SymbolResolver) textType(rc *resolveCtx, e *expr) *model.CodeElement {
 	if recv == "this" || recv == "*this" {
 		return r.thisType(gc, fc, e.node)
 	}
-	if t := r.lookupType(gc, fc, helper.BaseTypeName(recv)); t != nil {
+	if r.lexicalTemplateParam(fc, e.node, recv) {
+		return nil
+	}
+	if t := r.lookupTypeAt(rc, e.node, helper.BaseTypeName(recv)); t != nil {
 		return r.expandAliasType(gc, fc, t)
 	}
 	return r.declaredTypeOf(rc, r.lookupScopedSymbol(gc, fc, e.node, recv))
@@ -209,6 +222,11 @@ func (r *SymbolResolver) returnTypeOf(rc *resolveCtx, fn *model.CodeElement) *mo
 	}
 	for _, key := range []string{constants.FunctionReturnTypeWithQN, constants.FunctionReturnType} {
 		if t, ok := fn.Extra.Mores[key].(string); ok && t != "" {
+			// 返回类型是所属模板的形参（`Dtype get();`）：实际类型未知，
+			// 不能跨文件绑到同名真实类型，链式成员调用应视为接收者未知。
+			if templateParamInMores(fn, t) {
+				continue
+			}
 			base := helper.BaseTypeName(t)
 			if elem := r.lookupType(gc, fc, base); elem != nil {
 				return elem
@@ -296,6 +314,10 @@ func (r *SymbolResolver) elementTypeOf(rc *resolveCtx, container *expr) *model.C
 	inner = strings.TrimSuffix(inner, "&")
 	base := helper.BaseTypeName(strings.TrimSpace(inner))
 	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) || helper.IsPackExpansion(base) {
+		return nil
+	}
+	// 容器元素类型是模板形参（vector<Dtype>）：元素类型未知，不能臆造外部类型。
+	if r.lexicalTemplateParam(fc, container.node, base) {
 		return nil
 	}
 	// 元素类型可能是不带限定的嵌套类型（如类内 vector<Callback*>），
@@ -465,6 +487,12 @@ func (r *SymbolResolver) declaredTypeOf(rc *resolveCtx, v *model.CodeElement) *m
 		return nil
 	}
 	base := helper.BaseTypeName(raw)
+	// 声明类型是所属模板的形参（`Dtype d;` / `Dtype* p` / `Dtype& x`）：
+	// 实际类型未知，不能跨文件绑到同名真实类型（declaredTypeOf 无原始节点，
+	// 依赖元素上的 cpp.template.params 判定）。
+	if templateParamInMores(v, raw) {
+		return nil
+	}
 	// auto / decltype 占位符：从初始化表达式推导声明类型。
 	// `auto s = make(); s.run()` 否则只能靠短名碰运气命中。
 	if base == "auto" || strings.HasPrefix(base, "decltype") {
@@ -480,6 +508,11 @@ func (r *SymbolResolver) declaredTypeOf(rc *resolveCtx, v *model.CodeElement) *m
 	// type_with_qn 已剥离模板实参，需从原始声明文本取实参。
 	if inner := unwrapPointerWrapper(declaredTypeWithArgs(v)); inner != "" {
 		innerBase := helper.BaseTypeName(inner)
+		// 包装类型的内层是依赖类型（shared_ptr<Dtype>）：内层未知，返回 nil
+		// 表示接收者类型未知，不能臆造外部类型 Dtype。
+		if templateParamInMores(v, inner) {
+			return nil
+		}
 		if t := r.lookupType(gc, fc, innerBase); t != nil {
 			return t
 		}
@@ -522,8 +555,11 @@ func (r *SymbolResolver) memberReceiverType(rc *resolveCtx, e *expr) *model.Code
 	if e.arrow {
 		// 下标元素为智能指针时（vector<shared_ptr<Blob>> 的 blobs_[i]->m()），
 		// typeOf 返回包装类型，需再解包一层到内层类型。
-		if w := r.arrowUnwrapTypeOf(rc, e.recv); w != nil {
-			return w
+		// 若接收者本身是包装类型但内层无法解析（模板形参/依赖类型），
+		// 则成员的真实宿主未知，返回 nil，不能退回包装类型（否则
+		// shared_ptr<Dtype>->m() 会误产 std::shared_ptr::m 幻影）。
+		if unwrapPointerWrapper(r.wrapperRawText(rc, e.recv)) != "" {
+			return r.arrowUnwrapTypeOf(rc, e.recv)
 		}
 		return t
 	}
@@ -531,6 +567,19 @@ func (r *SymbolResolver) memberReceiverType(rc *resolveCtx, e *expr) *model.Code
 		return w
 	}
 	return t
+}
+
+// wrapperRawText 返回接收者可能的包装类型原文（含模板实参）。
+// 下标接收者（vec[i]）的静态类型是容器元素类型，故退回容器元素原文。
+func (r *SymbolResolver) wrapperRawText(rc *resolveCtx, e *expr) string {
+	if e == nil {
+		return ""
+	}
+	raw := r.rawTypeTextOf(rc, e)
+	if raw == "" && e.form == formSubscript {
+		raw = r.containerElementText(rc, e.recv)
+	}
+	return raw
 }
 
 // arrowUnwrapTypeOf 若接收者的静态类型是智能指针/optional 包装，返回解包后的内层
@@ -544,16 +593,17 @@ func (r *SymbolResolver) arrowUnwrapTypeOf(rc *resolveCtx, e *expr) *model.CodeE
 		return nil
 	}
 	defer rc.leave(key)
-	raw := r.rawTypeTextOf(rc, e)
-	if raw == "" && e.form == formSubscript {
-		raw = r.containerElementText(rc, e.recv)
-	}
-	inner := unwrapPointerWrapper(raw)
+	fc := rc.fc
+	inner := unwrapPointerWrapper(r.wrapperRawText(rc, e))
 	if inner == "" {
 		return nil
 	}
 	base := helper.BaseTypeName(inner)
 	if base == "" || r.IsPrimitive(base) || helper.IsTypeVariable(base) {
+		return nil
+	}
+	// 包装类型内层是模板形参（shared_ptr<Dtype>）：内层未知，不能臆造外部类型。
+	if r.lexicalTemplateParam(fc, e.node, base) {
 		return nil
 	}
 	// 按接收者所在作用域解析内层类型，使 using 声明（含传递 include 中的

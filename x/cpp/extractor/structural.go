@@ -130,6 +130,25 @@ func templateParamSet(mores map[string]any) map[string]bool {
 	return helper.TemplateParamNames(raw)
 }
 
+// dependentTypeName 判断类型名是否依赖模板形参（不可解析）。
+// 除整体名外还检查限定名首段：`Dtype::type` / `A::value_type` 的首段是形参，
+// 整体不可作为真实类型依赖（否则会产外部 `Dtype::type` 幻影 TYPE_ARG）。
+// 单大写字母类型变量由调用方既有的 IsTypeVariable 逻辑处理（同文件真实类型
+// T 仍应保留依赖），此处不重复纳入。
+func dependentTypeName(tparams map[string]bool, name string) bool {
+	base := helper.BaseTypeName(name)
+	if base == "" {
+		return false
+	}
+	if tparams[base] {
+		return true
+	}
+	if i := strings.Index(base, helper.QNSep); i > 0 {
+		return tparams[strings.TrimSpace(base[:i])]
+	}
+	return false
+}
+
 // extractSignatureRels 提取 Parameter / Return 关系。
 func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalContext, elem *model.CodeElement, node coreast.Node) []*model.DependencyRelation {
 	var rels []*model.DependencyRelation
@@ -143,7 +162,7 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 				continue
 			}
 			// 模板类型参数不是真实类型依赖，不产 PARAMETER 关系。
-			if tparams[helper.BaseTypeName(declarator.ParamTypeOnly(p))] {
+			if dependentTypeName(tparams, declarator.ParamTypeOnly(p)) {
 				continue
 			}
 			var target *model.CodeElement
@@ -170,7 +189,7 @@ func (e *Extractor) extractSignatureRels(fCtx core.FileContext, gc core.GlobalCo
 
 	if rt, ok := mores[constants.FunctionReturnType].(string); ok && rt != "" && rt != "void" {
 		var target *model.CodeElement
-		if tparams[helper.BaseTypeName(rt)] {
+		if dependentTypeName(tparams, rt) {
 			return rels
 		}
 		if qn, ok := mores[constants.FunctionReturnTypeWithQN].(string); ok && qn != "" {
@@ -238,8 +257,9 @@ func (e *Extractor) extractTypeArgRels(fCtx core.FileContext, gc core.GlobalCont
 		return nil
 	}
 	// 模板类型参数不是真实类型依赖。raw 与 qn 都要检查：局部 typedef
-	// （`typedef TypeParam Dtype;`）展开后 qn 才是模板参数名。
-	if tparams[helper.BaseTypeName(raw)] || tparams[helper.BaseTypeName(qn)] {
+	// （`typedef TypeParam Dtype;`）展开后 qn 才是模板参数名；限定依赖名
+	// （`typename Dtype::type`）首段是形参，整体同样不可解析。
+	if dependentTypeName(tparams, raw) || dependentTypeName(tparams, qn) {
 		return nil
 	}
 	// 类型位实为项目内非类型符号（如宏语句 `defer(...)` 被误解析成变量类型，
@@ -297,7 +317,7 @@ func (e *Extractor) extractTemplateArgRelsSeen(fCtx core.FileContext, gc core.Gl
 		if helper.IsNonTypeTemplateArg(arg) {
 			continue
 		}
-		if tparams[helper.BaseTypeName(arg)] {
+		if dependentTypeName(tparams, arg) {
 			continue
 		}
 		// 精确 QN 命中非类型元素（如枚举常量 Enum::LAZY）：不是类型依赖。

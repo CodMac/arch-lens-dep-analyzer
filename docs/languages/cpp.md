@@ -642,6 +642,8 @@ type expr struct {
 | P1 | Parser | **宏体不展开** | `#define` 只收集宏名/宏体/形参/可变参数标记；宏**使用**已链接为 `USE → MACRO`，但宏体展开后产生的类型/调用语义仍不可追踪（如 `#define NEW(T) new T()` 的构造不可见） | 既定边界（不做完整预处理）。路标 Phase 1：可选做简单对象宏/函数宏的有限展开 |
 | P1 | Parser | **原始树含 ERROR 时降级** | 原始树有 `ERROR` 时无法作全分支树，退回逐分支投影；嵌套条件组合仍可能漏元素（实测 caffe 14 / protobuf 35 文件受影响） | 已知代价。路标 Phase 1：错误恢复容错（局部重解析 / 分支枚举补全） |
 | P1 | Binder / 索引 | **无 include 可见性（per-TU）** | 别名/类型查找全局生效，不检查 `#include` 关系；跨 TU 同名符号可能互相可见。与 §2.3.2 同源，属索引层设计边界 | 已知边界。路标 Phase 1：按 include 图裁剪可见性（先做头文件→源文件的直接可见集） |
+| P1 | Resolver | **依赖类型不跨文件绑定** | 模板形参及其别名（`A`/`Dtype`/`Allocator`、`using B = A`、`shared_ptr<Dtype>`、`typename Dtype::type`）实际类型未知，类型查找一律返回 nil，绝不跨文件命中同名真实类型/别名；其上派生出的 CALL/USE/CAST/TYPE_ARG/PARAMETER/RETURN 不产关系（目标不可静态确定），但方法/函数本身（如 `get()`）仍正常解析 | 既定口径，非缺陷 |
+| P1 | Resolver | **不合成幻影外部符号** | 源码类型（类型链内无外部类型）缺成员时不产外部方法/函数；`this->m`/`(*this).m`、表达式接收者（`arr[0].m`、`a.b.c`）与依赖别名接收者不退化为裸名或 `this::m`；接收者为未声明的裸标识符（`zz.m()`）仍按外部 `zz::m` 保留；继承自外部基类（`struct E : std::vector<int>`）的方法仍保留为外部方法（收紧不误伤） | 既定口径，非缺陷 |
 | P3 | Resolver | **外部类型链式部分恢复** | 外部类型方法已按内置返回类型表恢复部分链式传播（`s.substr(1).append()` → `std::string::append`）；表中未收录的方法（如容器 `at()`/`begin()` 返回元素或迭代器）仍断开退回短名 | 已知边界。路标 Phase 1：按需扩充返回类型表 |
 | P3 | Collector | **模板实例化仍共用元素** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素，QN 剥离模板实参；实例化实参记 `cpp.template.args` 供度量，不拆元素。同一规则作用于参数签名：`f(vector<A>)` 与 `f(vector<B>)` 归一为 `f(vector)` 而合并（`collector/cpp/param/signature.cpp` 锁定 `Blob<Dtype>*`→`Blob*`） | 既定边界 |
 | P3 | Collector | **模板特化不单独建模** | 显式/偏特化与主模板同 QN、成员并入主模板（不产 `$N`）；主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization` + `specialization_args` 以区分归属 | 既定边界 |

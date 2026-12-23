@@ -109,6 +109,91 @@ func (r *SymbolResolver) templateParamAtElem(fc core.FileContext, node coreast.N
 	return false
 }
 
+// lexicalTemplateParam 判断 name 是否为 node 所在模板声明的词法形参。
+// 限定依赖名（`A::type` / `T::value`）的首段 A/T 同样是模板形参：
+// 这类名字整体不可解析，不能因为带 `::` 就跳过依赖判定去跨文件查找。
+func (r *SymbolResolver) lexicalTemplateParam(fc core.FileContext, node coreast.Node, name string) bool {
+	if node == nil {
+		return false
+	}
+	base := helper.BaseTypeName(name)
+	if base == "" {
+		return false
+	}
+	if r.templateParamAtElem(fc, node, base) {
+		return true
+	}
+	if i := strings.Index(base, helper.QNSep); i > 0 {
+		return r.templateParamAtElem(fc, node, strings.TrimSpace(base[:i]))
+	}
+	return false
+}
+
+// templateParamInMores 判断 name 是否为元素所在模板声明的形参。
+// 变量/字段/形参/方法/别名元素在收集时记录了所属模板的形参
+// （cpp.template.params），据此无需节点即可识别依赖类型。用于
+// declaredTypeOf/returnTypeOf 这类只有元素、没有原始 AST 节点的场景，
+// 避免多字母形参（Dtype/Allocator）被 lookupType 跨文件绑到同名真实类型。
+func templateParamInMores(e *model.CodeElement, name string) bool {
+	if e == nil || e.Extra == nil {
+		return false
+	}
+	raw, _ := e.Extra.Mores[constants.TemplateParams].(string)
+	if raw == "" {
+		return false
+	}
+	params := helper.TemplateParamNames(raw)
+	if len(params) == 0 {
+		return false
+	}
+	base := helper.BaseTypeName(name)
+	if base == "" {
+		return false
+	}
+	if params[base] {
+		return true
+	}
+	if i := strings.Index(base, helper.QNSep); i > 0 {
+		return params[strings.TrimSpace(base[:i])]
+	}
+	return false
+}
+
+// dependentAliasAt 判断限定接收者名是否解析为「底层依赖模板形参」的源码别名。
+// 例：`template<class A> struct S { using B = A; B::make(); }` 中 B 的底层是
+// 形参 A；`B::make` 的实际宿主未知，不能退化成外部符号 `B::make`。
+func (r *SymbolResolver) dependentAliasAt(fc core.FileContext, node coreast.Node, name string) bool {
+	if r.lexicalTemplateParam(fc, node, name) {
+		return true
+	}
+	base := helper.BaseTypeName(name)
+	if base == "" {
+		return false
+	}
+	if helper.IsTypeVariable(base) {
+		return true
+	}
+	// 在词法作用域链与文件短名中寻找同名类型别名，判定其底层是否依赖形参。
+	cands, _ := fc.FindByShortName(base)
+	for _, scope := range r.scopeChain(fc, node) {
+		cands = append(cands, localEntriesInScope(fc, scope, base)...)
+	}
+	for _, e := range cands {
+		elem := e.Element
+		if elem == nil || elem.Kind != model.Type || elem.Extra == nil {
+			continue
+		}
+		u, _ := elem.Extra.Mores[constants.TypeUnderlyingWithQN].(string)
+		if u == "" {
+			continue
+		}
+		if templateParamInMores(elem, u) || helper.IsTypeVariable(helper.BaseTypeName(u)) {
+			return true
+		}
+	}
+	return false
+}
+
 // namespaceAt 返回节点所在元素的命名空间 QN（全局为空）。
 func namespaceAt(fc core.FileContext, node coreast.Node) string {
 	if e := enclosingScope(fc, node); e != nil {
@@ -152,9 +237,9 @@ func (r *SymbolResolver) lookupTypeAt(rc *resolveCtx, node coreast.Node, name st
 	// 模板形参不是真实类型依赖：它在当前模板内的实际类型未知，绝不能跨作用域/跨
 	// 文件回退到同名类型。否则 `template<Allocator A> struct String` 内的 `A::alloc`
 	// 会命中其它文件的 `using A = If<...>`（进而展开成毫不相关的类型），产生错误的
-	// CALL/CAST/USE 目标。返回 nil 交给上层按「未知接收者」处理。
-	if node != nil && !strings.Contains(name, helper.QNSep) &&
-		r.templateParamAtElem(fc, node, helper.BaseTypeName(name)) {
+	// CALL/CAST/USE 目标。依赖限定名（`A::type`）的首段同样是形参，一并拦截。
+	// 返回 nil 交给上层按「未知接收者」处理。
+	if r.lexicalTemplateParam(fc, node, name) {
 		return nil
 	}
 	if node != nil && !strings.Contains(name, helper.QNSep) {
@@ -477,6 +562,27 @@ func (r *SymbolResolver) typeChainHasExternal(gc core.GlobalContext, fc core.Fil
 	for _, o := range r.typeChain(gc, fc, owner, 0) {
 		if o.IsFormExternal {
 			return true
+		}
+		if o.Extra == nil {
+			continue
+		}
+		// typeChain 只递归可解析的源码基类，外部基类会被跳过；此处补判：
+		// 基类名非依赖且无法在源码中解析，则视为外部基类，成员可能由它提供。
+		// 例：`struct Ext : std::vector<int>` 的 push_back 来自外部基类。
+		// 依赖基类（`struct S : A`，A 为模板形参）不是具体外部类型，跳过，
+		// 否则 S 上任意未知成员都会被当作外部方法。
+		supers, _ := o.Extra.Mores[constants.ClassSuperClass].([]string)
+		for _, s := range supers {
+			base := helper.BaseTypeName(s)
+			if base == "" || base == "?" {
+				continue
+			}
+			if templateParamInMores(o, base) || helper.IsTypeVariable(base) {
+				continue
+			}
+			if r.lookupType(gc, fc, base) == nil {
+				return true
+			}
 		}
 	}
 	return false

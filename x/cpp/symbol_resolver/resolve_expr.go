@@ -71,7 +71,7 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 		// 拼成 `h::fn` 外部函数。
 		if e.recv != nil {
 			var recvType *model.CodeElement
-			if e.form == formScoped {
+			if receiverIsScope(e) {
 				recvType = r.scopeReceiverType(rc, e.recv)
 			} else {
 				recvType = r.memberReceiverType(rc, e)
@@ -157,8 +157,13 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 		// 类型时，该成员在源码类型上根本不存在（别名/依赖类型误指），合成
 		// `源码类型::成员` 只会得到幻影外部函数，故不产关系。
 		if e.recv != nil {
+			// 接收者类型解析与 resolveFunc/resolveValue 保持同一规则：
+			// 限定调用（A::f）看 scope，成员访问（obj.f / p->f）看值表达式。
+			// 早期在此把「标识符接收者」也当 scope，导致 this->m / (*this).m
+			// 这类值接收者被当成类型限定符，类型解析失败后臆造 `this::m`。
+			scoped := receiverIsScope(e)
 			var rt *model.CodeElement
-			if e.form == formScoped || e.recv.form == formIdent || e.recv.form == formScoped {
+			if scoped {
 				rt = r.scopeReceiverType(rc, e.recv)
 			} else {
 				rt = r.memberReceiverType(rc, e)
@@ -167,6 +172,16 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 			// 而 set 是外部声明的符号，仍应按外部函数保留。
 			if rt != nil && rt.Kind != model.Namespace && isTypeKind(rt.Kind) &&
 				!rt.IsFormExternal && !r.typeChainHasExternal(gc, fc, rt) {
+				return nil
+			}
+			// this / *this 是宿主对象而非类型/命名空间；成员真实宿主未知时不能
+			// 把关键字 this 拼成外部限定名 `this::m`。
+			if isThisReceiver(e.recv) {
+				return nil
+			}
+			// 接收者是模板形参或其依赖别名（A::f / B::f / value_type::f）：
+			// 实际宿主类型未知，不能把形参/别名拼成外部符号 `B::f`。
+			if r.dependentAliasAt(fc, e.recv.node, e.recv.name) {
 				return nil
 			}
 		}
@@ -179,6 +194,10 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 		}
 		if recv := normalizeQualifiedReceiver(recvText); recv != "" {
 			qn = helper.BuildQN(recv, e.name)
+		} else if e.recv != nil && !receiverIsScope(e) {
+			// 成员访问的接收者是无法归一化的表达式（arr[0] / a.b.c / foo()）：
+			// 真实宿主未知，外部自由函数语义不成立，不产裸名幻影 `m`。
+			return nil
 		}
 		// 归一化失败的表达式节点会把整段源码写进 e.name；此类文本不是合法
 		// 函数名，产外部符号会得到带换行/运算符的畸形 QN，应直接跳过。
@@ -311,7 +330,7 @@ func (r *SymbolResolver) resolveFunc(rc *resolveCtx, e *expr) *model.CodeElement
 	call := callInfoOf(e)
 	if e.recv != nil {
 		var recvType *model.CodeElement
-		if e.form == formScoped {
+		if receiverIsScope(e) {
 			recvType = r.scopeReceiverType(rc, e.recv)
 		} else {
 			recvType = r.memberReceiverType(rc, e)
@@ -476,7 +495,7 @@ func (r *SymbolResolver) resolveValue(rc *resolveCtx, e *expr) *model.CodeElemen
 	gc, fc := rc.gc, rc.fc
 	if e.recv != nil {
 		var recvType *model.CodeElement
-		if e.form == formScoped {
+		if receiverIsScope(e) {
 			recvType = r.scopeReceiverType(rc, e.recv)
 		} else {
 			recvType = r.memberReceiverType(rc, e)

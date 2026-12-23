@@ -34,6 +34,10 @@ type expr struct {
 	args     []coreast.Node // formCall 的实参节点（重载类型匹配用）
 	global   bool           // 前导 `::`（全局作用域限定）
 	arrow    bool           // formMember 是否用 `->` 访问（`->` 才解包智能指针）
+	// calleeScoped 记录 formCall 的被调者原本是限定访问（A::f）还是成员访问
+	// （obj.f / p->f）。normalize 把 callee 的 form 覆盖为 formCall 后，
+	// 接收者语义（类型/命名空间 vs 值）只能靠该标记区分。
+	calleeScoped bool
 
 	// typeResolved/typeElem 缓存本次动作解析中 typeOf 的结果。
 	// typeOf 与 memberReceiverType/resolveValue/resolveFunc 互相递归，同一条
@@ -155,6 +159,9 @@ func (r *SymbolResolver) normalizeDepth(node coreast.Node, src []byte, depth int
 		if callee.form == formCast {
 			return callee
 		}
+		// 记录被调者原本是限定访问（A::f）还是成员访问（obj.f / p->f）：
+		// 覆盖为 formCall 后，接收者按类型/命名空间还是按值解析依赖此标记。
+		callee.calleeScoped = callee.form == formScoped
 		callee.form = formCall
 		callee.node = node
 		if args := node.ChildByFieldName("arguments"); args != nil {
@@ -295,6 +302,31 @@ func receiverQNText(e *expr) string {
 		return flattenExprName(e)
 	}
 	return ""
+}
+
+// receiverIsScope 判断调用的接收者应按「类型/命名空间限定符」解析（A::f），
+// 而非按值表达式解析（obj.f / p->f）。formCall 由 normalize 覆盖而来，
+// 需借助 calleeScoped 还原被调者原本的形态。
+func receiverIsScope(e *expr) bool {
+	if e == nil {
+		return false
+	}
+	if e.form == formScoped {
+		return true
+	}
+	return e.form == formCall && e.calleeScoped
+}
+
+// isThisReceiver 判断接收者是否为 this / *this（值为宿主对象，不是类型/命名空间）。
+func isThisReceiver(e *expr) bool {
+	if e == nil {
+		return false
+	}
+	if e.form == formText {
+		t := strings.TrimSpace(e.text)
+		return t == "this" || t == "*this"
+	}
+	return e.form == formIdent && strings.TrimSpace(e.name) == "this"
 }
 
 // exprText 返回表达式的源码文本（外部兜底 QN 用）。

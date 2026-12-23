@@ -102,7 +102,9 @@ func (r *SymbolResolver) ResolveTypeAt(gc core.GlobalContext, fc core.FileContex
 	}
 	// 模板声明引入的类型参数（Dtype/TypeParam/N）不是真实类型依赖。
 	// 同时覆盖测试宏合成函数（TYPED_TEST 的 TypeParam）等作用域元素声明的参数。
-	if !strings.Contains(base, helper.QNSep) && r.templateParamAtElem(fc, node, base) {
+	// 依赖限定名（`typename Dtype::type` / `A::value_type`）的首段同样是形参，
+	// 整体不可解析：不能作为外部类型兜底（否则产 `Dtype::type` 幻影 TYPE_ARG）。
+	if r.lexicalTemplateParam(fc, node, base) {
 		return nil
 	}
 	if r.IsPrimitive(base) {

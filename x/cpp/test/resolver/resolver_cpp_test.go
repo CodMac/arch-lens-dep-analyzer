@@ -1360,12 +1360,13 @@ func TestResolverCppMemberTypeFallback(t *testing.T) {
 			t.Errorf("zz.field.run should not resolve via member name as type field")
 		}
 	}
-	// 接收者未知：退化为裸名外部方法 run（非源码 field::run() const）。
-	// 接收者 `zz.field` 是成员访问表达式，不得作为 QN 前缀（GAP-1）。
-	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
-		return r.Type == model.Call && r.Source.QualifiedName == "g()" &&
-			r.Target.QualifiedName == "run" && r.Target.IsFormExternal
-	})
+	// 接收者 `zz.field` 是成员访问表达式：真实宿主未知，既不能把成员名 field
+	// 当类型（field::run），也不能退化成裸名外部函数 run（幻影），应不产 CALL。
+	for _, r := range ec.Relations {
+		if r.Source.QualifiedName == "g()" && r.Type == model.Call {
+			t.Errorf("zz.field.run should not produce CALL, got -> %s", r.Target.QualifiedName)
+		}
+	}
 
 	// ELE：field 类型与 const 成员声明（QN 含 const）。
 	testsupport.AssertDef(t, ec.GC, "field", model.Struct)
@@ -2023,5 +2024,92 @@ func TestResolverCppTemplateParamReceiverNoForeignBind(t *testing.T) {
 	}
 	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 		return r.Type == model.Call && r.Target.QualifiedName == "std::vector::push_back" && r.Target.IsFormExternal
+	})
+}
+
+// TestResolverCppDependentAndPhantomMatrix 高维穷举「依赖类型」与「幻影外部符号」两类
+// 系统性缺陷的所有常见形态，确保修复不是叠叠乐式补丁：
+//
+// 依赖类型（模板形参及其别名，实际类型未知）绝不跨文件绑定到同名真实类型：
+//   - 单/多字母/非类型模板形参作限定接收者（A::make / Dtype::make / N::make）
+//   - 局部变量声明为形参类型（类模板/函数模板内 Dtype d; d.inst()）
+//   - 形参为形参类型（Dtype* p; p->inst()）
+//   - 转换到形参后的成员链（static_cast<Dtype> / (Dtype*)）
+//   - 方法返回形参（get().inst()）
+//   - 智能指针内层 / 容器元素为形参（shared_ptr<Dtype>->inst / vector<Dtype>）
+//   - 别名指向形参作接收者或底层（B::make / value_type::make / typename Dtype::type）
+//
+// 幻影外部符号：源码类型缺成员时不合成外部方法/函数；this 与表达式接收者
+// 不退化为裸名；外部基类继承仍保留外部方法（收紧不误伤）。
+func TestResolverCppDependentAndPhantomMatrix(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "resolver/cpp/dependent_phantom", "*.h", "*.cpp")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	// 诱导弹 trap 中的真实类型名/别名，以及与形参/关键字同形的幻影名，
+	// 任何关系都不应以它们为目标（否则即依赖形参被当成真实类型）。
+	isPhantom := func(qn string) bool {
+		switch {
+		case strings.HasPrefix(qn, "trap::"):
+			return true
+		case qn == "Dtype" || strings.HasPrefix(qn, "Dtype::"):
+			return true
+		case qn == "A" || qn == "B" || qn == "value_type":
+			return true
+		case strings.HasPrefix(qn, "B::"), strings.HasPrefix(qn, "value_type::"):
+			return true
+		case qn == "inst" || qn == "nope" || strings.HasPrefix(qn, "this::"):
+			return true
+		}
+		return false
+	}
+	for _, r := range ec.Relations {
+		if r.Target == nil || !strings.HasSuffix(r.Source.Path, "main.cpp") {
+			// 只审计被审计文件 main.cpp 的产出；trap.h 内部的类型结构与别名
+			// 展开（trap::A -> trap::A::value）是合法源码关系。
+			continue
+		}
+		if isPhantom(r.Target.QualifiedName) {
+			t.Errorf("dependent/phantom target leaked: %s %s -> %s (raw=%v)",
+				r.Type, r.Source.QualifiedName, r.Target.QualifiedName, r.Mores)
+		}
+	}
+
+	// 真实源码成员调用应保留。
+	for _, want := range []struct{ src, tgt string }{
+		{"app::S6::f()", "app::S6::get()"},                      // 依赖返回类型的方法本身仍可解析
+		{"app::ph1(Derived&,Base&)", "app::Base::realInBase()"}, // 继承成员
+		{"app::H::f()", "app::Base::realInBase()"},              // 字段接收者的继承成员
+		{"app::ph2(R3&,R4&)", "app::Base::realInBase()"},        // typedef/using 别名展开
+		{"app::ph5(Real2*,Real2*)", "app::Real2::ok()"},         // 指针接收者
+		{"app::ph6()", "app::Real2::ok()"},                      // 链式返回接收者
+	} {
+		src, tgt := want.src, want.tgt
+		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == src && r.Target.QualifiedName == tgt
+		})
+	}
+
+	// 外部接收者/外部基类继承仍产外部方法（收紧不误伤）。
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "app::S9::f()" &&
+			r.Target.QualifiedName == "std::vector::at" && r.Target.IsFormExternal
+	})
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source.QualifiedName == "app::ok2(std::vector&)" &&
+			r.Target.QualifiedName == "std::vector::push_back" && r.Target.IsFormExternal
+	})
+	// Ext/Ext2 继承自外部基类：push_back 应保留为外部方法。
+	for _, src := range []string{"app::ok1(Ext&)", "app::ok3(Ext2&)"} {
+		src := src
+		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Call && r.Source.QualifiedName == src &&
+				r.Target.Name == "push_back" && r.Target.IsFormExternal
+		})
+	}
+
+	// 枚举常量使用仍解析到源码元素。
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source.QualifiedName == "app::ph4()" &&
+			r.Target.QualifiedName == "app::E::A"
 	})
 }
