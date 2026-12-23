@@ -20,10 +20,15 @@ type ChainResolver struct {
 	// 泛型元素类型传播：方法返回类型中提取 List<Order> -> Order。
 	genericElem map[string]string
 
-	// 方法返回类型的类型参数具体化（本次链解析内有效）：如接收者
-	// MappingContext<Source, Dest>.getDestination() 的返回 D 具体化为 Dest。
+	// 成员类型文本在具体接收者类型下的具体化结果（本次链解析内有效）：
+	// 方法存返回类型、字段/变量存声明类型。如接收者 MappingContext<Source, Dest>
+	// 上的 getDestination() 返回 D 具体化为 Dest，继承字段 T value 具体化为 Dest。
 	// 以元素指针为键，只缓存不修改全局元素，避免污染其它调用点。
-	methodReturnSubst map[*model.CodeElement]string
+	specializedType map[*model.CodeElement]string
+
+	// headTypeText 记录 HeadNewExpr/HeadCastExpr 的原始类型文本（含泛型实参），
+	// 供首段在类型接收者上解析成员时建立类型实参环境（new Box<Dest>() / (Box<Dest>) o）。
+	headTypeText string
 
 	// instanceCtx 标记当前接收者为实例上下文（new 表达式 / this / super / 变量 / cast 后调用）。
 	// 为 true 时，后续段在 Class/Interface/Enum 接收者上的方法/字段按实例调用解析
@@ -34,10 +39,10 @@ type ChainResolver struct {
 // NewChainResolver 创建链式解析器。
 func NewChainResolver(gc core.GlobalContext, fc core.FileContext) *ChainResolver {
 	return &ChainResolver{
-		gc:                gc,
-		fc:                fc,
-		genericElem:       make(map[string]string),
-		methodReturnSubst: make(map[*model.CodeElement]string),
+		gc:              gc,
+		fc:              fc,
+		genericElem:     make(map[string]string),
+		specializedType: make(map[*model.CodeElement]string),
 	}
 }
 
@@ -50,6 +55,7 @@ func (cr *ChainResolver) ResolveChain(chain *ExpressionChain, relType model.Depe
 
 	// 1. 处理 Head，并据此初始化实例上下文。
 	cr.instanceCtx = false
+	cr.headTypeText = ""
 	curr := cr.resolveHead(chain.Head, relType, argCount, inferredTypes, len(chain.Segments) > 0)
 	if curr == nil {
 		return nil
@@ -64,7 +70,7 @@ func (cr *ChainResolver) ResolveChain(chain *ExpressionChain, relType model.Depe
 
 	// 2. 迭代 Segments。
 	lastGood := curr
-	for _, seg := range chain.Segments {
+	for i, seg := range chain.Segments {
 		next := cr.resolveSegment(curr, seg, argCount, inferredTypes)
 		if next == nil {
 			// 断链：回退 lastGood。
@@ -74,6 +80,10 @@ func (cr *ChainResolver) ResolveChain(chain *ExpressionChain, relType model.Depe
 		curr = next
 		// 方法/字段段解析成功后，后续段仍是实例上下文（链式接收者）。
 		cr.instanceCtx = seg.Kind != SegmentClass
+		// new/cast 的头部类型文本只对首段有效；续段由 specializedType 承接。
+		if i == 0 {
+			cr.headTypeText = ""
+		}
 	}
 
 	return lastGood
@@ -133,6 +143,8 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 		return nil
 
 	case HeadNewExpr:
+		// 记录构造类型文本（含泛型实参），供首段在类型接收者上建立类型实参环境。
+		cr.headTypeText = head.Name
 		// 匿名类实例化的链式调用：new Runnable(){...}.run() 应解析到匿名类自身，
 		// 而非接口类型（否则后续 .run() 段会在 Runnable 接口上查找，丢失匿名类方法）。
 		// 仅当链上存在后续段（链式调用）且为 Call 关系时启用；
@@ -153,6 +165,8 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 		return typeElem
 
 	case HeadCastExpr:
+		// 记录强转目标类型文本（含泛型实参），供首段建立类型实参环境。
+		cr.headTypeText = head.CastType
 		return cr.resolveTypeStrictAt(head.ASTNode, head.CastType)
 
 	case HeadImplicitMethod:
@@ -161,6 +175,7 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 		if cls != nil {
 			mr := NewMemberResolver(cr.gc, cr.fc)
 			if resolved := mr.ResolveMethod(cls, head.Name, argCount, inferredTypes, false); resolved != nil {
+				cr.specializeResolvedMember(cls, head.ASTNode, resolved)
 				return resolved
 			}
 			// 匿名类/局部类内未命中：沿词法外层类回溯解析。
@@ -168,6 +183,7 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 			// 本类/父类均无该方法，需回溯到外部类 CallRelationSuite 查找。
 			for outer := cr.outerClassOf(cls); outer != nil; outer = cr.outerClassOf(outer) {
 				if resolved := mr.ResolveMethod(outer, head.Name, argCount, inferredTypes, false); resolved != nil {
+					cr.specializeResolvedMember(outer, head.ASTNode, resolved)
 					return resolved
 				}
 			}
@@ -211,6 +227,8 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 			switch seg.Kind {
 			case SegmentMethod:
 				if resolved := mr.ResolveMethod(container, seg.Name, argCount, inferredTypes, false); resolved != nil {
+					// 接收者类型实参来自上一段方法的具体化返回类型（curr），而非容器元素自身。
+					cr.specializeResolvedMember(curr, seg.ASTNode, resolved)
 					cr.propagateGenericElement(resolved)
 					return resolved
 				}
@@ -223,6 +241,7 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 				}
 			case SegmentField:
 				if resolved := mr.ResolveField(container, seg.Name, false); resolved != nil {
+					cr.specializeResolvedMember(curr, seg.ASTNode, resolved)
 					return resolved
 				}
 			}
@@ -240,7 +259,7 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 				switch seg.Kind {
 				case SegmentMethod:
 					if resolved := mr.ResolveMethod(container, seg.Name, argCount, inferredTypes, false); resolved != nil {
-						cr.substituteMethodReturnType(curr, container, resolved, seg.ASTNode)
+						cr.specializeResolvedMember(curr, seg.ASTNode, resolved)
 						cr.propagateGenericElement(resolved)
 						return resolved
 					}
@@ -264,6 +283,7 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 					return model.NewExternalElement(model.Method, seg.Name, cr.gc.BuildQualifiedName(container.QualifiedName, seg.Name))
 				case SegmentField:
 					if resolved := mr.ResolveField(container, seg.Name, false); resolved != nil {
+						cr.specializeResolvedMember(curr, seg.ASTNode, resolved)
 						return resolved
 					}
 				}
@@ -276,6 +296,7 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 		// 静态字段访问（curr 是类型且非实例上下文）或实例字段访问。
 		isStatic := !cr.instanceCtx && (curr.Kind == model.Class || curr.Kind == model.Interface || curr.Kind == model.Enum)
 		if resolved := mr.ResolveField(curr, seg.Name, isStatic); resolved != nil {
+			cr.specializeResolvedMember(curr, seg.ASTNode, resolved)
 			return resolved
 		}
 		// 类型接收者上的字段解析失败（C-8）：
@@ -308,6 +329,7 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 			return model.NewExternalElement(model.Method, seg.Name, cr.gc.BuildQualifiedName(curr.QualifiedName, seg.Name))
 		}
 
+		cr.specializeResolvedMember(curr, seg.ASTNode, resolved)
 		// 泛型元素类型传播：解析返回值类型并缓存。
 		cr.propagateGenericElement(resolved)
 		return resolved
@@ -316,6 +338,20 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 		// 数组下标读取：消费泛型元素类型。
 		if elemType, ok := cr.genericElem[curr.QualifiedName]; ok {
 			return cr.resolveTypeFromNameAt(seg.ASTNode, elemType)
+		}
+		// 方法返回数组（T[] / Dest[]）：元素类型即返回类型去掉一维数组。
+		// methodReturnContainer 的 Clean 会剥离 []，得到元素类型容器。
+		// 仅限返回类型确为数组；非数组返回值的下标访问保持原有断链语义。
+		if curr.Kind == model.Method {
+			rt := cr.specializedType[curr]
+			if rt == "" {
+				rt, _ = curr.Extra.Mores[constants.MethodReturnType].(string)
+			}
+			if strings.HasSuffix(strings.TrimSpace(rt), "[]") {
+				if elem := cr.methodReturnContainer(curr, seg.ASTNode); elem != nil {
+					return elem
+				}
+			}
 		}
 		return curr
 
@@ -536,6 +572,12 @@ func isTypeKind(k model.ElementKind) bool {
 	return false
 }
 
+// isSourceType 判断是否为源码内的类型元素（排除外部兜底符号），
+// 用于类型具体化时区分「真正解析到」与「按简单名构造的外部符号」。
+func isSourceType(e *model.CodeElement) bool {
+	return e != nil && isTypeKind(e.Kind) && !e.IsFormExternal
+}
+
 // receiverContainer 依据变量/字段的声明类型解析接收者容器（类/接口/枚举）。
 // 优先用带 QN 的类型（java.variable.type_with_qn / java.field.raw_type 需二次解析），
 // 找不到则回退 nil（由调用方继续按变量自身 QN 兜底）。
@@ -545,7 +587,11 @@ func (cr *ChainResolver) receiverContainer(elem *model.CodeElement, node coreast
 		return nil
 	}
 
-	typeQN, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	// 优先使用本次链解析中按接收者泛型实参具体化后的声明类型。
+	typeQN := cr.specializedType[elem]
+	if typeQN == "" {
+		typeQN, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	}
 	if typeQN == "" {
 		typeQN, _ = elem.Extra.Mores[constants.FieldRawType].(string)
 	}
@@ -584,7 +630,10 @@ func (cr *ChainResolver) varGenericElem(elem *model.CodeElement) string {
 	if elem == nil || elem.Extra == nil {
 		return ""
 	}
-	typeText, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	typeText := cr.specializedType[elem]
+	if typeText == "" {
+		typeText, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	}
 	if typeText == "" {
 		typeText, _ = elem.Extra.Mores[constants.FieldRawType].(string)
 	}
@@ -610,7 +659,10 @@ func (cr *ChainResolver) singleTypeArg(elem *model.CodeElement) bool {
 	if elem == nil || elem.Extra == nil {
 		return false
 	}
-	typeText, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	typeText := cr.specializedType[elem]
+	if typeText == "" {
+		typeText, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	}
 	if typeText == "" {
 		typeText, _ = elem.Extra.Mores[constants.FieldRawType].(string)
 	}
@@ -624,38 +676,321 @@ func (cr *ChainResolver) singleTypeArg(elem *model.CodeElement) bool {
 	return !strings.Contains(typeText[start+1:end], ",")
 }
 
-// substituteMethodReturnType 将方法返回类型中的类型参数按接收者实际泛型实参具体化。
-// 例：接收者 `MappingContext<Source, Dest>` 上调用 `D getDestination()`，D -> Dest，
-// 使后续 `.field` 段能在 Dest 上解析成员，而不是把字段赋值/读取错归到 getDestination()。
-// 仅处理方法返回类型恰为接收者容器类类型参数的情形；结果只写入本次链解析的缓存。
-func (cr *ChainResolver) substituteMethodReturnType(receiver, container, method *model.CodeElement, node coreast.Node) {
-	if receiver == nil || container == nil || method == nil || method.Extra == nil {
+// specializeResolvedMember 在成功解析成员（方法/字段）后，按接收者当前的具体类型实参
+// 环境把成员类型文本中的类型参数替换为具体类型，记录到 specializedType（本次链解析内有效）。
+//
+// 覆盖：方法返回 T / T[] / Wrapper<T>；字段声明类型 T；接收者来源含变量、字段、
+// 方法返回、new/cast、this；类型实参来源含直接声明、父类/接口（多级）实参。
+func (cr *ChainResolver) specializeResolvedMember(receiver *model.CodeElement, node coreast.Node, member *model.CodeElement) {
+	if member == nil || member.Extra == nil {
 		return
 	}
-	// 先清除旧映射：同一方法元素可能被不同类型实参的接收者调用，
-	// 若本次无法具体化（原始类型/通配符），必须回退到声明类型，不能沿用旧实参。
-	delete(cr.methodReturnSubst, method)
-	ret, _ := method.Extra.Mores[constants.MethodReturnType].(string)
-	if ret == "" {
+	raw := memberTypeText(member)
+	if raw == "" {
 		return
 	}
-	ret = helper.Clean(ret)
-	names := typeParameterNames(container)
-	idx := -1
-	for i, n := range names {
-		if n == ret {
-			idx = i
+	// 先清除旧值：同一元素可能被不同类型实参的接收者使用，本次无法具体化时必须回退声明类型。
+	delete(cr.specializedType, member)
+	env := cr.typeArgEnvForReceiver(receiver, node)
+	if len(env) == 0 {
+		return
+	}
+	ownerQN := member.EnclosingQN
+	if ownerQN == "" && receiver != nil {
+		ownerQN = receiver.QualifiedName
+	}
+	ownerEnv := env[ownerQN]
+	if ownerEnv == nil {
+		return
+	}
+	sp := specializeTypeText(raw, ownerEnv)
+	if sp == "" {
+		return
+	}
+	// 仅在「发生了类型参数替换」或「声明类型本身带泛型实参」时记录具体化文本：
+	// - 前者是本次修复的目标；
+	// - 后者把泛型实参带给后续链段（return_type_with_qn 会剥离泛型实参）。
+	// 未替换且无泛型时保持为空，让下游继续使用带 QN 的 return_type_with_qn，
+	// 避免用使用点无法解析的简单名替代已有 QN（如未 import 的返回类型）。
+	if sp != raw || strings.Contains(raw, "<") {
+		if qualified := cr.qualifySpecializedType(raw, sp, member, node); qualified != "" {
+			cr.specializedType[member] = qualified
+		}
+	}
+}
+
+// qualifySpecializedType 把具体化后的类型文本转为 QN 文本（外层类型用 QN/已绑定 QN，
+// 泛型实参逐项解析为 QN）。无法确定 QN 的实参（类型变量/通配符/未解析）会被丢弃，
+// 保留外层类型 QN，避免用使用点不可见的简单名替代 return_type_with_qn。
+func (cr *ChainResolver) qualifySpecializedType(raw, sp string, member *model.CodeElement, node coreast.Node) string {
+	trim, suffix := splitArraySuffix(sp)
+	outer := ""
+	if sp != raw {
+		if e := cr.resolveTypeStrictAt(node, trim); isSourceType(e) {
+			outer = e.QualifiedName
+		}
+	}
+	if outer == "" && member.Kind == model.Method {
+		if qn, _ := member.Extra.Mores[constants.MethodReturnTypeWithQN].(string); qn != "" && !strings.Contains(qn, "<") {
+			outer = qn
+		}
+	}
+	if outer == "" {
+		rawTrim, _ := splitArraySuffix(raw)
+		if e := cr.resolveTypeStrictAt(node, rawTrim); isSourceType(e) {
+			outer = e.QualifiedName
+		}
+	}
+	if outer == "" {
+		return sp
+	}
+	args := topLevelTypeArgs(trim)
+	if len(args) == 0 {
+		return outer + suffix
+	}
+	qargs := make([]string, 0, len(args))
+	for _, a := range args {
+		ca := helper.Clean(a)
+		if ca == "" || ca == "?" || helper.IsTypeVariable(ca) {
+			return outer + suffix
+		}
+		// 实参允许是外部类型（如 String）；只要求能解析为类型元素。
+		ae := cr.resolveTypeStrictAt(node, ca)
+		if ae == nil || !isTypeKind(ae.Kind) {
+			return outer + suffix
+		}
+		qargs = append(qargs, ae.QualifiedName)
+	}
+	return outer + "<" + strings.Join(qargs, ",") + ">" + suffix
+}
+
+// splitArraySuffix 分离类型文本末尾的数组维度（`T[][]` -> `T`, `[][]`）。
+func splitArraySuffix(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	suffix := ""
+	for strings.HasSuffix(s, "[]") {
+		suffix += "[]"
+		s = strings.TrimSpace(strings.TrimSuffix(s, "[]"))
+	}
+	return s, suffix
+}
+
+// memberTypeText 返回方法/字段/变量的声明类型文本（未具体化）。
+func memberTypeText(elem *model.CodeElement) string {
+	if elem == nil || elem.Extra == nil {
+		return ""
+	}
+	if elem.Kind == model.Method {
+		s, _ := elem.Extra.Mores[constants.MethodReturnType].(string)
+		return s
+	}
+	if s, _ := elem.Extra.Mores[constants.VariableRawType].(string); s != "" {
+		return s
+	}
+	if s, _ := elem.Extra.Mores[constants.FieldRawType].(string); s != "" {
+		return s
+	}
+	s, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	return s
+}
+
+// receiverTypeText 返回当前接收者的类型文本（含泛型实参）。
+func (cr *ChainResolver) receiverTypeText(receiver *model.CodeElement, node coreast.Node) string {
+	if receiver == nil {
+		return ""
+	}
+	if t := cr.specializedType[receiver]; t != "" {
+		return t
+	}
+	switch receiver.Kind {
+	case model.Variable, model.Field:
+		raw := memberTypeText(receiver)
+		if raw == "" {
+			return ""
+		}
+		// 裸类型参数（如继承自泛型父类的 T value）：在当前位置按声明类的继承层级具体化。
+		if receiver.EnclosingQN != "" && cr.resolveTypeStrictAt(node, helper.Clean(raw)) == nil {
+			if cls := cr.currentClass(node); cls != nil {
+				if env := cr.typeArgEnv(cls.QualifiedName, node); env != nil {
+					if m := env[receiver.EnclosingQN]; len(m) > 0 {
+						return specializeTypeText(raw, m)
+					}
+				}
+			}
+		}
+		return raw
+	case model.Method:
+		// 未记录具体化结果时回退声明返回类型。
+		return memberTypeText(receiver)
+	default:
+		// 类型接收者：new/cast 的原始类型文本，否则用元素自身 QN（沿其继承层级取实参）。
+		if cr.headTypeText != "" {
+			return cr.headTypeText
+		}
+		return receiver.QualifiedName
+	}
+}
+
+// typeArgEnvForReceiver 建立接收者类型及其全部父类/接口的具体类型实参环境。
+func (cr *ChainResolver) typeArgEnvForReceiver(receiver *model.CodeElement, node coreast.Node) map[string]map[string]string {
+	return cr.typeArgEnv(cr.receiverTypeText(receiver, node), node)
+}
+
+// typeArgEnv 从声明类型 text 出发，沿父类/接口继承链构建环境：
+// key 为类型 QN，value 为该类型参数名 -> 具体类型文本。
+// 父类型文本中的类型参数会用当前类型的环境递归具体化（支持多级继承）。
+func (cr *ChainResolver) typeArgEnv(text string, node coreast.Node) map[string]map[string]string {
+	env := make(map[string]map[string]string)
+	if text == "" {
+		return env
+	}
+	start := cr.resolveTypeStrictAt(node, text)
+	if start == nil {
+		return env
+	}
+	type item struct {
+		elem    *model.CodeElement
+		mapping map[string]string
+	}
+	queue := []item{{start, bindTypeParams(start, topLevelTypeArgs(text))}}
+	visited := make(map[string]bool)
+	for len(queue) > 0 {
+		it := queue[0]
+		queue = queue[1:]
+		qn := it.elem.QualifiedName
+		if qn == "" || visited[qn] {
+			continue
+		}
+		visited[qn] = true
+		env[qn] = it.mapping
+		for _, sup := range supertypeTexts(it.elem) {
+			sp := specializeTypeText(sup, it.mapping)
+			clean := helper.Clean(sp)
+			if clean == "" {
+				continue
+			}
+			parent := cr.resolveTypeStrictAt(node, clean)
+			if parent == nil || !isTypeKind(parent.Kind) {
+				continue
+			}
+			queue = append(queue, item{parent, bindTypeParams(parent, topLevelTypeArgs(sp))})
+		}
+	}
+	return env
+}
+
+// bindTypeParams 把类型实参按位置绑定到类型声明的类型参数名。
+func bindTypeParams(elem *model.CodeElement, args []string) map[string]string {
+	m := make(map[string]string)
+	names := typeParameterNames(elem)
+	for i := 0; i < len(names) && i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if a == "" || a == "?" {
+			continue
+		}
+		m[names[i]] = a
+	}
+	return m
+}
+
+// supertypeTexts 返回类型的父类/接口声明文本（含泛型实参）。
+func supertypeTexts(elem *model.CodeElement) []string {
+	if elem == nil || elem.Extra == nil {
+		return nil
+	}
+	mores := elem.Extra.Mores
+	var out []string
+	if elem.Kind == model.Interface {
+		if l, ok := mores[constants.InterfaceImplementedInterfaces].([]string); ok {
+			out = append(out, l...)
+		}
+		return out
+	}
+	if sc, ok := mores[constants.ClassSuperClass].(string); ok && sc != "" {
+		out = append(out, sc)
+	}
+	if l, ok := mores[constants.ClassImplementedInterfaces].([]string); ok {
+		out = append(out, l...)
+	}
+	return out
+}
+
+// topLevelTypeArgs 返回类型文本的顶层泛型实参（保留原始类型文本，不解析）。
+func topLevelTypeArgs(text string) []string {
+	start := strings.Index(text, "<")
+	if start < 0 {
+		return nil
+	}
+	depth := 0
+	end := -1
+	for i := start; i < len(text); i++ {
+		switch text[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				end = i
+			}
+		}
+		if end >= 0 {
 			break
 		}
 	}
-	if idx < 0 {
-		return
+	if end <= start {
+		return nil
 	}
-	args := cr.receiverTypeArgs(receiver, node)
-	if idx >= len(args) || args[idx] == "" {
-		return
+	return splitTopLevelTypeText(text[start+1 : end])
+}
+
+// specializeTypeText 将类型文本中的类型参数名替换为具体类型文本（递归至稳定）。
+// 例：env{T:Dest} 下 `Wrapper<T>` -> `Wrapper<Dest>`、`T[]` -> `Dest[]`。
+func specializeTypeText(text string, env map[string]string) string {
+	if text == "" || len(env) == 0 {
+		return text
 	}
-	cr.methodReturnSubst[method] = args[idx]
+	cur := text
+	for pass := 0; pass < 8; pass++ {
+		next := substituteTypeTokens(cur, env)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return cur
+}
+
+func substituteTypeTokens(text string, env map[string]string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(text) {
+		c := text[i]
+		if isTypeIdentStart(c) {
+			j := i + 1
+			for j < len(text) && isTypeIdentPart(text[j]) {
+				j++
+			}
+			tok := text[i:j]
+			if v, ok := env[tok]; ok {
+				b.WriteString(v)
+			} else {
+				b.WriteString(tok)
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func isTypeIdentStart(c byte) bool {
+	return c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isTypeIdentPart(c byte) bool {
+	return isTypeIdentStart(c) || (c >= '0' && c <= '9')
 }
 
 // typeParameterNames 解析类型元素声明的类型参数名（`<S, D>` -> [S, D]）。
@@ -677,36 +1012,6 @@ func typeParameterNames(container *model.CodeElement) []string {
 		}
 	}
 	return names
-}
-
-// receiverTypeArgs 返回接收者变量/字段声明文本中的实际泛型实参（已解析为 QN）。
-// 无泛型实参或实参为通配符时对应位置为空串。
-func (cr *ChainResolver) receiverTypeArgs(receiver *model.CodeElement, node coreast.Node) []string {
-	if receiver == nil || receiver.Extra == nil {
-		return nil
-	}
-	raw, _ := receiver.Extra.Mores[constants.VariableRawType].(string)
-	if raw == "" {
-		raw, _ = receiver.Extra.Mores[constants.FieldRawType].(string)
-	}
-	start, end := strings.Index(raw, "<"), strings.LastIndex(raw, ">")
-	if start < 0 || end <= start {
-		return nil
-	}
-	parts := splitTopLevelTypeText(raw[start+1 : end])
-	args := make([]string, len(parts))
-	for i, p := range parts {
-		clean := helper.Clean(p)
-		if clean == "" || clean == "?" {
-			continue
-		}
-		if elem := helper.ResolveTypeNameAt(cr.gc, cr.fc, node, clean); elem != nil {
-			args[i] = elem.QualifiedName
-		} else {
-			args[i] = clean
-		}
-	}
-	return args
 }
 
 // splitTopLevelTypeText 按顶层逗号切分泛型文本，忽略嵌套 <> 内的逗号。
@@ -754,7 +1059,7 @@ func (cr *ChainResolver) methodReturnContainer(elem *model.CodeElement, node cor
 	}
 
 	// 优先使用本次链解析中由接收者泛型实参具体化后的返回类型。
-	retQN := cr.methodReturnSubst[elem]
+	retQN := cr.specializedType[elem]
 	if retQN == "" {
 		retQN, _ = elem.Extra.Mores[constants.MethodReturnTypeWithQN].(string)
 	}
@@ -979,7 +1284,10 @@ func (cr *ChainResolver) propagateGenericElement(method *model.CodeElement) {
 	if method.Extra == nil {
 		return
 	}
-	rt, _ := method.Extra.Mores[constants.MethodReturnType].(string)
+	rt := cr.specializedType[method]
+	if rt == "" {
+		rt, _ = method.Extra.Mores[constants.MethodReturnType].(string)
+	}
 	if !strings.Contains(rt, "<") {
 		return
 	}
