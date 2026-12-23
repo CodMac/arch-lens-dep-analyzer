@@ -183,7 +183,13 @@ func (r *SymbolResolver) resolveActionExpr(rc *resolveCtx, node coreast.Node, e 
 			return r.resolveExpr(rc, e, wantType)
 		case formCall:
 			// throw T(...)：被调用者是类型名时取类型（临时对象）。
-			if t := r.lookupTypeAt(rc, e.node, e.name); t != nil {
+			// 模板类型参数（`throw Exception(...)` 中的 Exception）无源码类型目标，
+			// 不产依赖，也不能退化为同名命名空间。
+			if r.templateParamAtElem(fc, e.node, helper.BaseTypeName(e.name)) {
+				return nil
+			}
+			// 命名空间不是类型，跳过以免 THROW 目标变成 NAMESPACE。
+			if t := r.lookupTypeAt(rc, e.node, e.name); t != nil && t.Kind != model.Namespace {
 				return t
 			}
 			// 兜底：按被调用者全名解析为类型（std::runtime_error(...) 等外部类型）。
@@ -245,7 +251,9 @@ func (r *SymbolResolver) resolveExpr(rc *resolveCtx, e *expr, want wantKind) *mo
 		case wantFunc:
 			return r.resolveFunc(rc, e)
 		case wantType:
-			if t := r.typeOf(rc, e); t != nil {
+			// typeOf 也会返回 Namespace（接收者/宿主语义）；但类型位置的目标必须
+			// 是类型。`new Foo` 存在同名命名空间时，不能把 CREATE 目标标成 NAMESPACE。
+			if t := r.typeOf(rc, e); t != nil && t.Kind != model.Namespace {
 				return t
 			}
 			// 局部变量遮蔽同名类型：`(inner_dim) + x` 中 inner_dim 是变量，

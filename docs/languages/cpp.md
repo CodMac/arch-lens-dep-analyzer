@@ -185,6 +185,9 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - **类外嵌套类定义保留嵌套名后缀**：`template <typename T> class Outer<T>::Inner {...}` 归一化时只剥离外层模板实参、保留 `::Inner` 后缀，QN 为 `Outer::Inner`（不是 `Outer`），其成员挂在内层类下。若按首个 `<` 截断，会把 `Outer<T>::Inner` 误归为 `Outer`，导致内层类元素丢失、成员被错误挂到外层类。限定名允许跨行书写（`Outer<T>::\n    Inner` / `Outer<T>::\n    subrange::\n    iterator`），归一化先去除换行/缩进再拼 QN，避免空白进入 QN 段并传染成员。
 - **using-directive 类外定义前缀补全**：`using namespace muduo::net;` 之后定义 `const int Buffer::kSize`，首段 `Buffer` 是裸名、不是已知 namespace/类型、且全局存在唯一同名类型 `muduo::net::Buffer` 时，QN 补全为 `muduo::net::Buffer::kSize`，并同步整棵子树（嵌套类型/成员/函数）与展示层三字段；同名类型有歧义则保持原 QN。
 - **匿名 namespace**（`$anon`）与具名 namespace 同等对待，可作为 `NamespaceQN`。
+- **嵌套 inline namespace**：`namespace A::inline B` 中 `inline` 是修饰关键字而非名字段，QN 取 `A::B`（不保留 `inline B`）。
+- **裸宏调用 + namespace 误解析还原**：裸函数式宏调用语句紧跟 `namespace X {` 时 tree-sitter 会把整段解析成 `function_definition`（宏名作返回类型、`namespace` 关键字作函数名、真实名进 `ERROR`）。`namespace` 是保留关键字，命中即按命名空间还原（含匿名 `$anon`）。
+- **类型位置排除命名空间**：`new Foo` / 转换 / `throw T(...)` 的类型目标不接受与真实类型同名的 NAMESPACE；`throw Exception(...)` 中 `Exception` 是模板形参时不产依赖。
 
 已知边界：
 
@@ -200,6 +203,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。尾置返回类型 `auto f() -> T` 两者均取 `T`（非占位符 `auto`）。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
 | E9 | 函数指针字段：字段 + 方法槽 | `void (*fn)(int);` 同时产 `FIELD Owner::fn`（数据成员，承载 `cpp.field.decl_type`/`raw_type`/`type_with_qn`）与 `METHOD Owner::fn(int)`（可调用槽，`cpp.method.is_function_pointer_slot=true`）。字段新增 `cpp.field.is_function_pointer=true`、`cpp.field.signature`（如 `void(int)`）；`Owner::fn(...)` 的 CALL 目标为方法槽（`Target.Kind=METHOD`），带 `cpp.call.is_indirect=true`。赋值/比较仍指向 FIELD。字段类型为 typedef 别名时，`cpp.field.type_with_qn` 保留展开类型，另存 `cpp.field.type_alias`（如 `cJSON_bool`） |
 | E10 | 作用域块种类 | `SCOPE_BLOCK` 带 `cpp.block.kind`（`if`/`else`/`for`/`while`/`do`/`switch`/`case`/`try`/`catch`/`compound`）。函数体不单独建 SCOPE_BLOCK（避免局部变量 QN 多一层 `block$N`），由 `FUNCTION`/`METHOD` 元素带 `cpp.block.kind=function_body` 与 `cpp.block.is_function_body=true` 表示 |
+| E11 | 函数式转换后跟 `<` | `if (unsigned(x) < unsigned(y))` 这类「类型(表达式) < 类型(表达式)」被 tree-sitter-cpp 当作模板实参起始误判产生 `ERROR`，其后的 `}` 可能被吞入 `ERROR` 致作用域塌陷（函数跨度异常增大、后续顶层 namespace 被并入函数）。属 grammar 歧义，未做等长归一化（难以在不改变语义的前提下消除），列为已知边界 |
 
 ## 3. 关系覆盖（DependencyRelation）
 

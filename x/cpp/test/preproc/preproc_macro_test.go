@@ -1513,13 +1513,38 @@ func TestProjectLengthPreserved(t *testing.T) {
 	}
 }
 
-// TestBlankPragmaLines 置空 #pragma 行：等长、保留换行，不影响其它行。
+// TestBlankPragmaLines 置空 #pragma 行：等长（字节偏移不变）、保留换行，
+// 不影响其它行。期望值直接由输入推导，避免用会丢失行尾空格的文本夹具比较。
 func TestBlankPragmaLines(t *testing.T) {
 	src := testsupport.ReadBytes(t, "preproc/blank_pragma_lines/input.cpp")
-	want := testsupport.ReadBytes(t, "preproc/blank_pragma_lines/want.txt")
 	out := preproc.BlankPragmaLines(src)
-	if !bytes.Equal(out, want) {
-		t.Fatalf("got %q want %q", out, want)
+	if len(out) != len(src) {
+		t.Fatalf("length changed: got %d want %d", len(out), len(src))
+	}
+	srcLines := strings.Split(string(src), "\n")
+	outLines := strings.Split(string(out), "\n")
+	if len(srcLines) != len(outLines) {
+		t.Fatalf("line count changed: got %d want %d", len(outLines), len(srcLines))
+	}
+	pragmaCount := 0
+	for i, sl := range srcLines {
+		trimmed := strings.TrimSpace(sl)
+		if strings.HasPrefix(trimmed, "#pragma") || strings.HasPrefix(trimmed, "# pragma") {
+			pragmaCount++
+			if strings.TrimSpace(outLines[i]) != "" {
+				t.Errorf("pragma line %d not blanked: %q", i+1, outLines[i])
+			}
+			if len(outLines[i]) != len(sl) {
+				t.Errorf("pragma line %d length changed: %d != %d", i+1, len(outLines[i]), len(sl))
+			}
+			continue
+		}
+		if outLines[i] != sl {
+			t.Errorf("non-pragma line %d changed: %q -> %q", i+1, sl, outLines[i])
+		}
+	}
+	if pragmaCount == 0 {
+		t.Fatal("fixture contains no #pragma line")
 	}
 }
 

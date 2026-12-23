@@ -19,6 +19,14 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 	src := *fCtx.SourceBytes()
 	switch node.Kind() {
 	case "function_definition":
+		// 裸函数式宏调用语句紧跟 `namespace X {` 时（如
+		// `Q_LOGGING_CATEGORY(...)\nnamespace Http2 {`），tree-sitter-cpp 会把整段
+		// 误解析成 function_definition：宏名作返回类型、`namespace` 关键字被当成
+		// 函数名、真实命名空间名落进 ERROR。`namespace` 是保留关键字，不可能作
+		// 函数名，故命中即还原为命名空间元素。
+		if nm, ok := misparsedNamespaceName(node, src); ok {
+			return []identified{{elem: newElem(model.Namespace, nm, tmplParams)}}, model.Namespace
+		}
 		// `obj.method() = 0;` / `mutable_size() = 0;` 位于函数体内时，tree-sitter
 		// 会把「调用 + 赋 0」误解析成无体、无返回类型的 function_definition +
 		// pure_virtual_clause（与纯虚声明同形）。真实纯虚声明是类体内的
@@ -93,6 +101,15 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			return nil, ""
 		}
 		name := declarator.NormalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
+		if name == "" {
+			// 条件编译分支树的解析降级：`template <class> struct TC;` 可能给出
+			// 零宽的 type_identifier（文本为空），此时从声明名节点之后的源码
+			// 文本恢复真实类型名，避免产出 `ns::` 这类空末段 QN。
+			name = recoverTypeNameAfterNode(node.ChildByFieldName("name"), src)
+		}
+		if name == "" {
+			return nil, ""
+		}
 		return []identified{newTypeIdentified(model.Struct, name, tmplParams,
 			node.ChildByFieldName("body") == nil)}, model.Struct
 
@@ -104,6 +121,12 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 			return nil, ""
 		}
 		name := declarator.NormalizeDeclaredTypeName(node.ChildByFieldName("name"), src)
+		if name == "" {
+			name = recoverTypeNameAfterNode(node.ChildByFieldName("name"), src)
+		}
+		if name == "" {
+			return nil, ""
+		}
 		return []identified{newTypeIdentified(model.Class, name, tmplParams,
 			node.ChildByFieldName("body") == nil)}, model.Class
 
@@ -282,6 +305,11 @@ func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileCont
 	innermost := currentQN
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
+		// C++20 允许 `namespace A::inline B`：`inline` 是修饰关键字，不是名字段。
+		// 直接取文本会把 `inline B` 当作段名，产出含空格的非法命名空间 QN。
+		if rest, ok := strings.CutPrefix(p, "inline "); ok {
+			p = strings.TrimSpace(rest)
+		}
 		if p == "" {
 			continue
 		}
@@ -311,6 +339,92 @@ func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileCont
 		c.collectBasicDefinitions(ch, fCtx, innermost, tmplParams, specArgs, childOcc, depth+1)
 	}
 	return true
+}
+
+// misparsedNamespaceName 识别「裸宏调用语句 + namespace」被 tree-sitter 误解析成
+// function_definition 的形态，返回真实命名空间名。
+//
+// 触发条件：函数名标识符的文本恰为保留关键字 `namespace`（合法函数不可能叫该名）。
+// 名字来源按 AST 形态取：
+//   - 紧随其后的 ERROR 内的首个标识符（`namespace Http2` 的 Http2 落在 ERROR）；
+//   - 紧随其后的 namespace_identifier/identifier；
+//   - 直接就是命名空间体（匿名命名空间）。
+func misparsedNamespaceName(node coreast.Node, src []byte) (string, bool) {
+	kw := -1
+	for i := 0; i < node.NamedChildCount(); i++ {
+		ch := node.NamedChild(i)
+		if ch != nil && ch.Kind() == "identifier" && strings.TrimSpace(ch.Utf8Text(src)) == "namespace" {
+			kw = i
+			break
+		}
+	}
+	if kw < 0 {
+		return "", false
+	}
+	for i := kw + 1; i < node.NamedChildCount(); i++ {
+		ch := node.NamedChild(i)
+		switch ch.Kind() {
+		case "compound_statement", "declaration_list":
+			return "$anon", true
+		case "ERROR":
+			if id := firstIdentifierInSubtree(ch, src); id != "" {
+				return id, true
+			}
+		case "namespace_identifier", "identifier", "nested_namespace_specifier":
+			if t := strings.TrimSpace(ch.Utf8Text(src)); t != "" {
+				return t, true
+			}
+		}
+	}
+	return "$anon", true
+}
+
+// firstIdentifierInSubtree 返回子树中首个文本非空的标识符类节点文本。
+func firstIdentifierInSubtree(node coreast.Node, src []byte) string {
+	if node == nil {
+		return ""
+	}
+	switch node.Kind() {
+	case "identifier", "namespace_identifier", "type_identifier":
+		if t := strings.TrimSpace(node.Utf8Text(src)); t != "" {
+			return t
+		}
+		return ""
+	}
+	for i := 0; i < node.NamedChildCount(); i++ {
+		if t := firstIdentifierInSubtree(node.NamedChild(i), src); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// recoverTypeNameAfterNode 在声明名节点之后从源码文本恢复标识符。
+// 用于条件编译分支树解析降级、type_identifier 退化为零宽空文本的场景。
+func recoverTypeNameAfterNode(nameNode coreast.Node, src []byte) string {
+	if nameNode == nil {
+		return ""
+	}
+	i, n := nameNode.EndByte(), len(src)
+	for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') {
+		i++
+	}
+	if i >= n || !isIdentStartByte(src[i]) {
+		return ""
+	}
+	j := i + 1
+	for j < n && isIdentPartByte(src[j]) {
+		j++
+	}
+	return string(src[i:j])
+}
+
+func isIdentStartByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isIdentPartByte(c byte) bool {
+	return isIdentStartByte(c) || (c >= '0' && c <= '9')
 }
 
 // identifyDeclaration 处理 declaration：函数原型 → *Decl；其余声明器 → Variable。
