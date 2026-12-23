@@ -186,7 +186,7 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - **using-directive 类外定义前缀补全**：`using namespace muduo::net;` 之后定义 `const int Buffer::kSize`，首段 `Buffer` 是裸名、不是已知 namespace/类型、且全局存在唯一同名类型 `muduo::net::Buffer` 时，QN 补全为 `muduo::net::Buffer::kSize`，并同步整棵子树（嵌套类型/成员/函数）与展示层三字段；同名类型有歧义则保持原 QN。
 - **匿名 namespace**（`$anon`）与具名 namespace 同等对待，可作为 `NamespaceQN`。
 - **嵌套 inline namespace**：`namespace A::inline B` 中 `inline` 是修饰关键字而非名字段，QN 取 `A::B`（不保留 `inline B`）。
-- **裸宏调用 + namespace 误解析还原**：裸函数式宏调用语句紧跟 `namespace X {` 时 tree-sitter 会把整段解析成 `function_definition`（宏名作返回类型、`namespace` 关键字作函数名、真实名进 `ERROR`）。`namespace` 是保留关键字，命中即按命名空间还原（含匿名 `$anon`）。
+- **裸宏调用/@指令 + 声明/说明符/声明器误解析还原**：裸宏调用/@指令行紧跟 `namespace/class/struct/union/enum/template/using/typedef/extern…` 等声明、类体访问说明符 `public:/private:/protected:`、或析构/运算符声明器（`~D()` / `operator bool()`）时，tree-sitter 会把关键字/说明符当成元素名、真实名塞进 `ERROR`、甚至丢失析构函数。由解析层 §5.10 `normalizeDeclarationDecorators` 等长置空装饰行后语法正确解析（不产以关键字/说明符命名的幻影元素），Collector 不再做逐关键字补丁。
 - **类型位置排除命名空间**：`new Foo` / 转换 / `throw T(...)` 的类型目标不接受与真实类型同名的 NAMESPACE；`throw Exception(...)` 中 `Exception` 是模板形参时不产依赖。
 
 已知边界：
@@ -466,6 +466,27 @@ tree-sitter C++ grammar 不允许 `destructor_name` 带模板实参，会把 `~H
 - 限定 `precededByScope`（前为 `::`）以排除 `~static_cast<Bits>(0)` 这类按位取反的转换表达式。
 - 等长替换，字节偏移与行号不变；析构名文本变为 `~Ident`，与头文件声明 QN 正常配对（ImplLink）。
 - 覆盖 caffe 中 `hdf5_data_layer.cpp`/`hdf5_output_layer.cpp`/`image_data_layer.cpp`/`window_data_layer.cpp` 等 4 处此前丢失的析构定义。
+
+### 5.10 声明前置装饰行归一化（`normalizeDeclarationDecorators`）
+
+tree-sitter 会把「前一条独立 token（裸函数式宏调用 / 对象式宏 / Objective-C `@`指令）」粘连到随后的声明关键字上，产生结构性误解析：关键字被当成元素名、真实名进 `ERROR`、类体被当成函数体。例如：
+
+```cpp
+DECL_MACRO(m)
+namespace N { int a; }   // → function_definition（宏名作返回类型、`namespace` 作函数名）
+class C { int a; };      // → function_definition（`class` 作函数名、C 进 ERROR、类体当函数体）
+enum E { A, B };         // → declaration（`enum` 作变量名、E 进 ERROR）
+```
+
+解析前对 `namespace/class/struct/union/enum/template/using/typedef/extern/static/constexpr/consteval/constinit/inline/friend/export/thread_local/virtual/explicit` 起首的声明**以及类体访问说明符 `public:/private:/protected:`**，若其紧邻前存在「装饰行」，则把这些装饰行按字节**等长置空**（保留换行、偏移、行号），使后续声明被语法正确解析。要点：
+
+- **装饰行判定**：`@` 指令整行；函数式宏调用 `IDENT(...)` 其后本行仅余空白/行注释；对象式宏 `IDENT` 独占一行。连续多个装饰行一并置空（否则剩余调用仍会粘连）。
+- **装饰行紧跟访问说明符**（如 Qt `Q_OBJECT\npublic:`）：若不置空，tree-sitter 会把宏当成类型、`public` 当字段名、`: void f()` 当位域——方法丢失且产生以 `public/private/protected` 命名的幻影字段。置空装饰行后 `public:` 恢复为访问说明符、成员声明正确归属。
+- **装饰行紧跟析构/运算符声明器**：`~` 析构函数（`MACRO\n~D();`）若不置空会整条丢失；`operator`/转换运算符（`MACRO\noperator bool() const;`）若不置空会把 `operator` 吞进 ERROR、名称退化为 `bool`。二者均纳入触发（`~` 与 `operator`），置空后恢复为正确的析构/运算符元素。
+- 普通类型名/构造名（`MACRO\nFoo x;`）**不作触发**：tree-sitter 能恢复到正确声明名，且块作用域内裸调用后跟标识符可能是合法的语句式宏，置空反而会丢语句。
+- **以分号收尾的 `IDENT(...);` 不视为装饰行**：它是合法 C++ 声明/表达式语句（类体内构造函数声明 `Widget();`、成员函数声明 `void f();`），分号是硬终止符、不会产生粘连，置空会误清类内声明。
+- **负例保护**：裸调用后跟具体类型/表达式（`foo();\nint x`、`LOG(x)\nreturn`）、调用后同行仍有代码（`DECL(x) int y;`）、`#define` 续行体，均不改动。
+- 从根上消除幻影元素与作用域塌陷，避免在 Collector 上逐关键字打补丁；`namespace` 关键字作函数名的幻影、`class/struct/union/enum…` 关键字作元素名的幻影均由本归一化消除。
 
 ## 6. QN 与解析规则
 

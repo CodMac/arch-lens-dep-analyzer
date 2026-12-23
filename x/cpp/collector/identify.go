@@ -19,14 +19,6 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 	src := *fCtx.SourceBytes()
 	switch node.Kind() {
 	case "function_definition":
-		// 裸函数式宏调用语句紧跟 `namespace X {` 时（如
-		// `Q_LOGGING_CATEGORY(...)\nnamespace Http2 {`），tree-sitter-cpp 会把整段
-		// 误解析成 function_definition：宏名作返回类型、`namespace` 关键字被当成
-		// 函数名、真实命名空间名落进 ERROR。`namespace` 是保留关键字，不可能作
-		// 函数名，故命中即还原为命名空间元素。
-		if nm, ok := misparsedNamespaceName(node, src); ok {
-			return []identified{{elem: newElem(model.Namespace, nm, tmplParams)}}, model.Namespace
-		}
 		// `obj.method() = 0;` / `mutable_size() = 0;` 位于函数体内时，tree-sitter
 		// 会把「调用 + 赋 0」误解析成无体、无返回类型的 function_definition +
 		// pure_virtual_clause（与纯虚声明同形）。真实纯虚声明是类体内的
@@ -148,6 +140,11 @@ func (c *Collector) identifyElements(node coreast.Node, fCtx core.FileContext, t
 		// 匿名 enum（`enum : int { A, B };`）：tree-sitter-cpp 会给出一个文本为空的
 		// type_identifier（非 nil），归一化后为空串。空名不能作为 QN 段，否则产出
 		// `ns::` 与 `ns::::A`。按匿名处理：不产 Enum 元素，枚举常量挂当前容器。
+		// 解析降级的具名前向声明（`enum E;`）同样给出空名，此时名节点之后紧跟
+		// 标识符而非 `:`，从源码文本恢复枚举名。
+		if name == "" {
+			name = recoverTypeNameAfterNode(node.ChildByFieldName("name"), src)
+		}
 		if name == "" {
 			return nil, ""
 		}
@@ -339,64 +336,6 @@ func (c *Collector) collectNestedNamespace(node coreast.Node, fCtx core.FileCont
 		c.collectBasicDefinitions(ch, fCtx, innermost, tmplParams, specArgs, childOcc, depth+1)
 	}
 	return true
-}
-
-// misparsedNamespaceName 识别「裸宏调用语句 + namespace」被 tree-sitter 误解析成
-// function_definition 的形态，返回真实命名空间名。
-//
-// 触发条件：函数名标识符的文本恰为保留关键字 `namespace`（合法函数不可能叫该名）。
-// 名字来源按 AST 形态取：
-//   - 紧随其后的 ERROR 内的首个标识符（`namespace Http2` 的 Http2 落在 ERROR）；
-//   - 紧随其后的 namespace_identifier/identifier；
-//   - 直接就是命名空间体（匿名命名空间）。
-func misparsedNamespaceName(node coreast.Node, src []byte) (string, bool) {
-	kw := -1
-	for i := 0; i < node.NamedChildCount(); i++ {
-		ch := node.NamedChild(i)
-		if ch != nil && ch.Kind() == "identifier" && strings.TrimSpace(ch.Utf8Text(src)) == "namespace" {
-			kw = i
-			break
-		}
-	}
-	if kw < 0 {
-		return "", false
-	}
-	for i := kw + 1; i < node.NamedChildCount(); i++ {
-		ch := node.NamedChild(i)
-		switch ch.Kind() {
-		case "compound_statement", "declaration_list":
-			return "$anon", true
-		case "ERROR":
-			if id := firstIdentifierInSubtree(ch, src); id != "" {
-				return id, true
-			}
-		case "namespace_identifier", "identifier", "nested_namespace_specifier":
-			if t := strings.TrimSpace(ch.Utf8Text(src)); t != "" {
-				return t, true
-			}
-		}
-	}
-	return "$anon", true
-}
-
-// firstIdentifierInSubtree 返回子树中首个文本非空的标识符类节点文本。
-func firstIdentifierInSubtree(node coreast.Node, src []byte) string {
-	if node == nil {
-		return ""
-	}
-	switch node.Kind() {
-	case "identifier", "namespace_identifier", "type_identifier":
-		if t := strings.TrimSpace(node.Utf8Text(src)); t != "" {
-			return t
-		}
-		return ""
-	}
-	for i := 0; i < node.NamedChildCount(); i++ {
-		if t := firstIdentifierInSubtree(node.NamedChild(i), src); t != "" {
-			return t
-		}
-	}
-	return ""
 }
 
 // recoverTypeNameAfterNode 在声明名节点之后从源码文本恢复标识符。

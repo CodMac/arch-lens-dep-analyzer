@@ -92,6 +92,10 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// #pragma 行置空：pragma 出现在函数参数/成员初始化列表中间时会让
 	// tree-sitter 劈裂语法结构（如把构造函数体当成 namespace 结束）。
 	parseContent = preproc.BlankPragmaLines(parseContent)
+	// 裸宏调用/@指令行紧跟声明关键字时，tree-sitter 会把两者粘连误解析
+	// （`namespace()`/`class()` 幻影、类型名进 ERROR）。等长置空装饰行，
+	// 使真实声明被正确解析。对所有 grammar 生效（C 的 struct/enum 同理）。
+	parseContent = normalizeDeclarationDecorators(parseContent)
 	if usesCppGrammar(path) {
 		parseContent = normalizeShiftCalls(parseContent)
 		parseContent = normalizeDestructorTemplateArgs(parseContent)
