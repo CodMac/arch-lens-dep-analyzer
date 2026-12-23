@@ -539,12 +539,23 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 		return "null"
 	case "object_creation_expression", "cast_expression":
 		if t := arg.ChildByFieldName("type"); t != nil {
-			return helper.Clean(t.Utf8Text(src))
+			// 按声明点作用域解析为 QN：`new Model()` 可能同时存在单类型导入的同名外部
+			// 类型与同包同名类型，只返回裸名会让重载消歧把两者视为等价并选中先声明的
+			// 重载（如 this(new Model()) 误回指当前构造器）。
+			raw := helper.Clean(t.Utf8Text(src))
+			if elem := helper.ResolveTypeNameAt(gc, fc, arg, raw); elem != nil {
+				return elem.QualifiedName
+			}
+			return raw
 		}
 		return "unknown"
 	case "array_creation_expression":
 		if t := arg.ChildByFieldName("type"); t != nil {
-			return helper.Clean(t.Utf8Text(src)) + "[]"
+			raw := helper.Clean(t.Utf8Text(src))
+			if elem := helper.ResolveTypeNameAt(gc, fc, arg, raw); elem != nil {
+				return elem.QualifiedName + "[]"
+			}
+			return raw + "[]"
 		}
 		return "unknown"
 	case "identifier":

@@ -153,7 +153,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 - **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 装箱，多级打分选最佳。
 - **继承链回溯**：沿 `extends` / `implements` 向上递归查找目标符号。
 - **上下文感知解析**：按 receiver（`this`/`super`/变量实例）自动切换搜索容器。
-- **统一作用域类型解析**：声明侧（字段/参数/返回/throws/泛型实参及上界）与表达式侧（接收者、cast、new、instanceof、switch 选择器、点分嵌套）共用同一解析顺序——精确 QN → 基本类型 → 文件内短名 → 类型变量上界 → 词法外层类链 + 各层继承成员类型 → 点分嵌套 → 单类型导入（JLS §7.5.1 优先于同包）→ 同包/通配导入/静态导入/全局 QN（`helper.ResolveTypeNameAt` / `ResolveTypeNameScoped`）。因此实现类可直接以简单名引用父类/父接口的嵌套类型，`<T extends Base.Inner>` 的类型变量成员也能落到上界类型。
+- **统一作用域类型解析**：声明侧（字段/参数/返回/throws/泛型实参及上界）与表达式侧（接收者、cast、new、instanceof、switch 选择器、点分嵌套）共用同一解析顺序——精确 QN → 基本类型 → 文件内短名 → 类型变量上界 → 词法外层类链 + 各层继承成员类型 → 点分嵌套 → 单类型导入（JLS §7.5.1 优先于同包）→ 同包/通配导入/静态导入/全局 QN（`helper.ResolveTypeNameAt` / `ResolveTypeNameScoped`）。因此实现类可直接以简单名引用父类/父接口的嵌套类型，`<T extends Base.Inner>` 的类型变量成员也能落到上界类型；调用实参的静态类型推断（`new X()` / `(X) o` / `new X[]`）同样走该入口，避免同名类型导致重载误选。
 - **泛型元素类型传播**：`List<Order>` 链式调用在 `Order` 上解析。
 - **闭包捕获**：Lambda/匿名类对外部变量的捕获（`capture_depth` / `is_effectively_final`）。
 - **流式链调用**：链式调用逐段解析与 Source 定位。
