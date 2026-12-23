@@ -679,7 +679,35 @@ func ResolveAnnotationTarget(gc core.GlobalContext, fc core.FileContext, symbol 
 	if elem, ok := resolveBySingleTypeImport(gc, fc, symbol); ok {
 		return elem
 	}
-	return ResolveTypeStrict(gc, fc, symbol)
+	local := ResolveTypeStrict(gc, fc, symbol)
+	// 通配导入（如 `import lombok.*;`）下的注解：文件内命中可能只是 desugar 按该注解
+	// 合成出来的嵌套类型（典型 `@Builder` -> X.Builder）。合成类型在注解归属时尚不存在，
+	// 不应遮蔽通配导入的外部注解。用合成元素记录的原注解类型名反推 lombok.<symbol>。
+	if local != nil && local.IsFormSugar && local.Extra != nil {
+		if at, _ := local.Extra.Mores[constants.LombokAnnotationType].(string); at != "" && at == symbol &&
+			hasWildcardImportOf(fc, "lombok") {
+			return &model.CodeElement{
+				Name:           symbol,
+				QualifiedName:  "lombok." + symbol,
+				NamespaceQN:    "lombok",
+				Kind:           model.Class,
+				IsFormExternal: true,
+			}
+		}
+	}
+	return local
+}
+
+// hasWildcardImportOf 判断文件是否存在 pkg.* 的通配导入。
+func hasWildcardImportOf(fc core.FileContext, pkg string) bool {
+	for _, imps := range fc.Imports() {
+		for _, imp := range imps {
+			if imp.BoolAttr(constants.ImportAttrIsWildcard) && imp.RawImportPath == pkg+".*" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // resolveBySingleTypeImport 按单类型导入解析 symbol。ok=false 表示该短名没有

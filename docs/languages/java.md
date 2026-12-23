@@ -137,7 +137,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | Lombok `@RequiredArgsConstructor` | `类名(必选字段类型...)`；**无必选字段时生成 `类名()`** | `NoRequiredFields.NoRequiredFields()` |
 | Lombok `@Accessors(chain = true)` | setter 返回宿主类（链式调用） | `public ModelInstance setProvider(String)`，`return_type_with_qn` 指向宿主类 |
 
-**Lombok 注解支持面**（testdata 覆盖）：`@Data` / `@Builder` / `@Slf4j` / `@Getter` / `@Setter` / `@ToString` / `@EqualsAndHashCode` / `@Value` / `@NoArgsConstructor` / `@AllArgsConstructor` / `@RequiredArgsConstructor`（`collector/sugar/lombok/` 下样例）。
+**Lombok 注解支持面**（testdata 覆盖）：`@Data` / `@Builder` / `@Slf4j` / `@Getter` / `@Setter` / `@ToString` / `@EqualsAndHashCode` / `@Value` / `@NoArgsConstructor` / `@AllArgsConstructor` / `@RequiredArgsConstructor`（`collector/sugar/lombok/` 下样例）。注解位置先遵循单类型导入；通配导入（`import lombok.*;`）下若命中的是 desugar 按该注解合成的同名嵌套类型（`@Builder` → `X.Builder`，`IsFormSugar=true`），则按其 `java.lombok.annotation_type` 反推为外部 `lombok.<注解名>`，避免合成类型抢占注解引用。
 
 语义细则：
 

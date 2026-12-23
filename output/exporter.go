@@ -39,6 +39,16 @@ func (e *Exporter) ExportJsonL(elements []*model.CodeElement, rels []*model.Depe
 		return 0, 0, err
 	}
 
+	// 清理上次运行遗留的关系分片：某关系类型本次为 0 条时不会生成对应文件，
+	// 若不清理，重复导入同一 out-dir 会保留旧分片，造成元素/关系与 summary 不一致。
+	if stale, err := filepath.Glob(filepath.Join(e.OutDir, "relation_*.jsonl")); err == nil {
+		for _, p := range stale {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return 0, 0, err
+			}
+		}
+	}
+
 	// 按关系类型分文件（各类型文件互相独立，可并行编码/写盘）。
 	byType := map[model.DependencyType][]*model.DependencyRelation{}
 	for _, r := range rels {
