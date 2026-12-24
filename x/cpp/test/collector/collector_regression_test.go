@@ -53,6 +53,31 @@ func TestCollectorCppBeginEndDeclsParses(t *testing.T) {
 	}
 }
 
+// TestCollectorCppTypedefTokenPasteAliasName 回归：token-paste 类型宏
+// `typedef __tb_typeref__(pool);` 在宏不展开时需由归一化合成别名。别名
+// `tb_pool_ref_t` 不在原文中，Collector/Enricher 必须读到改写后的文本，
+// 不能取到原文里的宏调用片段（`typeref__(poo` / 底层 `__tb`）。
+func TestCollectorCppTypedefTokenPasteAliasName(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/typedef_token_paste")
+
+	assertNoParseError(t, sf)
+	elem := firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Type && def.Element.Name == "tb_pool_ref_t"
+	})
+	if elem == nil {
+		var got []string
+		for _, def := range fc.Definitions() {
+			if def.Element != nil && def.Element.Kind == model.Type {
+				got = append(got, def.Element.Name)
+			}
+		}
+		t.Fatalf("TYPE tb_pool_ref_t not collected; got TYPE names: %v", got)
+	}
+	if u, _ := elem.GetMores()[constants.TypeUnderlying].(string); strings.Contains(u, "__tb") || strings.Contains(u, "typeref") {
+		t.Errorf("underlying type read from original macro text: %q", u)
+	}
+}
+
 // collectFromSourceDir 从 x/cpp/testdata 下的用例目录读取（多）文件，构建跨文件
 // 宏表后解析 mainFile 并收集其定义，复刻引擎 Prepare → ParseFile → CollectDefinitions 路径。
 func collectFromSourceDir(t *testing.T, dir string) (core.FileContext, coreast.SourceFile) {

@@ -259,8 +259,16 @@ func NormalizeMacros(src []byte) []byte {
 // NormalizeMacrosWith 与 NormalizeMacros 相同，额外使用翻译单元宏表与全局宏并集
 // （跨文件预扫产物）识别宏 token。两者均为 nil 时退化为单文件启发式。
 func NormalizeMacrosWith(src []byte, macros, global map[string]MacroInfo) []byte {
-	out, _ := normalizeTypeMacros(src, macros, global)
+	out, _, _ := NormalizeMacrosWithAnns(src, macros, global)
 	return out
+}
+
+// NormalizeMacrosWithAnns 与 NormalizeMacrosWith 相同，并返回归一化记录：
+// 类型注解宏记录与合成标识符（后者在原文中不存在，Collector 需按 span 采用）。
+func NormalizeMacrosWithAnns(src []byte, macros, global map[string]MacroInfo) ([]byte, []MacroAnn, []SyntheticIdent) {
+	p := &normalizePipeline{src: src, macros: macros, global: global}
+	out, anns := p.run()
+	return out, anns, p.synthetic
 }
 
 // typeKeywordLine 判断行首（跳过前导空白）是否为 class/struct/enum/union 关键字。
@@ -350,23 +358,36 @@ func normalizeTypeMacros(src []byte, macros, global map[string]MacroInfo) ([]byt
 // normalizePipeline 是归一化顶层管线对象：持有原始源码、宏表与归一化记录，
 // 按固定阶段顺序推进。阶段顺序即语义，新增阶段只在此处登记。
 type normalizePipeline struct {
-	src    []byte
-	macros map[string]MacroInfo
-	global map[string]MacroInfo
-	anns   []MacroAnn
+	src       []byte
+	macros    map[string]MacroInfo
+	global    map[string]MacroInfo
+	anns      []MacroAnn
+	synthetic []SyntheticIdent
 }
 
 func (p *normalizePipeline) run() ([]byte, []MacroAnn) {
 	// `#define X /* nothing */` 的注释会让 tree-sitter 把后续若干行吞进
 	// preproc_arg（宏体只含注释时尤其明显），连带丢掉下一条声明的返回类型。
 	// 等长置空 #define 行上的注释，使宏体恢复为空。
-	out := normalizeDefineComments(p.src)
+	out := normalizeInlineAsmStatements(p.src)
+	out = blankDirectiveComments(out)
+	out = blankMacroDefineVariadicParams(out)
+	out = normalizeDefineComments(out)
+	out = blankCallingConventionMacros(out, p.macros, p.global)
+	out = blankResolvedAttributeMacros(out, p.macros, p.global)
 	out = p.applyTypeMacros(out)
 	out = normalizeProtoMacros(out)
 	out = normalizeCXKeywords(out)
 	out = normalizeTypeNameFunctionMacros(out)
 	out = normalizeStatementMacros(out, p.macros, p.global)
+	out = blankStatementMacroPrefixes(out, p.macros, p.global)
+	out = blankAttributeMacroBeforeTypeKeyword(out, p.macros, p.global)
+	out = replaceTypeArgMacroCalls(out, p.macros, p.global)
+	out = repairTypedefMacroOnly(out, p.src, p.macros, p.global, func(id SyntheticIdent) {
+		p.synthetic = append(p.synthetic, id)
+	})
 	out = normalizeTestMacros(out, p.src)
+	out = removeDanglingInitializerCommas(out)
 	return out, p.anns
 }
 

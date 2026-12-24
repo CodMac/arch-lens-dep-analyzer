@@ -444,6 +444,20 @@ Collector 另有一处兜底：函数体内的 `obj.method() = 0;` / `mutable_si
 
 宏表构建（`preproc.BuildMacroIndex`）按翻译单元（文件 + 传递 include 闭包）求可见宏，并以项目级并集兜底头文件片段场景。`.inc` 宏片段（如 protobuf `port_def.inc`、`port_undef.inc`）不在语言的扫描扩展名内，但常被头文件 include 并定义属性/可见性宏；构建宏表时会递归收集 root 下的 `.inc` 作为**仅用于宏表**的输入（不参与元素收集），否则 `PROTOBUF_NONNULL` 等宏会被当作标识符劈裂声明语法。项目级并集取「曾定义」并集（忽略 `#undef`）：成对的 `def.inc`/`undef.inc` 在文件末尾撤销宏，按最终状态会漏掉中途使用点；单文件 TU 表仍严格尊重 `#undef`。项目级并集不采纳「含小写字母的函数式宏」（如实现文件内的 `#define swap(a,i,j)`）：它们多是局部辅助宏，套到无关文件会把同名真实方法/调用当成宏调用置空；此类宏只在真实可见的 TU 表内生效，而全大写函数宏（如 `SWAP`/`REQUIRE`）仍进并集兜底头文件片段场景。展开体恰为 `__VA_ARGS__`（允许末尾带 `;`）的透传宏（如 `#define OF_DEPRECATED_MSG(message, ...) __VA_ARGS__`）按具名参数个数丢弃前缀实参、保留可变实参，展开体自带分号时在调用点右括号位等长补 `;`，使被包裹的声明/类恢复正常解析。声明行首的「全大写 `NAME(...)`」需区分类型产出宏与函数名：`)` 之后是 `;`/`{`/`noexcept`/`throw`/`const`/`volatile`/`override`/`final`/`requires`/`->`/`= delete`/引用限定、GCC/MSVC 属性（`__attribute__`/`__declspec`/`alignas`）或展开为函数后缀的对象宏（`API_NOEXCEPT`）时按函数声明处理，保留参数不置空（如 `int32 FPS() noexcept;`、`auto GCD(T,T) noexcept;`）；仅当其后仍有声明符（`vec_of(int) v;`、`TYPE_OF(X) (*fp)(int);`）时才按类型宏只置空实参。
 
+### 5.7.1 平台/编译器扩展形态（`platform_fixups.go`）
+
+tbox、OpenSiv3D 等代码大量使用「未包含系统头 + 平台宏」，这些形态不展开宏就无法解析。统一按「只改宏相关 token、保持字节长度」恢复为等价可解析结构，且不引入项目专用宏名：
+
+- **GNU 命名可变参数宏**：`#define f(x, fmt, arg...)` 的 `arg...` 会让 tree-sitter 在 `...` 处产生 ERROR，整条宏定义异常。`blankMacroDefineVariadicParams` 只置空形参名、保留 `...`，恢复标准可变参数形态。
+- **调用约定宏**：`WSAAPI`/`WINAPI`/`__cdecl` 等未包含头文件时残留在声明符中（`typedef int (WSAAPI* fp)(...)`）。`blankCallingConventionMacros` 按内置集合与宏展开链置空，保留声明符结构。
+- **GNU 扩展内联汇编**：`__asm__ __volatile__("..." : 输出 : 输入 : clobber)` 的冒号操作数被大量判为 ERROR 并吞掉后续语句。`normalizeInlineAsmStatements` 按字符串感知的括号配对整段置空语句位置的汇编；`#define` 体内的 asm 不处理（避免抹掉续行反斜杠）。
+- **语句前缀宏**：`tb_for_all(type, item, c) stmt;` 展开为控制流/声明序列。`blankStatementMacroPrefixes` 仅对展开体含控制流/语句（word-boundary 判定 `for`/`while`/`if`/`switch`/`do`/`else` 或含 `;{}`）的已知函数式宏置空调用、保留后续语句。
+- **类型实参宏**：`tb_va_arg(args, tb_size_t*)`、`nalloc_type(n, struct kevent)` 的实参是类型语法而非表达式。`replaceTypeArgMacroCalls` 在实参含 `const/volatile/struct/union/enum/typename/class` 或 `::`、或整参为「类型名+指针」时等长替换为 `0`。
+- **属性宏与 token-paste 类型宏**：`typedef __tb_pool_data_aligned__ struct` 的属性宏、`typedef __tb_typeref__(pool);` 被整体置空后产生的 `typedef ;` 均报错并丢失元素。`blankResolvedAttributeMacros`（沿宏展开链识别 attribute/aligned/declspec）与 `repairTypedefMacroOnly`（按宏体末尾 `A##P##B` 合成别名，写成 `void A<arg>B`）恢复别名元素。
+- **置空后遗留的逗号**：初始化列表首元素宏被置空后留下 `{,` / `{ ,`，`removeDanglingInitializerCommas` 等长置空多余逗号。
+
+**非空白改写区间必须回读改写文本**：绝大多数归一化只把 token 置为空格，Collector 按 AST 字节区间回原始 `content` 取文本仍能得到真实名字。但 `repairTypedefMacroOnly` 合成出的别名（`tb_pool_ref_t`）在原文中并不存在，原文该区间是 `__tb_typeref__(pool)`；若仍回原文取文本，声明符名会变成 `typeref__(poo`、底层类型变成 `__tb`。因此归一化把「非空白改写区间」上报为 `SyntheticIdent`（`NormalizeMacrosWithAnns`），Parser 在这些区间用归一化文本覆盖 `content` 后再交给 Collector/Enricher，区间外仍是原始源码。区间等长，Location 与字节坐标不变。
+
 ### 5.8 「裸调用 + 换行 + `<<`」歧义归一化（`normalizeShiftCalls`）
 
 tree-sitter C++ grammar 存在一处歧义：语句首的裸调用若换行后才接 `<<`，会被误判为声明，整个调用在 AST 中退化成**零宽 identifier**，调用本身及其内部实参调用全部丢失。典型形态：
@@ -846,6 +860,7 @@ type expr struct {
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
   - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏含跨行实参、函数式宏作类型名、operator/尾随宏等）；`TestNormalizeMacroComments`（宏体内块注释等长置空、保留续行与行结构，宏外注释不受影响）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。
+  - `x/cpp/test/preproc/platform_fixups_test.go`：`TestPlatformSyntaxFixupsMatrix` 穷举平台/编译器扩展形态（命名可变参数、调用约定、内联汇编、语句前缀宏、类型实参宏、属性宏、token-paste 类型宏、前导逗号，含负例）并断言等长与零 ERROR；`TestTypedefTokenPasteSyntheticIdent` 断言合成别名区间上报。`x/cpp/test/collector/collector_regression_test.go` 的 `TestCollectorCppTypedefTokenPasteAliasName` 端到端验证别名与底层类型取自改写文本。
 
 ## 10. 测试命令
 

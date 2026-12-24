@@ -245,8 +245,20 @@ func (c *blankLineCtx) blankTrailingMacroAfterParen() {
 	// 逐个 `)` 尝试：声明符后缀可能不在行尾（`void f() ATTR { g(); }` 的
 	// 最后一个 `)` 属于函数体里的调用），也可能包含多个后缀宏/限定符
 	// （`void f() const & ATTR1 ATTR2;`、`void f() noexcept(...) ATTR {`）。
+	depth := 0
 	for close := 0; close < len(line); close++ {
-		if line[close] != ')' {
+		switch line[close] {
+		case '(':
+			depth++
+			continue
+		case ')':
+			depth--
+		default:
+			continue
+		}
+		// 只有关闭整行最外层括号的 `)` 才可能是声明符结束；嵌套调用
+		// （`MACRO(a, b) & X)` 中 `MACRO(...)` 的 `)`）属于表达式。
+		if depth != 0 {
 			continue
 		}
 		// 顶层赋值号说明 `)` 属于表达式（cast/调用），不是声明符结束。
