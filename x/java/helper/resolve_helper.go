@@ -1154,9 +1154,17 @@ func isSubClassOfRecursive(gc core.GlobalContext, fc core.FileContext, srcQN, su
 	if itfs, ok := mores["java.class.interfaces"].([]string); ok {
 		supers = append(supers, itfs...)
 	}
+	// 接口继承接口（interface I extends J）单独存于 java.interface.interfaces；
+	// 缺此分支时 IsSubClassOf 无法沿接口层级回溯，接口形参的实参可赋值判定失败。
+	if itfs, ok := mores["java.interface.interfaces"].([]string); ok {
+		supers = append(supers, itfs...)
+	}
 
 	for _, parentName := range supers {
-		parents := PreciseResolve(gc, fc, Clean(parentName))
+		// 父类型必须按「声明当前类型所在文件」解析：中间父类可能只在该文件可见
+		// （同包或 import），调用方文件未必 import 它。只用调用方 fc 会在中途
+		// 解析失败，使多级继承判定（NameParam -> StringParam -> MethodParam）断链。
+		parents := ResolveInheritanceParent(gc, fc, entry.Element, Clean(parentName))
 		for _, p := range parents {
 			if isSubClassOfRecursive(gc, fc, p.Element.QualifiedName, superQN, visited) {
 				return true

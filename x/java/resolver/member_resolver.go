@@ -189,6 +189,7 @@ func (mr *MemberResolver) isImplicitEnumMethod(elem *model.CodeElement) bool {
 func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argCount int, inferredTypes []string) *model.CodeElement {
 	var best *model.CodeElement
 	maxScore := -1
+	maxTypeMatches := -1
 
 	for _, entry := range entries {
 		elem := entry.Element
@@ -202,21 +203,25 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 
 		// 1. 参数数量匹配：
 		//    - 数量相等：强匹配
+		//    - 变长参数且实参数 >= 固定部分：可接受（须先于「恰好多 1」判断：
+		//      `f(Param...)` 以 0 个实参调用时 definedCount==argCount+1，但它比
+		//      「多声明一个参数」的普通重载更适用）
 		//    - 恰好多 1：弱匹配（可能是缺省/近似）
-		//    - 变长参数且实参数 >= 固定部分：可接受
 		//    - 实参过多且非变长：不适用，跳过（避免单参重载抢走变长调用）。
 		switch {
 		case definedCount == argCount:
 			currentScore += 100
-		case definedCount == argCount+1:
-			currentScore += 50
 		case isVarargs && argCount >= definedCount-1:
 			currentScore += 60
+		case definedCount == argCount+1:
+			currentScore += 50
 		default:
 			continue
 		}
 
-		// 2. 类型精确匹配。
+		// 2. 类型精确匹配。typeMatches 作为同分时的决胜：同名重载中
+		// 「形参个数恰好但类型全不匹配」不应优于「变长/近似的类型可赋值」候选。
+		typeMatches := 0
 		for i := 0; i < argCount && i < definedCount; i++ {
 			if inferredTypes == nil || i >= len(inferredTypes) {
 				break
@@ -236,15 +241,19 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 			}
 			if definedType == inferred || strings.HasSuffix(definedType, "."+inferred) {
 				currentScore += 50
+				typeMatches++
 			} else if mr.isAssignable(definedType, inferred) {
 				currentScore += 40
+				typeMatches++
 			} else if mr.isBoxingMatch(definedType, inferred) {
 				currentScore += 30
+				typeMatches++
 			}
 		}
 
-		if currentScore > maxScore {
+		if currentScore > maxScore || (currentScore == maxScore && typeMatches > maxTypeMatches) {
 			maxScore = currentScore
+			maxTypeMatches = typeMatches
 			best = elem
 		}
 	}
