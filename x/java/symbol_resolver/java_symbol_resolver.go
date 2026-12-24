@@ -113,7 +113,8 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 		receiverVar := r.ResolveVar(gc, fc, node, "", receiver)
 		if receiverVar != nil && receiverVar.Extra != nil {
 			if typeQN, ok := receiverVar.Extra.Mores[constants.VariableTypeWithQN].(string); ok {
-				if entries := helper.PreciseResolve(gc, fc, typeQN); len(entries) > 0 {
+				// 数组声明的 QN 保留 `[]`（重载签名需要），成员解析按元素类型进行。
+				if entries := helper.PreciseResolve(gc, fc, helper.Clean(typeQN)); len(entries) > 0 {
 					receiverType := entries[0].Element
 					if receiverType.Kind == model.Class || receiverType.Kind == model.Interface || receiverType.Kind == model.AnonymousClass {
 						return r.resolveInScopeHierarchy(gc, fc, receiverType.QualifiedName, symbol, false, receiverVar)
@@ -550,11 +551,13 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 			// 按声明点作用域解析为 QN：`new Model()` 可能同时存在单类型导入的同名外部
 			// 类型与同包同名类型，只返回裸名会让重载消歧把两者视为等价并选中先声明的
 			// 重载（如 this(new Model()) 误回指当前构造器）。
-			raw := helper.Clean(t.Utf8Text(src))
+			// cast 可能是数组类型 `(byte[]) x`，数组维度参与重载签名，需保留。
+			base, arraySuffix := helper.SplitArraySuffix(t.Utf8Text(src))
+			raw := helper.Clean(base)
 			if elem := helper.ResolveTypeNameAt(gc, fc, arg, raw); elem != nil {
-				return elem.QualifiedName
+				return elem.QualifiedName + arraySuffix
 			}
-			return raw
+			return raw + arraySuffix
 		}
 		return "unknown"
 	case "array_creation_expression":
@@ -596,13 +599,13 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 func (r *SymbolResolver) inferTypeFromVar(gc core.GlobalContext, fc core.FileContext, node coreast.Node, symbol string) string {
 	if varElem := r.ResolveVar(gc, fc, node, "", symbol); varElem != nil && varElem.Extra != nil {
 		if t, ok := varElem.Extra.Mores[constants.VariableTypeWithQN].(string); ok && t != "" {
-			return helper.Clean(t)
+			return helper.CleanPreserveArray(t)
 		}
 		if t, ok := varElem.Extra.Mores[constants.VariableRawType].(string); ok && t != "" {
-			return helper.Clean(t)
+			return helper.CleanPreserveArray(t)
 		}
 		if t, ok := varElem.Extra.Mores[constants.FieldRawType].(string); ok && t != "" {
-			return helper.Clean(t)
+			return helper.CleanPreserveArray(t)
 		}
 	}
 	return ""
@@ -626,7 +629,7 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
 				if field := r.resolveInScopeHierarchy(gc, fc, recv.QualifiedName, fieldName, true, recv); field != nil && field.Extra != nil {
 					if t, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && t != "" {
-						return helper.Clean(t)
+						return helper.CleanPreserveArray(t)
 					}
 				}
 			}
@@ -640,7 +643,7 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
 				if field := r.resolveInScopeHierarchy(gc, fc, recv.QualifiedName, fieldName, false, recv); field != nil && field.Extra != nil {
 					if ft, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && ft != "" {
-						return helper.Clean(ft)
+						return helper.CleanPreserveArray(ft)
 					}
 				}
 			}
@@ -687,7 +690,7 @@ func (r *SymbolResolver) inferTypeFromMethodCall(gc core.GlobalContext, fc core.
 	if retQN == "" || retQN == "void" {
 		return ""
 	}
-	return helper.Clean(retQN)
+	return helper.CleanPreserveArray(retQN)
 }
 
 // findInvocationNode 向上查找调用节点。

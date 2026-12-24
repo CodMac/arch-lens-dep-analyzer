@@ -221,7 +221,7 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 			if inferredTypes == nil || i >= len(inferredTypes) {
 				break
 			}
-			definedType := helper.Clean(params[i])
+			definedType := helper.CleanPreserveArray(params[i])
 			inferred := inferredTypes[i]
 			if inferred == "unknown" || inferred == "null" {
 				currentScore += 10

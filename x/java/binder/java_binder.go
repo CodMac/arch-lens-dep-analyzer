@@ -91,24 +91,32 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, rawTy
 // 例：Config.Builder 内方法返回 Builder -> Config.Builder；Config.builder() 返回 Builder
 // -> Config.Builder；BuilderComprehensive.builder() 返回 Builder -> BuilderComprehensive.Builder。
 func (b *Binder) resolveToQNScoped(gc core.GlobalContext, fCtx core.FileContext, ownerQN, rawType string) string {
-	if b.resolver.IsPrimitive(rawType) {
-		return rawType
-	}
 	rawType = strings.TrimSpace(rawType)
 	if rawType == "" {
 		return ""
 	}
 
+	// 数组维度是重载签名的一部分（`put(byte)` vs `put(byte[])`）：先拆出后缀，
+	// 仅对基类型做作用域解析，解析成功后回拼，避免 Clean 链把 `[]` 吃掉。
+	base, arraySuffix := helper.SplitArraySuffix(rawType)
+	if base == "" {
+		return rawType
+	}
+
+	if b.resolver.IsPrimitive(base) {
+		return base + arraySuffix
+	}
+
 	// 类型参数（如 <ACCESS extends ...> 的 ACCESS）不是真实类型依赖：
 	// 保留原始文本，避免被同名的枚举常量/字段/类遮蔽（R3）。
-	if helper.IsDeclaredTypeParameter(gc, fCtx, ownerQN, rawType) {
-		return rawType
+	if helper.IsDeclaredTypeParameter(gc, fCtx, ownerQN, base) {
+		return base + arraySuffix
 	}
 
 	// 统一作用域解析：词法嵌套链 + 各层继承成员类型（单类型导入优先），
 	// 未命中再走同包/通配/静态导入/全局 QN。
-	if ele := helper.ResolveTypeNameScoped(gc, fCtx, ownerQN, rawType); ele != nil {
-		return ele.QualifiedName
+	if ele := helper.ResolveTypeNameScoped(gc, fCtx, ownerQN, base); ele != nil {
+		return ele.QualifiedName + arraySuffix
 	}
 	return rawType // 泛型变量/通配符等非类型：保留原始文本，QN 绑定失败不致命
 }

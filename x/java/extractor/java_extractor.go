@@ -539,6 +539,13 @@ func (e *Extractor) mapAction(capName string, node coreast.Node, fCtx core.FileC
 		return []ActionTarget{{RelType: model.Assign, TargetNode: node, ContextNode: ctxNode, Target: e.resolver.ResolveAction(gc, fCtx, node, model.Assign)}}
 
 	case "id_atom":
+		// 注解实参的「元素名」不是值引用：`@A(name = value)` 中 name 是注解成员
+		// 名（element_value_pair 的 name 字段），只有 value 才是被引用的符号。
+		// 若把 name 当 id_atom 解析，会按词法作用域命中同名字段而产出虚假 USE
+		// （如 @MagicConstant(flags = {...}) 命中本类字段 flags，形成自环 USE）。
+		if isAnnotationElementName(node) {
+			return nil
+		}
 		// 上下文白名单必须覆盖裸标识符可能出现的全部语句/声明位置。
 		// FindNearestKind 遇到第一个 *_statement 或 class_body 即停止，因此漏列一种
 		// 语句形态会让该形态下的变量/字段引用被静默丢弃（如字段初始化器、throw 实参、
@@ -620,6 +627,24 @@ func (e *Extractor) mapAction(capName string, node coreast.Node, fCtx core.FileC
 //     field_access 等复杂 object 不会被 (method_reference (identifier) @ref_target) 捕获）；
 //   - 该 identifier 不是 method_reference 的 name：name 是 :: 之后的第一个具名子节点；
 //   - 排除构造引用 A::new（其 name 是未命名 token "new"，object 即构造器目标，须保留）。
+//
+// isAnnotationElementName 判断 identifier 是否为注解实参的元素名：
+// `@A(name = value)` 中 name 是 element_value_pair 的键，不是值引用。
+// tree-sitter-java 的 element_value_pair 键字段名随 grammar 版本可能是
+// name/key，两者都尝试；再回退到「第一个具名子节点」。
+func isAnnotationElementName(node coreast.Node) bool {
+	p := node.Parent()
+	if p == nil || p.Kind() != "element_value_pair" {
+		return false
+	}
+	for _, field := range []string{"name", "key"} {
+		if n := p.ChildByFieldName(field); n != nil {
+			return n.Equal(node)
+		}
+	}
+	return p.NamedChildCount() > 0 && p.NamedChild(0).Equal(node)
+}
+
 func isMethodRefObjectIdent(node coreast.Node) bool {
 	p := node.Parent()
 	if p == nil || p.Kind() != "method_reference" {

@@ -283,6 +283,44 @@ func Clean(s string) string {
 	return strings.TrimSpace(strings.TrimRight(s, "> ,[]"))
 }
 
+// SplitArraySuffix 拆出类型文本尾部的数组维度后缀，返回基类型与规范化的 `[]` 串。
+// 数组维度是 Java 重载签名的一部分（`put(byte)` 与 `put(byte[])` 是不同方法），
+// 任何用于重载消歧/类型比较的清洗都必须保留它。
+//
+//	byte[]              -> byte, []
+//	String [][]         -> String, [][]
+//	List<String>[]      -> List<String>, []
+//	byte @Nullable []   -> 交给 StripTypeUseAnnotations 先行处理
+func SplitArraySuffix(s string) (base, suffix string) {
+	s = strings.TrimSpace(s)
+	for {
+		t := strings.TrimRight(s, " ")
+		if !strings.HasSuffix(t, "]") {
+			break
+		}
+		i := strings.LastIndex(t, "[")
+		if i < 0 || strings.TrimSpace(t[i+1:len(t)-1]) != "" {
+			break
+		}
+		suffix = "[]" + suffix
+		s = strings.TrimSpace(t[:i])
+	}
+	return s, suffix
+}
+
+// CleanPreserveArray 与 Clean 相同，但保留数组维度与变长 `...` 语义：
+// 变长 `...` 归一为元素类型（重载比较时按元素类型计），数组维度原样保留。
+//
+//	byte[]           -> byte[]
+//	String [][]      -> String[][]
+//	java.lang.Object... -> java.lang.Object
+func CleanPreserveArray(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(s, "...")
+	base, suffix := SplitArraySuffix(s)
+	return Clean(base) + suffix
+}
+
 // IsPrimitiveType 判断是否为 Java 基本类型。
 func IsPrimitiveType(t string) bool {
 	pt := []string{"int", "long", "double", "float", "boolean", "char", "byte", "short", "void"}

@@ -81,7 +81,8 @@ func (e *CallEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 				if varEle != nil && varEle.Extra != nil {
 					// 优先使用带 QN 的类型
 					if typeQN, ok := varEle.Extra.Mores[constants.VariableTypeWithQN].(string); ok {
-						rel.Mores[constants.RelCallReceiverType] = typeQN
+						// 声明类型 QN 对数组保留 `[]`（重载签名需要），receiver 类型按元素类型记录。
+						rel.Mores[constants.RelCallReceiverType] = helper.Clean(typeQN)
 					}
 
 					// 如果没有 QN，尝试从原始类型解析为 QN
