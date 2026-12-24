@@ -669,6 +669,10 @@ func TestCollectorS6SyntacticSugar(t *testing.T) {
 	AssertDef(t, gc, "com.example.sugar.User.id", model.Field)
 	AssertMores(t, gc, "com.example.sugar.User.id", constants.FieldIsRecordComponent, true)
 	AssertMores(t, gc, "com.example.sugar.User.id", constants.FieldIsFinal, true)
+	// Record 组件是实例字段：static/constant 标准键必须显式写 false，
+	// 与 FieldEnricher 对普通字段的产出对齐（否则按 Kind+键消费方误判缺失）。
+	AssertMores(t, gc, "com.example.sugar.User.id", constants.FieldIsStatic, false)
+	AssertMores(t, gc, "com.example.sugar.User.id", constants.FieldIsConstant, false)
 	AssertMores(t, gc, "com.example.sugar.User.id", constants.FieldRawType, "Long")
 	AssertMores(t, gc, "com.example.sugar.User.id", constants.VariableRawType, "Long")
 	// 组件字段保留 variable 语义（is_param=true，来源为 record 形参）

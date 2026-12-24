@@ -249,6 +249,13 @@ func (fc *FileContext) containerIndex() *containerIndex {
 // InvalidateContainerIndex 在定义集变化后使索引失效。
 func (fc *FileContext) InvalidateContainerIndex() { fc.containerIdx = nil }
 
+// RebuildIndex 重建定义索引，并使容器区间索引失效。
+// 收集后期就地改写 QN/Kind 后必须调用，保证文件内查找与 Definitions() 一致。
+func (fc *FileContext) RebuildIndex() {
+	fc.BaseFileContext.RebuildIndex()
+	fc.InvalidateContainerIndex()
+}
+
 // AddDefinition 注册定义并使容器索引失效。
 func (fc *FileContext) AddDefinition(def *core.DefinitionEntry) {
 	fc.BaseFileContext.AddDefinition(def)

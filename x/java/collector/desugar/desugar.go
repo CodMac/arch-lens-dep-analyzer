@@ -145,6 +145,11 @@ func (c *DeSugar) DesugarRecordMembers(elem *model.CodeElement, node coreast.Nod
 					// 保留 variable 键不删（extractor/rel 双键查询兼容），仅补字段标准键。
 					d.Element.Extra.Mores[constants.FieldIsRecordComponent] = true
 					d.Element.Extra.Mores[constants.FieldIsFinal] = true
+					// 其余字段标准键与 FieldEnricher 对齐：Record 组件是实例字段，
+					// 既非 static 也非编译期常量。缺失会让按 Kind+键 消费的探针/下游
+					// 把组件字段误判为「元数据不完整」。
+					d.Element.Extra.Mores[constants.FieldIsStatic] = false
+					d.Element.Extra.Mores[constants.FieldIsConstant] = false
 					if _, ok := d.Element.Extra.Mores[constants.FieldRawType]; !ok {
 						d.Element.Extra.Mores[constants.FieldRawType] = comp.vType
 					}

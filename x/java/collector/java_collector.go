@@ -71,6 +71,12 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	// Step 5: 语法糖处理 (Records, Enums, Constructors, Lombok)
 	c.applySyntacticSugar(fCtx)
 
+	// Step 5.5: 重建文件索引。
+	// refineVariableScopes 会把变量重挂到 block 并改写 QN，desugar 会把 Record
+	// 组件就地改写 Variable→Field；若不重建索引，文件内查找仍按旧 QN/Kind，
+	// 未命中会回退全局主索引——跨文件同 QN（多模块同名类）时解析到别的文件。
+	fCtx.RebuildIndex()
+
 	// Step 6: 展示层字段（NamespaceQN / EnclosingQN / TypeQN）
 	c.fillDisplayFields(fCtx)
 

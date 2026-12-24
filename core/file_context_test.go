@@ -86,3 +86,39 @@ func TestFileContextReturnsCopies(t *testing.T) {
 		t.Fatal("FindByShortName should return a copy")
 	}
 }
+
+// TestFileContextRebuildIndexAfterMutation 就地改写 QN/Kind 后，文件索引必须
+// 与 Definitions() 一致：旧键不可再命中，新 QN/Kind/短名均可命中。
+//
+// 触发场景：Java 变量作用域重挂改写 QN（foreach/catch/try 变量）、Record 组件
+// Variable→Field。不重建索引会让文件内查找按旧键未命中而回退全局主索引，
+// 跨文件同 QN 时解析到别的文件。
+func TestFileContextRebuildIndexAfterMutation(t *testing.T) {
+	fc := NewBaseFileContext("a.java", nil, nil)
+	entry := def("A.run().v", "a.java", model.Variable)
+	entry.Element.Name = "v"
+	fc.AddDefinition(entry)
+
+	entry.Element.QualifiedName = "A.run().block$1.v"
+	entry.Element.Kind = model.Field
+	entry.ParentQN = "A.run().block$1"
+
+	if _, ok := fc.FindByQualifiedName("A.run().block$1.v"); ok {
+		t.Fatal("未重建索引前不应命中新 QN")
+	}
+	fc.RebuildIndex()
+
+	got, ok := fc.FindByQualifiedName("A.run().block$1.v")
+	if !ok || got.Element.Kind != model.Field {
+		t.Fatalf("重建后应命中新 QN+Kind，got %v ok=%v", got, ok)
+	}
+	if _, ok := fc.FindByQualifiedName("A.run().v"); ok {
+		t.Fatal("重建后旧 QN 不应命中")
+	}
+	if _, ok := fc.FindByKind(model.Field); !ok {
+		t.Fatal("重建后 FindByKind(Field) 应命中")
+	}
+	if defs, ok := fc.FindByShortName("v"); !ok || len(defs) != 1 {
+		t.Fatalf("重建后短名索引应保留，got %v ok=%v", defs, ok)
+	}
+}
