@@ -370,6 +370,10 @@ func (p *normalizePipeline) run() ([]byte, []MacroAnn) {
 	// preproc_arg（宏体只含注释时尤其明显），连带丢掉下一条声明的返回类型。
 	// 等长置空 #define 行上的注释，使宏体恢复为空。
 	out := normalizeInlineAsmStatements(p.src)
+	out = normalizeEmscriptenMacros(out, p.src, func(id SyntheticIdent) {
+		p.synthetic = append(p.synthetic, id)
+	})
+	out = blankBuiltinAnnotations(out)
 	out = blankDirectiveComments(out)
 	out = blankMacroDefineVariadicParams(out)
 	out = normalizeDefineComments(out)

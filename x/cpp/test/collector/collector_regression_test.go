@@ -78,6 +78,59 @@ func TestCollectorCppTypedefTokenPasteAliasName(t *testing.T) {
 	}
 }
 
+// TestCollectorCppSalAnnotationsWinMain 回归：Windows SAL 标注宏（_In_/_In_opt_）
+// 未包含 sal.h 时不得把 WinMain 声明解析成一串变量。
+func TestCollectorCppSalAnnotationsWinMain(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/sal_winmain")
+
+	assertNoParseError(t, sf)
+	fn := firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Function && def.Element.QualifiedName == "_tWinMain(HINSTANCE,HINSTANCE,LPTSTR,int)"
+	})
+	if fn == nil {
+		var got []string
+		for _, def := range fc.Definitions() {
+			got = append(got, def.Element.QualifiedName)
+		}
+		t.Fatalf("FUNCTION _tWinMain not collected; got: %v", got)
+	}
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Variable && (def.Element.Name == "int" || def.Element.Name == "_tWinMain")
+	}) != nil {
+		t.Errorf("SAL-annotated WinMain leaked phantom VARIABLE")
+	}
+}
+
+// TestCollectorCppEmscriptenJsMacros 回归：EM_JS 应展开为函数定义（含正确形参类型），
+// EM_ASM* 应替换为 0 且不产生幻影变量。
+func TestCollectorCppEmscriptenJsMacros(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/emscripten_js")
+
+	assertNoParseError(t, sf)
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Function && def.Element.QualifiedName == "canvas_create(int,int,double)"
+	}) == nil {
+		t.Errorf("EM_JS canvas_create(int,int,double) not collected as FUNCTION")
+	}
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Function && def.Element.QualifiedName == "canvas_free(int)"
+	}) == nil {
+		t.Errorf("EM_JS canvas_free(int) not collected as FUNCTION")
+	}
+	for _, phantom := range []string{"surface", "surfaces", "Module"} {
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.QualifiedName == phantom
+		}) != nil {
+			t.Errorf("EM_JS JS body leaked phantom VARIABLE %q", phantom)
+		}
+	}
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Function && def.Element.QualifiedName == "app::use()"
+	}) == nil {
+		t.Errorf("code after EM_JS macros lost: app::use not collected")
+	}
+}
+
 // collectFromSourceDir 从 x/cpp/testdata 下的用例目录读取（多）文件，构建跨文件
 // 宏表后解析 mainFile 并收集其定义，复刻引擎 Prepare → ParseFile → CollectDefinitions 路径。
 func collectFromSourceDir(t *testing.T, dir string) (core.FileContext, coreast.SourceFile) {

@@ -455,6 +455,9 @@ tbox、OpenSiv3D 等代码大量使用「未包含系统头 + 平台宏」，这
 - **类型实参宏**：`tb_va_arg(args, tb_size_t*)`、`nalloc_type(n, struct kevent)` 的实参是类型语法而非表达式。`replaceTypeArgMacroCalls` 在实参含 `const/volatile/struct/union/enum/typename/class` 或 `::`、或整参为「类型名+指针」时等长替换为 `0`。
 - **属性宏与 token-paste 类型宏**：`typedef __tb_pool_data_aligned__ struct` 的属性宏、`typedef __tb_typeref__(pool);` 被整体置空后产生的 `typedef ;` 均报错并丢失元素。`blankResolvedAttributeMacros`（沿宏展开链识别 attribute/aligned/declspec）与 `repairTypedefMacroOnly`（按宏体末尾 `A##P##B` 合成别名，写成 `void A<arg>B`）恢复别名元素。
 - **置空后遗留的逗号**：初始化列表首元素宏被置空后留下 `{,` / `{ ,`，`removeDanglingInitializerCommas` 等长置空多余逗号。
+- **Windows SAL 标注宏**：`_In_`/`_In_opt_`/`_Out_`/`_Ret_` 等未包含 `sal.h` 时残留在形参中，会把 WinMain 等声明解析成变量序列或劈裂语法。`blankBuiltinAnnotations` 按内置 SAL 集合（对象式直接置空、函数式 `_In_reads_(n)`/`_Out_writes_(n)` 连同实参置空）处理；同时覆盖 `EMSCRIPTEN_KEEPALIVE` 等导出属性。
+- **Emscripten JS 内嵌宏**：`EM_JS(ret, name, (params), { js })` 展开为函数定义，未展开时整段连同 JS 体的 `(){};`/运算符被解析成大量 ERROR 与幻影变量。`normalizeEmscriptenMacros` 解析前三个实参改写为 `ret name (params) { }`（其余补空格、保留换行），并置空调用末尾 `;`（`void f(){};` 会被 tree-sitter 折叠成 declaration）；合成区间上报 `SyntheticIdent`，使 Collector 取到正确函数名与形参类型。`EM_ASM*` 整体替换为 `0`。
+- **编译器内建变参/类型实参宏**：`va_arg(ap, TYPE)` 第二实参是类型语法，tree-sitter-cpp 判为 ERROR——仅把类型实参替换为 `0`，保留第一实参的 USE；`__builtin_types_compatible_p(int, float)`、`__builtin_offsetof(struct S, x)` 整段实参是类型语法，整调用替换为 `0`。
 
 **非空白改写区间必须回读改写文本**：绝大多数归一化只把 token 置为空格，Collector 按 AST 字节区间回原始 `content` 取文本仍能得到真实名字。但 `repairTypedefMacroOnly` 合成出的别名（`tb_pool_ref_t`）在原文中并不存在，原文该区间是 `__tb_typeref__(pool)`；若仍回原文取文本，声明符名会变成 `typeref__(poo`、底层类型变成 `__tb`。因此归一化把「非空白改写区间」上报为 `SyntheticIdent`（`NormalizeMacrosWithAnns`），Parser 在这些区间用归一化文本覆盖 `content` 后再交给 Collector/Enricher，区间外仍是原始源码。区间等长，Location 与字节坐标不变。
 
@@ -860,7 +863,7 @@ type expr struct {
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
   - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏含跨行实参、函数式宏作类型名、operator/尾随宏等）；`TestNormalizeMacroComments`（宏体内块注释等长置空、保留续行与行结构，宏外注释不受影响）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。
-  - `x/cpp/test/preproc/platform_fixups_test.go`：`TestPlatformSyntaxFixupsMatrix` 穷举平台/编译器扩展形态（命名可变参数、调用约定、内联汇编、语句前缀宏、类型实参宏、属性宏、token-paste 类型宏、前导逗号，含负例）并断言等长与零 ERROR；`TestTypedefTokenPasteSyntheticIdent` 断言合成别名区间上报。`x/cpp/test/collector/collector_regression_test.go` 的 `TestCollectorCppTypedefTokenPasteAliasName` 端到端验证别名与底层类型取自改写文本。
+  - `x/cpp/test/preproc/platform_fixups_test.go`：`TestPlatformSyntaxFixupsMatrix` 穷举平台/编译器扩展形态（命名可变参数、调用约定、内联汇编、语句前缀宏、类型实参宏、属性宏、token-paste 类型宏、前导逗号、Windows SAL 标注、Emscripten `EM_JS`/`EM_ASM*`、`va_arg`，含负例）并断言等长与零 ERROR；`TestTypedefTokenPasteSyntheticIdent` 断言合成别名区间上报。`x/cpp/test/collector/collector_regression_test.go` 的 `TestCollectorCppTypedefTokenPasteAliasName`、`TestCollectorCppSalAnnotationsWinMain`、`TestCollectorCppEmscriptenJsMacros` 端到端验证元素名、底层类型与幻影变量。
 
 ## 10. 测试命令
 

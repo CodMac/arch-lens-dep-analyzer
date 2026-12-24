@@ -148,6 +148,71 @@ func TestPlatformSyntaxFixupsMatrix(t *testing.T) {
 			macros:  map[string]preproc.MacroInfo{"ITEM": fn("ITEM", "{ #name, x }")},
 			present: []string{"ITEM(b)"},
 		},
+		{
+			name:    "SAL对象标注-函数声明",
+			src:     "int APIENTRY _tWinMain(_In_ HINSTANCE a, _In_opt_ HINSTANCE b, _In_ LPTSTR c, _In_ int d) { return 0; }\n",
+			absent:  []string{"_In_", "_In_opt_"},
+			present: []string{"_tWinMain(", "HINSTANCE a", "LPTSTR c", "int d"},
+		},
+		{
+			name:    "SAL函数标注-带实参",
+			src:     "void f(_In_reads_(n) const char* p, _Out_writes_(n) char* q, int n);\n",
+			absent:  []string{"_In_reads_", "_Out_writes_"},
+			present: []string{"const char* p", "char* q", "int n"},
+		},
+		{
+			name:    "Emscripten-KEEPALIVE属性",
+			src:     "extern \"C\" EMSCRIPTEN_KEEPALIVE void f(const char* t) { (void)t; }\n",
+			absent:  []string{"EMSCRIPTEN_KEEPALIVE"},
+			present: []string{"extern \"C\"", "void f(const char* t)"},
+		},
+		{
+			name:    "Emscripten-EM_JS单行",
+			src:     "EM_JS(void, canvas_free, (int id), { Module.wui.free(id); });\n",
+			absent:  []string{"Module.wui", "EM_JS"},
+			present: []string{"void canvas_free (int id) { }"},
+		},
+		{
+			name:    "Emscripten-EM_JS多行",
+			src:     "EM_JS(int, canvas_create, (int w, int h), {\n    return Module.wui.surface(w, h);\n});\nnamespace n { int g(); }\n",
+			absent:  []string{"EM_JS", "Module.wui"},
+			present: []string{"int canvas_create (int w, int h) { }", "namespace n"},
+		},
+		{
+			name:    "Emscripten-EM_ASM语句",
+			src:     "void f(void) {\n    EM_ASM({ Module.t = true; });\n}\n",
+			absent:  []string{"EM_ASM", "Module.t"},
+			present: []string{"0"},
+		},
+		{
+			name:    "Emscripten-EM_ASM_INT表达式",
+			src:     "int f(void) {\n    return EM_ASM_INT({ return 1 === 1; });\n}\n",
+			absent:  []string{"EM_ASM_INT", "==="},
+			present: []string{"return 0"},
+		},
+		{
+			name:    "内建变参宏-va_arg类型实参",
+			src:     "void f(void) {\n    out |= va_arg(valist, int32_t);\n}\n",
+			absent:  []string{"int32_t"},
+			present: []string{"va_arg(valist, 0"},
+		},
+		{
+			name:    "负值-普通函数va_arg名保留",
+			src:     "void f(void) {\n    my_va_arg(valist, x);\n}\n",
+			present: []string{"my_va_arg(valist, x)"},
+		},
+		{
+			name:    "内建类型实参宏-types_compatible_p",
+			src:     "int f(void) {\n    return __builtin_types_compatible_p(int, float);\n}\n",
+			absent:  []string{"__builtin_types_compatible_p", "float"},
+			present: []string{"return 0"},
+		},
+		{
+			name:    "内建offsetof",
+			src:     "int f(void) {\n    return __builtin_offsetof(struct S, x);\n}\n",
+			absent:  []string{"__builtin_offsetof"},
+			present: []string{"return 0"},
+		},
 	}
 
 	for _, c := range cases {

@@ -28,6 +28,227 @@ var callingConventionMacros = map[string]bool{
 	"_fastcall": true,
 }
 
+// builtinAnnotationMacros 是「编译器/平台内置、未包含在项目头文件中」的属性宏。
+// 它们不是 C/C++ 关键字，未展开时残留在声明/形参中会劈裂语法（如 Windows SAL：
+// `int APIENTRY _tWinMain(_In_ HINSTANCE, ...)` 被解析成一串变量）。置空后
+// 声明恢复为 normal 形态。对象式直接置空，函数式连同平衡实参一起置空。
+var builtinAnnotationMacros = map[string]bool{
+	// Windows SAL（对象式标注）
+	"_In_": true, "_Out_": true, "_Inout_": true,
+	"_In_opt_": true, "_Out_opt_": true, "_Inout_opt_": true,
+	"_In_z_": true, "_Out_z_": true, "_Inout_z_": true,
+	"_In_opt_z_": true, "_Out_opt_z_": true,
+	"_Ret_": true, "_Ret_maybenull_": true, "_Ret_notnull_": true, "_Ret_z_": true,
+	"_Ret_maybenull_z_": true, "_Ret_null_": true,
+	"_Success_": true, "_Check_return_": true, "_Must_inspect_result_": true,
+	"_Analysis_assume_": true, "_Analysis_noreturn_": true,
+	"_Post_": true, "_Pre_": true, "_When_": true,
+	"_Frees_ptr_": true, "_Frees_ptr_opt_": true,
+	"_Outptr_": true, "_Outptr_opt_": true, "_Outptr_result_maybenull_": true,
+	"_Outptr_result_z_": true, "_Outptr_opt_result_z_": true,
+	"_Deref_out_": true, "_Deref_in_": true, "_Deref_opt_out_": true,
+	"_Field_z_": true, "_Null_terminated_": true, "_Notnull_": true,
+	"_Printf_format_string_": true, "_Scanf_format_string_": true,
+	"_Use_decl_annotations_": true, "_Unchanged_": true,
+	// Emscripten 导出属性
+	"EMSCRIPTEN_KEEPALIVE": true, "EMSCRIPTEN_KEEPALIVE_": true,
+}
+
+// builtinAnnotationFunctionMacros 是函数式标注宏（`_In_reads_(n)`、`_Out_writes_(n)`），
+// 需连同实参一起置空。
+var builtinAnnotationFunctionMacros = map[string]bool{
+	"_In_reads_": true, "_In_reads_opt_": true, "_In_reads_bytes_": true,
+	"_In_reads_bytes_opt_": true, "_In_reads_z_": true,
+	"_Out_writes_": true, "_Out_writes_opt_": true, "_Out_writes_bytes_": true,
+	"_Out_writes_bytes_opt_": true, "_Out_writes_z_": true,
+	"_Out_writes_to_": true, "_Out_writes_to_opt_": true,
+	"_Inout_updates_": true, "_Inout_updates_opt_": true,
+	"_Field_size_": true, "_Field_size_opt_": true, "_Field_size_bytes_": true,
+	"_Satisfies_": true, "_Pre_satisfies_": true, "_Post_satisfies_": true,
+	"_At_": true, "_At_buffer_": true,
+	"_Pre_read_": true, "_Pre_notnull_": true, "_Post_notnull_": true,
+	"_Post_invalid_": true,
+}
+
+// blankBuiltinAnnotations 置空内置属性/标注宏（非预处理行）。
+// 对象式逐 token 置空；函数式按字符串感知括号配对把宏名与实参整体置空。
+func blankBuiltinAnnotations(src []byte) []byte {
+	out := append([]byte(nil), src...)
+	pos := 0
+	inDirective := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		line := src[pos:next]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = next
+			continue
+		}
+		i := 0
+		for i < len(line) {
+			if !isIdentStartByte(line[i]) {
+				i++
+				continue
+			}
+			s := i
+			for i < len(line) && isIdentChar(line[i]) {
+				i++
+			}
+			name := string(line[s:i])
+			if builtinAnnotationFunctionMacros[name] {
+				j := skipInlineSpaceComments(src, pos+i)
+				if j < len(src) && src[j] == '(' {
+					if close := matchParenStringAware(src, j); close >= 0 {
+						blankRange(out, pos+s, close+1)
+						i = close + 1 - pos
+						continue
+					}
+				}
+			}
+			if builtinAnnotationMacros[name] {
+				blankRange(out, pos+s, pos+i)
+			}
+		}
+		pos = next
+	}
+	return out
+}
+
+// normalizeEmscriptenMacros 处理 Emscripten 的 JS 内嵌宏（未包含 emscripten.h）：
+//   - `EM_JS(ret, name, (params), { js body });` 展开后是一个函数定义。这里把它
+//     改写为等价的 `ret name (params) { }`（其余字节补空格），使函数元素与后续
+//     调用关系正常产出；否则整个调用连同 JS 体被解析成大量 ERROR 与幻影变量。
+//   - `EM_ASM*({ js body }, ...)` 展开为表达式/语句，整体替换为 `0`。
+//
+// 改写保持字节长度；合成出的函数名区间通过 onSynth 上报，供 Parser 覆盖解析内容。
+func normalizeEmscriptenMacros(out, src []byte, onSynth func(SyntheticIdent)) []byte {
+	i := 0
+	for i < len(src) {
+		if !isIdentStartByte(src[i]) {
+			i++
+			continue
+		}
+		s := i
+		for i < len(src) && isIdentChar(src[i]) {
+			i++
+		}
+		name := string(src[s:i])
+		if !isEmscriptenMacro(name) {
+			continue
+		}
+		if inDirectiveAt(src, s) {
+			continue
+		}
+		j := skipInlineSpaceComments(src, i)
+		if j >= len(src) || src[j] != '(' {
+			continue
+		}
+		close := matchParenStringAware(src, j)
+		if close < 0 {
+			continue
+		}
+		if name == "EM_JS" || name == "EM_JS_" {
+			if synth, _, fnName := synthesizeEMJS(src, j+1, close); synth != "" {
+				blankRange(out, s, close+1)
+				copy(out[s:], synth)
+				preserveNewlines(out, src, s, close+1, len(synth))
+				if onSynth != nil {
+					// 整个合成区间（返回类型、函数名、形参）都与原文不同位，需整体覆盖，
+					// 否则 Collector 回原文读形参类型会得到错位文本。
+					onSynth(SyntheticIdent{Start: s, End: s + len(synth), Name: fnName})
+				}
+				// 宏调用末尾的 `;` 必须置空：`void f(){};` 会被 tree-sitter 折叠成
+				// declaration（而非 function_definition），导致函数被当成声明。
+				k := close + 1
+				for k < len(out) && (out[k] == ' ' || out[k] == '\t' || out[k] == '\r') {
+					k++
+				}
+				if k < len(out) && out[k] == ';' {
+					out[k] = ' '
+				}
+			}
+		} else {
+			blankRange(out, s, close+1)
+			out[s] = '0'
+			preserveNewlines(out, src, s, close+1, 1)
+		}
+		i = close + 1
+	}
+	return out
+}
+
+// isEmscriptenMacro 判断是否为需要特殊归一化的 Emscripten JS 内嵌宏。
+func isEmscriptenMacro(name string) bool {
+	switch name {
+	case "EM_JS", "EM_JS_", "EM_ASM", "EM_ASM_", "EM_ASM_INT", "EM_ASM_DOUBLE",
+		"EM_ASM_PTR", "EM_ASM_ARGS", "EM_ASM_INT_V", "EM_ASM_DOUBLE_V",
+		"MAIN_THREAD_EM_ASM", "MAIN_THREAD_EM_ASM_INT", "MAIN_THREAD_EM_ASM_DOUBLE":
+		return true
+	}
+	return false
+}
+
+// synthesizeEMJS 从 `EM_JS(...)` 的实参构造等价函数定义文本，返回
+// (合成文本, 函数名相对起点, 函数名)。实参不足或返回值/参数不含标识符时返回空。
+// 合成文本形如 `int canvas_create (int a, int b) { }`，调用方负责补齐空格。
+func synthesizeEMJS(src []byte, argStart, argEnd int) (string, int, string) {
+	args := splitMacroArgsBraceAware(src, argStart, argEnd)
+	if len(args) < 3 {
+		return "", 0, ""
+	}
+	ret := strings.TrimSpace(string(src[args[0][0]:args[0][1]]))
+	fn := strings.TrimSpace(string(src[args[1][0]:args[1][1]]))
+	params := strings.TrimSpace(string(src[args[2][0]:args[2][1]]))
+	if ret == "" || fn == "" || !isIdentOnly(fn) || !strings.HasPrefix(params, "(") {
+		return "", 0, ""
+	}
+	synth := ret + " " + fn + " " + params + " { }"
+	fnStart := len(ret) + 1
+	return synth, fnStart, fn
+}
+
+// splitMacroArgsBraceAware 把 (argStart,argEnd) 区间按顶层逗号切分为实参区间。
+// 与 splitTopLevelArgs 不同，只把 ()[]{} 计为嵌套（<> 可能是 JS 比较符），
+// 并跳过字符串/字符字面量，适配 EM_JS 的 JS 函数体。
+func splitMacroArgsBraceAware(src []byte, argStart, argEnd int) [][2]int {
+	var out [][2]int
+	start := argStart
+	depth := 0
+	for i := argStart; i < argEnd; i++ {
+		switch src[i] {
+		case '"', '\'':
+			i = skipQuoted(src, i) - 1
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				out = append(out, [2]int{start, i})
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, [2]int{start, argEnd})
+	return out
+}
+
+// preserveNewlines 在等长改写后把原区间内的换行还原到合成文本之后的对应位置，
+// 保证行号不变（合成文本本身不含换行）。
+func preserveNewlines(out, src []byte, start, end, synthLen int) {
+	for k := start + synthLen; k < end; k++ {
+		if src[k] == '\n' {
+			out[k] = '\n'
+		}
+	}
+}
+
 // normalizeInlineAsmStatements 置空语句位置的内联汇编整体（含操作数）。
 // tree-sitter-c/cpp 只接受基础 `asm("...")`，GCC 扩展的冒号操作数
 // （`: "=r"(x) : "r"(y) : "cc"`）会级联成大量 ERROR 并吞掉后续语句。
@@ -365,6 +586,40 @@ func replaceTypeArgMacroCalls(src []byte, macros, global map[string]MacroInfo) [
 		if close < 0 {
 			continue
 		}
+		// 编译器内建「类型实参」宏（未在源码定义）：整段实参是类型语法/成员名，
+		// tree-sitter-cpp 会报 ERROR（`__builtin_types_compatible_p(int, float)`、
+		// `__builtin_offsetof(struct S, x)`）。整调用替换为 `0`。
+		if name == "__builtin_types_compatible_p" || name == "__builtin_offsetof" {
+			if !inDirectiveAt(src, s) {
+				blankRange(out, s, close+1)
+				out[s] = '0'
+			}
+			i = close + 1
+			continue
+		}
+		// 编译器内建变参宏（未在源码定义）：`va_arg(ap, TYPE)` 的第二个实参是
+		// 类型，tree-sitter-cpp 会判为 ERROR。只把类型实参替换为 `0`，保留
+		// 第一个实参的 USE。
+		if name == "va_arg" || name == "__builtin_va_arg" {
+			if !inDirectiveAt(src, s) {
+				if comma := lastTopLevelComma(src[j+1 : close]); comma >= 0 {
+					k := j + 1 + comma + 1
+					for k < close && (src[k] == ' ' || src[k] == '\t' || src[k] == '\n' || src[k] == '\r') {
+						k++
+					}
+					blankRange(out, k, close)
+					if k < close {
+						out[k] = '0'
+					}
+				}
+			}
+			i = close + 1
+			continue
+		}
+		m, ok := lookupMacro(macros, global, name)
+		if !ok || m.Kind != MacroFunction {
+			continue
+		}
 		if inDirectiveAt(src, s) || !argsContainTypeSyntax(src[j+1:close]) {
 			continue
 		}
@@ -406,6 +661,27 @@ func isBuiltinTypeName(s string) bool {
 		}
 	}
 	return true
+}
+
+// lastTopLevelComma 返回最外层最后一个逗号相对 args 的下标（无则 -1）。
+func lastTopLevelComma(args []byte) int {
+	depth := 0
+	last := -1
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case '(', '[', '{', '<':
+			depth++
+		case ')', ']', '}', '>':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				last = i
+			}
+		}
+	}
+	return last
 }
 
 func splitTopLevelArgs(args []byte) [][]byte {
