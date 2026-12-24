@@ -255,16 +255,6 @@ func (t *Catalog) isAttributeObject(name string) bool {
 	return t.attributeObject(name, make(map[string]bool))
 }
 
-// isConstexprKeywordMacro 判断对象式宏展开体是否恰为 `constexpr`
-// （如 `#define ITLIB_RAND_DIST_CONSTEXPR constexpr`）。
-func (t *Catalog) isConstexprKeywordMacro(name string) bool {
-	info, ok := t.info[name]
-	if !ok || info.Kind != MacroObject {
-		return false
-	}
-	return strings.TrimSpace(info.Body) == "constexpr"
-}
-
 // isFunctionSuffixMacro 判断对象式宏是否展开为函数声明符后缀关键字/属性
 // （`#define API_NOEXCEPT noexcept`、`#define API_OVERRIDE override`）。
 // 用于 `int f() API_NOEXCEPT;`：区分「函数名 + 后缀宏」与「类型宏 + 声明符」。
@@ -280,18 +270,6 @@ func (t *Catalog) isFunctionSuffixMacro(name string) bool {
 	}
 	return strings.HasPrefix(b, "[[") || strings.HasPrefix(b, "__attribute__") ||
 		strings.HasPrefix(b, "__declspec")
-}
-
-// precededByIfKeyword 判断 from 之前的首个非空白 token 是否为 `if`。
-func precededByIfKeyword(line []byte, from int) bool {
-	p := from - 1
-	for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
-		p--
-	}
-	if p < 1 || line[p] != 'f' || line[p-1] != 'i' {
-		return false
-	}
-	return p-1 == 0 || !isIdentChar(line[p-2])
 }
 
 // attributeObject 递归判定对象式宏的展开体是否为空/纯属性，或仅由另一个

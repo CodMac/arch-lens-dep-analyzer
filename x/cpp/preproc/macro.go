@@ -572,6 +572,7 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	normalizeAnonymousEnumBase(doc.out, doc.src)
 	normalizeSyntaxKeywords(doc.out, doc.src)
 	normalizeConstevalIf(doc.out, doc.src)
+	normalizeControlKeywordMacros(doc.out, doc.src)
 	normalizeClassRequiresClauses(doc.out, doc.src)
 	normalizeTemplateParamSyntax(doc.out, doc.src)
 

@@ -426,6 +426,8 @@ Qt/AUI 惯用法的若干等长归一化：`typeMacroBeforeRe` 允许类名后�
 
 Collector 另有一处兜底：函数体内的 `obj.method() = 0;` / `mutable_size() = 0;` 会被 tree-sitter 解析成无函数体、无返回类型的 `function_definition` + `pure_virtual_clause`（与纯虚声明同形）。真实纯虚声明在类体内是 `field_declaration`，故 Collector 跳过「无 body / 无 type / 含 `pure_virtual_clause`」的 function_definition，避免产出 `outer()::method()` 这类伪函数元素。
 
+`<关键字> <MACRO> (cond)`（对象式宏展开为 `constexpr`、空或属性，如 SaneCppLibraries 的 `SC_LANGUAGE_IF_CONSTEXPR`）：关键字集合为 `if`/`while`/`switch`/`for`/`static_assert`/`catch`/`alignas`——这些位置只允许直接跟 `(`，中间出现的标识符必为宏。`normalizeControlKeywordMacros` 逐行（并跨行处理行注释/块注释后的操作数）把宏名等长置空、保留括号实参；`if` 后仅 `constexpr`/`consteval` 两个真实关键字保留。属性宏规则若发现宏名已被该修正置空，则不再把实参一并置空（否则留下无条件的裸关键字与块，级联 ERROR 会把后续类/命名空间——尤其类外 `template <...> struct A<T>::B`——整段吞进伪函数，产生 `f()::NS::Type` 形式的错误 QN）。跳过注释、字符串与预处理指令行；真实关键字 `if constexpr`/`if consteval` 不受影响。
+
 另有一处针对枚举的等长归一化：匿名枚举 + 非内置底层类型（`enum : interval_type { ... }`）tree-sitter 只接受内置类型作底层类型，否则把 `:` 解析成 ERROR 并把底层类型填进枚举名。`normalizeAnonymousEnumBase` 置空 `: TYPE` 保留 `enum { ... }`（匿名枚举常量挂当前容器；该形态的底层类型未单独建模）。Collector 另有兜底：若 `enum` 与 name 字段文本之间存在 `:`，判定 name 是底层类型而非枚举名，按匿名枚举处理，避免产出与 typedef 同名的伪 ENUM。
 
 上述完整归一化（`NormalizeMacrosWith`）对**投影树、原始树与分支回补树都执行**：条件编译投影阶段只做类型注解宏归一化，语句/属性/拼接/默认实参等宏若留到解析器会破坏语法（如拼接宏包裹的 cast 类型产生畸形节点）。归一化等长，不影响投影区间与字节坐标；但 Extractor 按原始字节区间取文本时仍可能读到被置空的宏包裹符号，类型解析据此拒绝畸形类型名（见 §5.7 与 §4 类型解析）。

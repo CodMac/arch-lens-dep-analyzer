@@ -322,6 +322,59 @@ func TestConstevalIfNormalization(t *testing.T) {
 	}
 }
 
+// TestIfMacroKeywordNormalization 回归：`if <MACRO> (cond)`（宏展开为 constexpr）
+// 需等长置空宏名得到 `if (cond)`，否则 tree-sitter 级联 ERROR 吞掉外层作用域。
+// `if constexpr`、注释、字符串与预处理指令行中的形态不受影响。
+func TestIfMacroKeywordNormalization(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/if_macro_keyword/input.cpp")
+	out := preproc.NormalizeMacrosWith(src, nil, nil)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	// 代码中的 `if <MACRO> (` 应被置空；仅注释与字符串两处形态保留
+	// （宏名后紧跟 `(`），其余两处已被置空。
+	if n := bytes.Count(out, []byte("SC_LANGUAGE_IF_CONSTEXPR (")); n != 2 {
+		t.Errorf("expected only 2 preserved `MACRO (` forms (comment+string), got %d: %q", n, out)
+	}
+	// 真实关键字 `if constexpr` 必须原样保留。
+	if !bytes.Contains(out, []byte("if constexpr (")) {
+		t.Errorf("`if constexpr` must be preserved: %q", out)
+	}
+	// 注释/字符串/预处理指令中的形态必须原样保留。
+	for _, want := range []string{
+		"// if SC_LANGUAGE_IF_CONSTEXPR (keep comment)",
+		`"if SC_LANGUAGE_IF_CONSTEXPR (keep string)"`,
+		"#if defined(SC_LANGUAGE_IF_CONSTEXPR)",
+	} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Errorf("skip-region %q must be preserved: %q", want, out)
+		}
+	}
+}
+
+// TestIfMacroKeywordExternalMacro 回归：宏定义在其它头文件且展开为空时，
+// `if <MACRO> (cond)` 只能置空宏名、保留条件。若属性宏规则把实参一并置空，
+// 会留下无条件的裸 `if` 与块，级联 ERROR 吞掉类外定义的整个类型与成员。
+func TestIfMacroKeywordExternalMacro(t *testing.T) {
+	src := testsupport.ReadBytes(t, "preproc/if_macro_keyword/external_scope.cpp")
+	macros := map[string]preproc.MacroInfo{
+		"SC_LANGUAGE_IF_CONSTEXPR": {Name: "SC_LANGUAGE_IF_CONSTEXPR", Kind: preproc.MacroObject},
+	}
+	out := preproc.NormalizeMacrosWith(src, macros, macros)
+
+	if len(out) != len(src) {
+		t.Fatalf("length changed: %d -> %d", len(src), len(out))
+	}
+	if bytes.Contains(out, []byte("SC_LANGUAGE_IF_CONSTEXPR (")) {
+		t.Errorf("`if <MACRO> (` should blank the macro name: %q", out)
+	}
+	// 条件表达式必须保留，否则 `if` 后无条件导致整段语法塌陷。
+	if !bytes.Contains(out, []byte("(x > 0)")) {
+		t.Errorf("if condition `(x > 0)` must be preserved: %q", out)
+	}
+}
+
 // TestEmitBlankOnlyBeforeIdentifier 回归：Qt 的 `emit`/`Q_EMIT` 仅在后跟标识符
 // （调用前缀）时置空；变量名（`const auto emit = ...`）、同名函数（`void emit(...)`）
 // 与成员名（`obj.emit()`）必须保留。
@@ -2673,8 +2726,8 @@ func TestProjectConstexprKeywordMacroAfterIf(t *testing.T) {
 		t.Errorf("macro name CONSTEXPR should be blanked, got %q", out)
 	}
 
-	// 边界：同一位置的非 constexpr 属性宏（`if ATTR(y)`）必须整段调用置空，
-	// 证明「仅置空名字」的特例只作用于展开体恰为 constexpr 的宏。
+	// 边界：`if <任意宏>(cond)` 都只能置空宏名、保留条件。非 constexpr 宏
+	// 若整段置空会留下无条件的裸 `if` 与块，同样触发语法塌陷。
 	macros2 := map[string]preproc.MacroInfo{
 		"CONSTEXPR": macros["CONSTEXPR"],
 		"ATTR":      {Name: "ATTR", Kind: preproc.MacroObject, Body: "inline", Shape: preproc.ShapeAttribute},
@@ -2687,9 +2740,9 @@ func TestProjectConstexprKeywordMacroAfterIf(t *testing.T) {
 		t.Fatalf("[non-constexpr] length changed: %d -> %d", len(src2), len(out2))
 	}
 	lines2 := bytes.Split(out2, []byte("\n"))
-	wantAttr := []byte("    if " + strings.Repeat(" ", len("ATTR(y)")) + " { }")
+	wantAttr := []byte("    if " + strings.Repeat(" ", len("ATTR")) + "(y) { }")
 	if !bytes.Equal(lines2[1], wantAttr) {
-		t.Errorf("`if ATTR(y)` should blank the whole call (not just name):\n got %q\nwant %q", lines2[1], wantAttr)
+		t.Errorf("`if ATTR(y)` should blank only the macro name:\n got %q\nwant %q", lines2[1], wantAttr)
 	}
 }
 
@@ -3071,5 +3124,81 @@ func TestFunctionDeclaratorSuffixes(t *testing.T) {
 		if bytes.Contains(code, []byte(bad)) {
 			t.Errorf("type macro args should still be blanked: %q\n%s", bad, out)
 		}
+	}
+}
+
+// TestControlKeywordMacroMatrix 穷举「控制/断言关键字 + 宏 + (…)」的各形态：
+// 宏名必须等长置空、条件表达式必须保留，否则会留下无条件的裸关键字，
+// 使 tree-sitter 级联 ERROR 吞掉后续作用域。覆盖 if/else if/while/do-while/
+// switch/for/static_assert/catch/alignas、关键字与宏之间的块注释/行注释、
+// 宏种类（空、constexpr、函数式、别名链）以及真实 constexpr/consteval 关键字。
+func TestControlKeywordMacroMatrix(t *testing.T) {
+	empty := map[string]preproc.MacroInfo{"SC_M": {Name: "SC_M", Kind: preproc.MacroObject}}
+	constexpr := map[string]preproc.MacroInfo{"SC_M": {Name: "SC_M", Kind: preproc.MacroObject, Body: "constexpr"}}
+	fn := map[string]preproc.MacroInfo{"SC_M": {Name: "SC_M", Kind: preproc.MacroFunction}}
+	alias := map[string]preproc.MacroInfo{
+		"SC_A": {Name: "SC_A", Kind: preproc.MacroObject, Body: "SC_B"},
+		"SC_B": {Name: "SC_B", Kind: preproc.MacroObject},
+	}
+
+	cases := []struct {
+		name   string
+		src    string
+		macros map[string]preproc.MacroInfo
+		keep   string // 必须保留的条件/实参片段
+		absent string // 必须消失的宏名片段
+	}{
+		{"if", "void f(int x){\n    if SC_M(x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"else-if", "void f(int x){\n    if (x) { } else if SC_M(x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"while", "void f(int x){\n    while SC_M(x) { break; }\n}\n", empty, "(x)", "SC_M"},
+		{"do-while", "void f(int x){\n    do { } while SC_M(x);\n}\n", empty, "(x)", "SC_M"},
+		{"switch", "void f(int x){\n    switch SC_M(x) { default: break; }\n}\n", empty, "(x)", "SC_M"},
+		{"for", "void f(){\n    for SC_M(int i = 0; i < 3; ++i) { }\n}\n", empty, "(int i = 0; i < 3; ++i)", "SC_M"},
+		{"static_assert", "void f(){\n    static_assert SC_M(1 > 0, \"m\");\n}\n", empty, "(1 > 0, \"m\")", "SC_M"},
+		{"catch", "void f(){\n    try { } catch SC_M(e) { }\n}\n", empty, "(e)", "SC_M"},
+		{"alignas", "struct S {\n    alignas SC_M(16) int x;\n};\n", empty, "(16)", "SC_M"},
+		{"constexpr-macro", "void f(int x){\n    if SC_M(x) { }\n}\n", constexpr, "(x)", "SC_M"},
+		{"function-macro", "void f(int x){\n    if SC_M(x) { }\n}\n", fn, "(x)", "SC_M"},
+		{"alias-chain", "void f(int x){\n    if SC_A(x) { }\n}\n", alias, "(x)", "SC_A"},
+		{"block-comment-between", "void f(int x){\n    if /* c */ SC_M (x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"line-comment-between", "void f(int x){\n    if // c\n    SC_M(x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"crossline-block-comment", "void f(int x){\n    if /* c\n    */ SC_M(x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"tabs", "void f(int x){\n    if\tSC_M\t(x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"paren-next-line", "void f(int x){\n    if SC_M\n        (x) { }\n}\n", empty, "(x)", "SC_M"},
+		{"nested", "void f(int a, int b){\n    if (a) if SC_M(b) { }\n}\n", empty, "(b)", "SC_M"},
+		{"lambda", "void f(){\n    auto g = [](int x){ if SC_M(x > 0) { } };\n}\n", empty, "(x > 0)", "SC_M"},
+	}
+	for _, c := range cases {
+		out := preproc.NormalizeMacrosWith([]byte(c.src), c.macros, c.macros)
+		if len(out) != len(c.src) {
+			t.Errorf("[%s] length changed: %d -> %d", c.name, len(c.src), len(out))
+		}
+		if c.absent != "" && bytes.Contains(out, []byte(c.absent)) {
+			t.Errorf("[%s] macro name %q should be blanked: %q", c.name, c.absent, out)
+		}
+		if c.keep != "" && !bytes.Contains(out, []byte(c.keep)) {
+			t.Errorf("[%s] condition %q must be preserved: %q", c.name, c.keep, out)
+		}
+	}
+
+	// 真实关键字与 skip 区域必须原样保留（不得被当作宏置空）。
+	preserve := []string{
+		"if constexpr (sizeof(T) > 0) { }",
+		"// if SC_M(x) keep comment",
+		`"if SC_M(x) keep string"`,
+		"#if defined(SC_M)",
+	}
+	for _, p := range preserve {
+		src := "void f(){\n    " + p + "\n}\n"
+		out := preproc.NormalizeMacrosWith([]byte(src), empty, empty)
+		if !bytes.Contains(out, []byte(p)) {
+			t.Errorf("preserve form %q changed: %q", p, out)
+		}
+	}
+
+	// `if consteval` 由 normalizeConstevalIf 改写为 `if (1)`，不得被当作宏置空。
+	consteval := preproc.NormalizeMacrosWith([]byte("void f(){\n    if consteval { }\n}\n"), empty, empty)
+	if !bytes.Contains(consteval, []byte("if (1)")) {
+		t.Errorf("`if consteval` should become `if (1)`: %q", consteval)
 	}
 }

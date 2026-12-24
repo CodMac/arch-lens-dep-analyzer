@@ -2932,3 +2932,27 @@ func TestCollectorCppMacroStatementDecl(t *testing.T) {
 	testsupport.AssertDef(t, gc, "Handler::legal()::lock", model.Variable)
 	testsupport.AssertMores(t, gc, "Handler::legal()::lock", constants.VariableRawType, "CGRAPH_UNIQUE_LOCK")
 }
+
+// TestCollectorCppIfMacroScope 回归：`if <MACRO> (cond)`（宏展开为 constexpr）
+// 不展开时会让 tree-sitter 吞掉外层类模板的 `{`，使整段命名空间塌陷成后续
+// 函数的子树（QN 出现 `f()::SC::...`）。归一化后作用域必须保持正确。
+func TestCollectorCppIfMacroScope(t *testing.T) {
+	gc := testsupport.CollectCpp(t, "if_macro_scope")
+
+	testsupport.AssertDef(t, gc, "SC::Segment", model.Struct)
+	testsupport.AssertDef(t, gc, "SC::Segment::Internal", model.Struct)
+	testsupport.AssertDef(t, gc, "SC::Segment::Internal::cond(int)", model.Method)
+	testsupport.AssertDef(t, gc, "SC::Segment::Internal::after()", model.Method)
+}
+
+// TestCollectorCppControlMacroScope 回归：空展开宏出现在 while/switch/
+// static_assert 与括号之间时，同样会级联塌陷。归一化应保留条件表达式，
+// 使类外定义的 `struct SC::ControlBox<VTable>::Impl` 及成员作用域正确。
+func TestCollectorCppControlMacroScope(t *testing.T) {
+	gc := testsupport.CollectCpp(t, "control_macro_scope")
+
+	testsupport.AssertDef(t, gc, "SC::ControlBox", model.Struct)
+	testsupport.AssertDef(t, gc, "SC::ControlBox::Impl", model.Struct)
+	testsupport.AssertDef(t, gc, "SC::ControlBox::Impl::run(int)", model.Method)
+	testsupport.AssertDef(t, gc, "SC::ControlBox::Impl::after()", model.Method)
+}

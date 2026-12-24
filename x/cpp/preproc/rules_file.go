@@ -415,11 +415,12 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 						j++
 					}
 					if open, end, ok := callSpan(line, i); ok && open == j {
-						// `if MACRO(cond)` 且 MACRO 展开为 `constexpr`：
-						// 实参是 `if constexpr` 的条件，只置空宏名，保留 `(cond)`。
-						// 整体置空会留下没有条件的裸 `if` 与块，触发整段语法塌陷。
-						if cat.isConstexprKeywordMacro(name) && precededByIfKeyword(line, s) {
-							d.Blank(pos+s, pos+i)
+						// 宏名若已被语言修正 normalizeControlKeywordMacros 置空，
+						// 说明它是 if/while/switch/for/static_assert/catch/alignas 的
+						// 操作数（实参是关键字的条件/表达式）。此时只能保留实参，
+						// 整体置空会留下无条件的裸关键字，触发整段语法塌陷。
+						// 该检查同时覆盖关键字与宏之间隔行注释/跨行块注释的情形。
+						if isBlankBytes(d.out[pos+s : pos+i]) {
 							i = end
 							continue
 						}

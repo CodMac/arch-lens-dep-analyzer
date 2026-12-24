@@ -407,6 +407,195 @@ func normalizeConstevalIf(out, src []byte) {
 	}
 }
 
+// controlParenKeywords 是「关键字后必须紧跟 `(条件/表达式)`」的语言关键字。
+// 宏出现在关键字与 `(` 之间时（`while SC_M(x)`），只能置空宏名、保留括号实参，
+// 否则留下无条件的裸关键字，tree-sitter 会级联 ERROR 吞掉后续作用域。
+// 长的关键字排在前面，便于同一位置优先匹配。
+var controlParenKeywords = []string{"static_assert", "alignas", "while", "switch", "catch", "for", "if"}
+
+// controlKeywordAt 判断 line[i:] 是否以某个 controlParenKeywords 开头（词边界），
+// 返回关键字与长度；否则 n=0。
+func controlKeywordAt(line []byte, i int) (string, int) {
+	if i > 0 && isIdentByte(line[i-1]) {
+		return "", 0
+	}
+	for _, kw := range controlParenKeywords {
+		if i+len(kw) > len(line) || string(line[i:i+len(kw)]) != kw {
+			continue
+		}
+		if i+len(kw) < len(line) && isIdentByte(line[i+len(kw)]) {
+			continue
+		}
+		return kw, len(kw)
+	}
+	return "", 0
+}
+
+// skipSpaceComments 跳过行内空白与块注释，返回下一个有效字节下标，
+// 以及是否停在未闭合块注释处（调用方需据此进入跨行块注释状态）。
+// 行注释意味着本行之后不再是代码，返回 len(line), false。
+func skipSpaceComments(line []byte, i int) (int, bool) {
+	for i < len(line) {
+		switch {
+		case line[i] == ' ' || line[i] == '\t':
+			i++
+		case line[i] == '/' && i+1 < len(line) && line[i+1] == '*':
+			j := bytes.Index(line[i+2:], []byte("*/"))
+			if j < 0 {
+				return len(line), true
+			}
+			i = i + 2 + j + 2
+		case line[i] == '/' && i+1 < len(line) && line[i+1] == '/':
+			return len(line), false
+		default:
+			return i, false
+		}
+	}
+	return i, false
+}
+
+// normalizeControlKeywordMacros 等长置空「控制/断言关键字 + <MACRO> + (…)」中的宏名。
+//
+// 典型：`#define SC_LANGUAGE_IF_CONSTEXPR constexpr`，调用点
+//
+//	if SC_LANGUAGE_IF_CONSTEXPR (cond) { ... }   // 实际展开为 if constexpr (cond)
+//
+// 宏不展开时 tree-sitter 无法解析 `if <标识符> (cond)`，会级联 ERROR：
+// 外层类模板的 `{` 被吞，整段命名空间/类型变成某个后续函数（或其 return_type）
+// 的子树，产生作用域塌陷与伪函数元素（如 `X()::NS::Type`）。
+//
+// 同一形态对 while/switch/for/static_assert/catch/alignas 同样成立：这些关键字
+// 后只允许直接跟 `(`，中间出现的标识符必为宏。`if` 是唯一允许 `constexpr` /
+// `consteval` 的位置，这两个真实关键字保留；其余标识符置空后得到 `if (cond)`，
+// 结构等价（条件分支仍全保留，与全分支口径一致）。
+// 关键字与宏之间允许空白与块注释；跳过注释、字符串与预处理指令行。
+func normalizeControlKeywordMacros(out, src []byte) {
+	pos := 0
+	inDirective := false
+	inBlock := false
+	// pending 记录「关键字与操作数之间隔着行注释/跨行块注释」的情形：
+	// 操作数（宏名）出现在后续行，仍需置空宏名、保留括号实参。
+	pending := ""
+	// operandMacro 处理「关键字之后、`(` 之前的标识符」：非 constexpr/consteval
+	// 且其后紧跟 `(` 时置空该标识符，返回标识符结束下标。
+	operandMacro := func(line []byte, base, j, k int, kw string) {
+		ident := string(line[j:k])
+		if kw == "if" && (ident == "constexpr" || ident == "consteval") {
+			return
+		}
+		if m, _ := skipSpaceComments(line, k); m < len(line) && line[m] == '(' {
+			blankRange(out, base+j, base+k)
+		}
+	}
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		if eol < 0 {
+			eol = len(src)
+		} else {
+			eol += pos
+		}
+		line := src[pos:eol]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pending = ""
+			pos = eol + 1
+			continue
+		}
+		i := 0
+		if inBlock {
+			if j := bytes.Index(line, []byte("*/")); j >= 0 {
+				inBlock = false
+				i = j + 2
+			} else {
+				pos = eol + 1
+				continue
+			}
+		}
+		// 上一行的关键字操作数落在本行（行注释/跨行块注释之后）。
+		if pending != "" {
+			kw := pending
+			pending = ""
+			j, openBlock := skipSpaceComments(line, i)
+			if openBlock {
+				inBlock = true
+			}
+			if j < len(line) {
+				if isIdentStartByte(line[j]) {
+					k := j
+					for k < len(line) && isIdentByte(line[k]) {
+						k++
+					}
+					operandMacro(line, pos, j, k, kw)
+					i = k
+				} else {
+					i = j
+				}
+			}
+			if i >= len(line) {
+				pos = eol + 1
+				continue
+			}
+		}
+		for i < len(line) {
+			c := line[i]
+			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
+				break
+			}
+			if c == '/' && i+1 < len(line) && line[i+1] == '*' {
+				if j := bytes.Index(line[i+2:], []byte("*/")); j >= 0 {
+					i = i + 2 + j + 2
+					continue
+				}
+				inBlock = true
+				break
+			}
+			if c == '"' || c == '\'' {
+				quote := c
+				i++
+				for i < len(line) {
+					if line[i] == '\\' {
+						i += 2
+						continue
+					}
+					if line[i] == quote {
+						i++
+						break
+					}
+					i++
+				}
+				continue
+			}
+			kw, n := controlKeywordAt(line, i)
+			if n == 0 {
+				i++
+				continue
+			}
+			// 关键字与 `(` 之间允许空白与（跨行）注释，跳过后再看标识符。
+			j, openBlock := skipSpaceComments(line, i+n)
+			if openBlock {
+				inBlock = true
+			}
+			if j >= len(line) {
+				// 操作数在后续行（行注释或跨行块注释）。
+				pending = kw
+				break
+			}
+			if isIdentStartByte(line[j]) {
+				k := j
+				for k < len(line) && isIdentByte(line[k]) {
+					k++
+				}
+				operandMacro(line, pos, j, k, kw)
+				i = k
+				continue
+			}
+			// 关键字后直接是 `(`（正常语法或 `while (`），从括号继续扫描。
+			i = j
+		}
+		pos = eol + 1
+	}
+}
+
 // normalizeClassRequiresClauses 置空「类模板的 requires 子句」：
 //
 //	template<typename T> requires(...) class X {};
