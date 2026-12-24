@@ -573,6 +573,7 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	normalizeSyntaxKeywords(doc.out, doc.src)
 	normalizeConstevalIf(doc.out, doc.src)
 	normalizeControlKeywordMacros(doc.out, doc.src)
+	normalizeTypenameFunctionalCast(doc.out, doc.src)
 	normalizeClassRequiresClauses(doc.out, doc.src)
 	normalizeTemplateParamSyntax(doc.out, doc.src)
 

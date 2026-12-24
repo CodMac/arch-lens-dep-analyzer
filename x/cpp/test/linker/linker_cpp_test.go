@@ -5,6 +5,7 @@ import (
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/test"
 )
 
@@ -286,15 +287,26 @@ func TestLinkerCppImplLinkVisibilityMatrix(t *testing.T) {
 	// 变量签名的类型归一化（与函数侧对齐）：typedef 别名 / 基本类型等价拼写
 	// 的声明与定义必须配对——`extern sz_t v;` ↔ `unsigned long v;`、
 	// `extern long int v;` ↔ `long v;`、`extern unsigned v;` ↔ `unsigned int v;`。
-	for _, qn := range []string{"vis::v_typedef", "vis::v_long", "vis::v_unsigned"} {
-		qn := qn
-		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+	// 签名必须是确定的规范形式（优先展开后的 type_with_qn），不能随 map 迭代
+	// 在 `sz_t`/`unsigned long` 等候选键之间摇摆，否则 e2e golden 会间歇性漂移。
+	canonical := map[string]string{
+		"vis::v_typedef":  "unsigned long",
+		"vis::v_long":     "long",
+		"vis::v_unsigned": "unsigned int",
+	}
+	for qn, typ := range canonical {
+		qn, typ := qn, typ
+		rel := testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
 			return r.Type == model.ImplLink &&
 				r.Source.QualifiedName == qn && r.Source.Kind == model.Variable &&
 				r.Source.Path == base+"var_canon/def.cc" &&
 				r.Target.QualifiedName == qn && r.Target.Kind == model.Variable &&
 				r.Target.Path == base+"var_canon/decl.hh"
 		})
+		sig, _ := rel.Mores[constants.RelImplLinkSignature].(string)
+		if want := qn + "|" + typ; sig != want {
+			t.Errorf("variable ImplLink signature for %s = %q, want %q", qn, sig, want)
+		}
 	}
 
 	// 负例：同 QN 但类型不同（int 声明 / double 定义）不得因类型归一化被误配。

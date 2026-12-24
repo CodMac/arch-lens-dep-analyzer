@@ -3202,3 +3202,101 @@ func TestControlKeywordMacroMatrix(t *testing.T) {
 		t.Errorf("`if consteval` should become `if (1)`: %q", consteval)
 	}
 }
+
+// TestTypenameFunctionalCastMatrix 覆盖「表达式位置依赖类型函数式构造」中的
+// `typename` 等长置空（normalizeTypenameFunctionalCast）：
+//   - 正值：`typename X<...>(...)` / `typename X::Y(...)` 出现在函数实参、
+//     多行嵌套模板实参、`::template` 链时应置空外层 typename，保留内层 typename；
+//   - 负值：声明/基类/using/返回类型/模板形参里的 typename 必须原样保留；
+//   - 不变式：改写保持字节长度不变。
+func TestTypenameFunctionalCastMatrix(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		absent  []string
+		present []string
+	}{
+		{
+			name:    "单行实参函数式构造",
+			src:     "void f(){ priv(other, typename conj<K, E>()); }\n",
+			absent:  []string{"typename conj"},
+			present: []string{"conj<K, E>()", "priv(other,"},
+		},
+		{
+			name:    "多行嵌套模板实参",
+			src:     "void f(){ priv\n(\n other,\n typename conj\n <\n typename std::is_nothrow<K>,\n typename std::is_nothrow<E>\n >()\n); }\n",
+			absent:  []string{"typename conj"},
+			present: []string{"conj", "typename std::is_nothrow<K>", "typename std::is_nothrow<E>"},
+		},
+		{
+			name:    "非模板限定名构造",
+			src:     "void f(){ g(typename T::type()); }\n",
+			absent:  []string{"typename T::type"},
+			present: []string{"T::type()"},
+		},
+		{
+			name:    "template 关键字链",
+			src:     "void f(){ g(typename A::template rebind<B>()); }\n",
+			absent:  []string{"typename A::template"},
+			present: []string{"A::template rebind<B>()"},
+		},
+		{
+			// 模板实参可出现在限定名中间：`std::iterator_traits<It>::iterator_category`。
+			name:    "中间段模板实参",
+			src:     "void f(){ g(typename std::iterator_traits<It>::iterator_category()); }\n",
+			absent:  []string{"typename std::iterator_traits"},
+			present: []string{"std::iterator_traits<It>::iterator_category()"},
+		},
+		{
+			name:    "负值-声明保留",
+			src:     "typename T::type v;\n",
+			present: []string{"typename T::type v;"},
+		},
+		{
+			name:    "负值-模板形参保留",
+			src:     "template <typename T> void f();\n",
+			present: []string{"template <typename T>"},
+		},
+		{
+			name:    "负值-using 保留",
+			src:     "using X = typename T::type;\n",
+			present: []string{"typename T::type"},
+		},
+		{
+			name:    "基类说明符花括号前",
+			src:     "struct D : typename T::base { };\n",
+			absent:  []string{"typename T::base"},
+			present: []string{"T::base { }"},
+		},
+		{
+			name:    "负值-返回类型保留",
+			src:     "typename T::type f();\n",
+			present: []string{"typename T::type f();"},
+		},
+		{
+			name:    "负值-字符串与注释保留",
+			src:     "// typename conj<K>()\nconst char* s = \"typename conj<K>()\";\n",
+			present: []string{"// typename conj<K>()", `"typename conj<K>()"`},
+		},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			src := []byte(c.src)
+			out := preproc.NormalizeMacrosWith(src, nil, nil)
+			if len(out) != len(src) {
+				t.Fatalf("length changed: %d -> %d", len(src), len(out))
+			}
+			for _, bad := range c.absent {
+				if bytes.Contains(out, []byte(bad)) {
+					t.Errorf("fragment %q should be blanked: %q", bad, out)
+				}
+			}
+			for _, want := range c.present {
+				if !bytes.Contains(out, []byte(want)) {
+					t.Errorf("fragment %q lost: %q", want, out)
+				}
+			}
+		})
+	}
+}

@@ -203,6 +203,10 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 	type varInfo struct {
 		defs  []*model.CodeElement
 		decls []*model.CodeElement
+		// sig 是写入关系的规范签名：同一变量可能有多个等价键（raw / 展开后
+		// type_with_qn），若按命中的键写会受 map 迭代顺序影响而产生不稳定 Mores。
+		// 统一取元素的首选规范签名，保证输出确定。
+		sig string
 	}
 	index := make(map[string]*varInfo)
 	for _, def := range defs {
@@ -214,11 +218,15 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 		// 类型、`long int` vs `long`、`unsigned` vs `unsigned int`、`struct X` vs `X`）。
 		// 与函数 ImplLink 一样按「规范化类型」建多键：raw_type 与展开后的 type_with_qn
 		// 各产一个候选键，任一同键即配对，避免等价拼写漏配。
-		for _, sig := range varLinkKeys(elem) {
+		keys, canonical := varLinkKeys(elem)
+		for _, sig := range keys {
 			info := index[sig]
 			if info == nil {
 				info = &varInfo{}
 				index[sig] = info
+			}
+			if info.sig == "" {
+				info.sig = canonical
 			}
 			if isDeclarationElem(elem) {
 				info.decls = append(info.decls, elem)
@@ -229,7 +237,7 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 	}
 
 	closures := newIncludeClosureCache(gc)
-	for sig, info := range index {
+	for _, info := range index {
 		if len(info.defs) == 0 || len(info.decls) == 0 {
 			continue
 		}
@@ -248,7 +256,7 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 					Source:   def,
 					Target:   decl,
 					Location: def.Location,
-					Mores:    map[string]interface{}{constants.RelImplLinkSignature: sig},
+					Mores:    map[string]interface{}{constants.RelImplLinkSignature: info.sig},
 				}
 			}
 		}
@@ -515,11 +523,14 @@ func implLinkKeys(elem *model.CodeElement, sig string) []string {
 // 各自再做 elaborated-type 剥离与基本类型等价拼写归一，去重后返回。声明与定义在
 // 任一候选类型上一致即视为同一变量，避免等价拼写导致的漏配；无类型信息时退回
 // QN|（与历史行为一致）。
-func varLinkKeys(elem *model.CodeElement) []string {
+// 返回的首个键（优先 type_with_qn 展开后的限定类型）同时作为写入关系的规范签名，
+// 使输出不受 map 迭代顺序影响。
+func varLinkKeys(elem *model.CodeElement) ([]string, string) {
 	raw, _ := elem.Extra.Mores[constants.VariableRawType].(string)
 	withQN, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
 	seen := make(map[string]bool, 2)
 	keys := make([]string, 0, 2)
+	canonical := ""
 	add := func(t string) {
 		t = symbol_resolver.CanonicalPrimitive(symbol_resolver.NormalizeVarSigType(t))
 		if t == "" {
@@ -531,13 +542,19 @@ func varLinkKeys(elem *model.CodeElement) []string {
 		}
 		seen[k] = true
 		keys = append(keys, k)
+		if canonical == "" {
+			canonical = k
+		}
 	}
-	add(raw)
+	// 优先展开后的限定类型作为规范签名：raw 可能缺命名空间前缀（`Dep` vs `st::Dep`）。
 	add(withQN)
+	add(raw)
 	if len(keys) == 0 {
-		keys = append(keys, elem.QualifiedName+"|")
+		k := elem.QualifiedName + "|"
+		keys = append(keys, k)
+		canonical = k
 	}
-	return keys
+	return keys, canonical
 }
 
 // isStaticFreeFunc 判定是否为 static 自由函数（内部链接，不参与 ImplLink 配对）。

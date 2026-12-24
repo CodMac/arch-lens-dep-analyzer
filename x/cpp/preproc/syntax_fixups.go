@@ -284,22 +284,6 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				if j, k := nextWord(line, i); string(line[j:k]) == "typename" {
 					blankRange(out, pos+j, pos+k)
 				}
-			case "typename":
-				// 表达式中的 `typename T::size_type{0}`：tree-sitter 不接受
-				// 带 typename 的花括号初始化，去掉 typename 后按普通限定名解析。
-				// 只有限定名后直接跟 `{`（其间无 `(`/`;`/`,`）时才处理。
-				j := i
-				for j < len(line) {
-					c := line[j]
-					if isIdentChar(c) || c == ':' || c == '<' || c == '>' || c == ' ' || c == '\t' {
-						j++
-						continue
-					}
-					if c == '{' || c == '(' {
-						blankRange(out, pos+s, pos+i)
-					}
-					break
-				}
 			}
 		}
 		pos = eol + 1
@@ -680,6 +664,212 @@ func normalizeClassRequiresClauses(out, src []byte) {
 			}
 		}
 	}
+}
+
+// normalizeTypenameFunctionalCast 等长置空「表达式位置依赖类型初始化」中的 `typename`。
+//
+// generic 库常见写法（依赖类型值初始化，含跨行）：
+//
+//	typename Parent::value_type(x);                 // 函数式构造
+//	typename T::size_type{0};                       // 花括号初始化
+//	priv(other, typename sfl::dtl::conjunction<     // 跨行、嵌套模板实参
+//	    typename std::is_nothrow_copy_assignable<K>, ...>());
+//
+// tree-sitter-cpp 不接受 `typename` 出现在表达式/函数实参位置，尤其跨行的
+// `typename NAME<...>(...)` 会把**整个调用表达式**判成 ERROR，使该函数体内全部
+// CALL/USE 静默丢失。`typename` 只是类型消歧关键字，从解析副本中置空不影响语义与
+// 字节偏移。仅当 `typename` 后是「(限定名)(<模板实参>)?」且紧跟 `(` 或 `{` 时才处理，
+// 避免误伤声明中的 `typename X::Y v;`、基类说明符、模板形参、返回类型等（这些由
+// tree-sitter 正常解析，无需改写）。本函数取代原 normalizeSyntaxKeywords 中
+// 逐行的 `typename` 处理，统一支持单行与跨行形态。
+func normalizeTypenameFunctionalCast(out, src []byte) {
+	const kw = "typename"
+	for i := 0; i+len(kw) <= len(src); i++ {
+		if src[i] == '/' && i+1 < len(src) {
+			if src[i+1] == '/' {
+				for i < len(src) && src[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if src[i+1] == '*' {
+				i += 2
+				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		if src[i] == '"' || src[i] == '\'' {
+			quote := src[i]
+			i++
+			for i < len(src) {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == quote {
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if src[i] == '#' && atLineStart(src, i) {
+			// 跳过预处理指令整行（含反斜杠续行），不改写宏定义体。
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if !hasWordAt(src, i, kw) || (i > 0 && isIdentChar(src[i-1])) {
+			continue
+		}
+		if _, ok := matchTypenameCast(src, i+len(kw)); ok {
+			blankRange(out, i, i+len(kw))
+			i += len(kw) - 1
+		}
+	}
+}
+
+// matchTypenameCast 判断 from（`typename` 之后的字节位置）是否为「限定名(+模板实参)
+// 紧跟 `(` 或 `{`」的表达式初始化形态；成立时返回开括号之后的下标。
+func matchTypenameCast(src []byte, from int) (int, bool) {
+	j := skipSpaceCommentsWhole(src, from)
+	if j < len(src) && src[j] == ':' {
+		// 允许前导 `::`（全局限定）。
+		if j+1 >= len(src) || src[j+1] != ':' {
+			return 0, false
+		}
+		j = skipSpaceCommentsWhole(src, j+2)
+	}
+	if j >= len(src) || !isIdentStartByte(src[j]) {
+		return 0, false
+	}
+	// 限定名的每一段都可以带模板实参：
+	// `std::iterator_traits<InputIt>::iterator_category`。
+	j = skipTypeAtom(src, j)
+	for {
+		k := skipSpaceCommentsWhole(src, j)
+		if k+1 >= len(src) || src[k] != ':' || src[k+1] != ':' {
+			break
+		}
+		k = skipSpaceCommentsWhole(src, k+2)
+		if hasWordAt(src, k, "template") {
+			k = skipSpaceCommentsWhole(src, k+len("template"))
+		}
+		if k >= len(src) || !isIdentStartByte(src[k]) {
+			return 0, false
+		}
+		j = skipTypeAtom(src, k)
+	}
+	k := skipSpaceCommentsWhole(src, j)
+	if k < len(src) && (src[k] == '(' || src[k] == '{') {
+		return k + 1, true
+	}
+	return 0, false
+}
+
+// atLineStart 判断 i 是否位于逻辑行首（其前仅有空白或位于文件/换行之后）。
+func atLineStart(src []byte, i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		switch src[j] {
+		case '\n':
+			return true
+		case ' ', '\t', '\r':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// skipTypeAtom 解析限定名的一段：标识符 + 可选模板实参，返回段尾下标。
+// 模板实参不配平时返回 from（调用方随后会因为后续字符不匹配而判否）。
+func skipTypeAtom(src []byte, from int) int {
+	j := skipIdent(src, from)
+	k := skipSpaceCommentsWhole(src, j)
+	if k < len(src) && src[k] == '<' {
+		if end, ok := matchAngleClose(src, k); ok {
+			return end
+		}
+	}
+	return j
+}
+
+// skipIdent 返回标识符结束下标（from 必须是标识符起始）。
+func skipIdent(src []byte, from int) int {
+	i := from + 1
+	for i < len(src) && isIdentChar(src[i]) {
+		i++
+	}
+	return i
+}
+
+// skipSpaceCommentsWhole 跳过空白与 // 行注释、/* */ 块注释（可跨行）。
+func skipSpaceCommentsWhole(src []byte, i int) int {
+	for i < len(src) {
+		c := src[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			i++
+			continue
+		}
+		if c == '/' && i+1 < len(src) {
+			if src[i+1] == '/' {
+				i += 2
+				for i < len(src) && src[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if src[i+1] == '*' {
+				i += 2
+				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+					i++
+				}
+				i += 2
+				continue
+			}
+		}
+		break
+	}
+	return i
+}
+
+// matchAngleClose 从 `<' 处匹配配对的 `>`，返回 `>` 之后下标。
+// 处理嵌套 `<...>` 与 `>>`（逐个关闭）、字符串；忽略 `->` 中的 `>`。
+func matchAngleClose(src []byte, start int) (int, bool) {
+	depth := 0
+	for i := start; i < len(src); i++ {
+		switch src[i] {
+		case '"', '\'':
+			quote := src[i]
+			i++
+			for i < len(src) {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == quote {
+					break
+				}
+				i++
+			}
+		case '<':
+			depth++
+		case '>':
+			if i > 0 && src[i-1] == '-' {
+				continue
+			}
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // normalizeTemplateParamSyntax 等长处理 tree-sitter-cpp 在模板形参上不接受、
