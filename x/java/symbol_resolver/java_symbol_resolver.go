@@ -563,10 +563,40 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 	case "array_creation_expression":
 		if t := arg.ChildByFieldName("type"); t != nil {
 			raw := helper.Clean(t.Utf8Text(src))
-			if elem := helper.ResolveTypeNameAt(gc, fc, arg, raw); elem != nil {
-				return elem.QualifiedName + "[]"
+			// 维度个数由 dimensions/dimensions_expr 子节点决定：`new int[2][3]`
+			// 的 type 字段只是 `int`，固定拼一个 "[]" 会把二维数组压成一维。
+			dims := 0
+			for i := 0; i < arg.NamedChildCount(); i++ {
+				switch arg.NamedChild(i).Kind() {
+				case "dimensions", "dimensions_expr":
+					dims++
+				}
 			}
-			return raw + "[]"
+			if dims == 0 {
+				dims = 1
+			}
+			suffix := strings.Repeat("[]", dims)
+			if elem := helper.ResolveTypeNameAt(gc, fc, arg, raw); elem != nil {
+				return elem.QualifiedName + suffix
+			}
+			return raw + suffix
+		}
+		return "unknown"
+	case "array_access":
+		// 数组下标：元素类型 = 被索引表达式的类型去掉一维数组。
+		// 支持变量/字段/方法返回/嵌套下标（matrix[0] -> int[]）。
+		if arr := arg.ChildByFieldName("array"); arr != nil {
+			if t := r.inferArgType(gc, arr, fc); t != "" && t != "unknown" {
+				base, suffix := helper.SplitArraySuffix(t)
+				if suffix != "" {
+					return base + suffix[2:]
+				}
+			}
+		}
+		return "unknown"
+	case "parenthesized_expression":
+		if n := arg.NamedChild(0); n != nil {
+			return r.inferArgType(gc, n, fc)
 		}
 		return "unknown"
 	case "identifier":

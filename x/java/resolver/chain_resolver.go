@@ -673,10 +673,15 @@ func (cr *ChainResolver) varGenericElem(elem *model.CodeElement) string {
 	}
 	typeText := cr.specializedType[elem]
 	if typeText == "" {
-		typeText, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+		// 泛型实参只存在于原始类型文本：VariableTypeWithQN 已剥离泛型，
+		// 优先读 VariableRawType/FieldRawType（与 memberTypeText 顺序一致）。
+		typeText, _ = elem.Extra.Mores[constants.VariableRawType].(string)
 	}
 	if typeText == "" {
 		typeText, _ = elem.Extra.Mores[constants.FieldRawType].(string)
+	}
+	if typeText == "" {
+		typeText, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
 	}
 	if !strings.Contains(typeText, "<") {
 		return ""
@@ -689,7 +694,9 @@ func (cr *ChainResolver) varGenericElem(elem *model.CodeElement) string {
 	if strings.Contains(inner, "<") {
 		inner = strings.Split(inner, ",")[0]
 	}
-	return helper.Clean(inner)
+	// 类型实参可能是数组（`Supplier<Box[]>`）：保留一维/多维后缀，
+	// 否则 `.get()[0]` 会按元素类解析（或断链），数组元素的成员调用丢失。
+	return helper.CleanPreserveArray(inner)
 }
 
 // singleTypeArg 判断变量/字段的声明类型是否为单类型参数容器（C<X>，无逗号分隔的多参数）。
@@ -702,10 +709,13 @@ func (cr *ChainResolver) singleTypeArg(elem *model.CodeElement) bool {
 	}
 	typeText := cr.specializedType[elem]
 	if typeText == "" {
-		typeText, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+		typeText, _ = elem.Extra.Mores[constants.VariableRawType].(string)
 	}
 	if typeText == "" {
 		typeText, _ = elem.Extra.Mores[constants.FieldRawType].(string)
+	}
+	if typeText == "" {
+		typeText, _ = elem.Extra.Mores[constants.VariableTypeWithQN].(string)
 	}
 	if !strings.Contains(typeText, "<") {
 		return false
@@ -791,7 +801,10 @@ func (cr *ChainResolver) qualifySpecializedType(raw, sp string, member *model.Co
 	}
 	qargs := make([]string, 0, len(args))
 	for _, a := range args {
-		ca := helper.Clean(a)
+		// 泛型实参本身可能是数组（`Box<String[]>`）：数组维度属于实参类型身份，
+		// 解析基类型后回拼，否则后续 `.get()` 的元素类型会丢掉一维。
+		aBase, aSuffix := splitArraySuffix(a)
+		ca := helper.Clean(aBase)
 		if ca == "" || ca == "?" {
 			return outer + suffix
 		}
@@ -804,7 +817,7 @@ func (cr *ChainResolver) qualifySpecializedType(raw, sp string, member *model.Co
 			// 丢弃泛型实参，仅保留外层类型，避免用不可见简单名污染 QN。
 			return outer + suffix
 		}
-		qargs = append(qargs, ae.QualifiedName)
+		qargs = append(qargs, ae.QualifiedName+aSuffix)
 	}
 	return outer + "<" + strings.Join(qargs, ",") + ">" + suffix
 }
@@ -1345,13 +1358,15 @@ func (cr *ChainResolver) propagateGenericElement(method *model.CodeElement) {
 		// 嵌套泛型取最内层？这里取首个顶层实参即可。
 		inner = strings.Split(inner, ",")[0]
 	}
-	inner = helper.Clean(inner)
+	inner = helper.CleanPreserveArray(inner)
 	if inner == "" {
 		return
 	}
 	// 仅当该元素类型在符号库中命中才传播（避免传播未知类型）。
 	// 用 PreciseResolve 支持短名（同文件/同包/嵌套类）解析，而非仅限精确 QN。
-	if len(helper.PreciseResolve(cr.gc, cr.fc, inner)) > 0 || helper.IsBoxedPrimitive(inner) {
+	// 数组实参（`Box[]`）按组件类型判断是否可解析，但传播保留完整数组后缀。
+	innerBase, _ := helper.SplitArraySuffix(inner)
+	if len(helper.PreciseResolve(cr.gc, cr.fc, innerBase)) > 0 || helper.IsBoxedPrimitive(innerBase) {
 		cr.genericElem[method.QualifiedName] = inner
 	}
 }

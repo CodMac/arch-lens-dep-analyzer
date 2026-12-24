@@ -27,3 +27,38 @@ func TestCleanTypeText(t *testing.T) {
 		}
 	}
 }
+
+// TestArraySuffixHelpers 锁定数组维度拆分与「保留数组」清洗口径。
+// 数组维度是 Java 重载签名的一部分，Clean 会剥掉，必须用 CleanPreserveArray。
+func TestArraySuffixHelpers(t *testing.T) {
+	splitCases := []struct{ in, base, suffix string }{
+		{"byte[]", "byte", "[]"},
+		{"String [][]", "String", "[][]"},
+		{"int [ ] [ ]", "int", "[][]"},
+		{"List<String>[]", "List<String>", "[]"},
+		{"Map<String,List<Int>>[][]", "Map<String,List<Int>>", "[][]"},
+		{"String", "String", ""},
+		{"", "", ""},
+	}
+	for _, c := range splitCases {
+		base, suffix := helper.SplitArraySuffix(c.in)
+		if base != c.base || suffix != c.suffix {
+			t.Errorf("SplitArraySuffix(%q) = (%q,%q), want (%q,%q)", c.in, base, suffix, c.base, c.suffix)
+		}
+	}
+
+	cleanCases := map[string]string{
+		"byte[]":                    "byte[]",
+		"String [][]":               "String[][]",
+		"Class<?>[]":                "Class[]",
+		"Map<String,List<Int>>[][]": "Map[][]",
+		"String[]...":               "String[]",
+		"Object...":                 "Object",
+		"List<String>":              "List",
+	}
+	for in, want := range cleanCases {
+		if got := helper.CleanPreserveArray(in); got != want {
+			t.Errorf("CleanPreserveArray(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

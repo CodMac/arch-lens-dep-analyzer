@@ -227,6 +227,13 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 				currentScore += 10
 				continue
 			}
+			// 维度一致优先：`Object[]` 与 `String[]` 基类型不同（协变）、`Object` 与
+			// `Object[]` 都能接收数组，但维度匹配的形参才是更精确的重载。
+			_, defDim := helper.SplitArraySuffix(definedType)
+			_, infDim := helper.SplitArraySuffix(inferred)
+			if defDim != "" && defDim == infDim {
+				currentScore += 15
+			}
 			if definedType == inferred || strings.HasSuffix(definedType, "."+inferred) {
 				currentScore += 50
 			} else if mr.isAssignable(definedType, inferred) {
@@ -249,12 +256,36 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 }
 
 // isAssignable 判断 inferred 是否为 defined 的子类/实现类。
+// 数组按 Java 规则单独判断：数组只与同维度数组协变；任何引用数组也是 Object。
 func (mr *MemberResolver) isAssignable(definedType, inferred string) bool {
+	defBase, defSuffix := helper.SplitArraySuffix(definedType)
+	infBase, infSuffix := helper.SplitArraySuffix(inferred)
+
+	if defSuffix != "" || infSuffix != "" {
+		// 非数组形参：仅 Object 能接收引用数组（int[] 也是 Object，但 int[] 不能给 Object[]）。
+		if defSuffix == "" {
+			return isJavaLangObject(defBase) && infSuffix != "" && !helper.IsPrimitiveType(infBase)
+		}
+		// 数组形参：实参必须是同维度数组（数组协变不跨维度），且组件类型可赋值。
+		if infSuffix == "" || len(defSuffix) != len(infSuffix) {
+			return false
+		}
+		if isJavaLangObject(defBase) {
+			return !helper.IsPrimitiveType(infBase)
+		}
+		return mr.isAssignable(defBase, infBase)
+	}
+
 	if defs, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, definedType); ok {
 		return helper.IsSubClassOf(mr.gc, mr.fc, defs.Element.QualifiedName, inferred) ||
 			helper.IsSubClassOf(mr.gc, mr.fc, inferred, defs.Element.QualifiedName)
 	}
 	return false
+}
+
+// isJavaLangObject 判断类型文本是否为 java.lang.Object（含裸名）。
+func isJavaLangObject(t string) bool {
+	return t == "Object" || t == "java.lang.Object"
 }
 
 // isBoxingMatch 基本类型装箱匹配（int<->Integer 等）。

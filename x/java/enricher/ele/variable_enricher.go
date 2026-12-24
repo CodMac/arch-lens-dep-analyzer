@@ -67,7 +67,9 @@ func (c *VariableEnricher) extractTypeString(node coreast.Node, src *[]byte) str
 	// 一律兜底 unknown.*。
 	if node.Kind() == "instanceof_expression" {
 		if rt := node.ChildByFieldName("right"); rt != nil {
-			return helper.GetNodeContent(rt, *src)
+			// 与其它类型文本入口一致：剥离 type-use 注解并归一化数组维度，
+			// 否则 `o instanceof @Nullable String[] s` 会把注解/空白带进 raw_type。
+			return helper.StripTypeUseAnnotations(helper.GetNodeContent(rt, *src))
 		}
 	}
 
