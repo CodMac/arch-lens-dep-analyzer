@@ -262,6 +262,19 @@ func (fc *FileContext) SetActionRoots(r ActionRoots) { fc.actionRoots = r }
 // ActionRoots 返回动作提取需要遍历的语法树根节点。
 func (fc *FileContext) ActionRoots() ActionRoots { return fc.actionRoots }
 
+// RebuildIndex 重建定义索引，并使惰性区间索引失效。
+//
+// 跨文件归一化会在收集后期就地改写元素的 QN/Kind（类外定义前缀补全、
+// namespace 作用域外限定名函数 Method→Function）；区间索引按 Kind 分桶
+// （scopeSpans/typeSpans）且以 QN 记录 block 键，改写后必须重建。
+func (fc *FileContext) RebuildIndex() {
+	fc.BaseFileContext.RebuildIndex()
+	fc.spanOnce = sync.Once{}
+	fc.scopeSpans = nil
+	fc.typeSpans = nil
+	fc.blockQNs = nil
+}
+
 // EnclosingScopeAt 返回包含 [start,end] 的最内层作用域元素。
 func (fc *FileContext) EnclosingScopeAt(start, end int) *model.CodeElement {
 	fc.spanOnce.Do(fc.buildSpanIndex)

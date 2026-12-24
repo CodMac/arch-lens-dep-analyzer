@@ -68,14 +68,11 @@ func (c *Collector) CollectDefinitions(src coreast.SourceFile) (core.FileContext
 	// Step 4: 元数据增强 (Metadata & Signatures)
 	c.enrichMetadata(fCtx)
 
-	// Step 5: 语法糖处理 (Records, Enums, Constructors, Lombok)
+	// Step 5: 语法糖处理 (Records, Enums, Constructors, Lombok)。
+	// applySyntacticSugar 内部在 Record 组件 Kind 改写后重建索引，使同一阶段的
+	// 字段级语法糖（FindByKind(Field)）能看到已转为 FIELD 的 Record 组件；
+	// 同时覆盖 Step3 refineVariableScopes 对变量 QN/ParentQN 的就地改写。
 	c.applySyntacticSugar(fCtx)
-
-	// Step 5.5: 重建文件索引。
-	// refineVariableScopes 会把变量重挂到 block 并改写 QN，desugar 会把 Record
-	// 组件就地改写 Variable→Field；若不重建索引，文件内查找仍按旧 QN/Kind，
-	// 未命中会回退全局主索引——跨文件同 QN（多模块同名类）时解析到别的文件。
-	fCtx.RebuildIndex()
 
 	// Step 6: 展示层字段（NamespaceQN / EnclosingQN / TypeQN）
 	c.fillDisplayFields(fCtx)
@@ -318,15 +315,30 @@ func (c *Collector) enrichMetadata(fCtx core.FileContext) {
 }
 
 func (c *Collector) applySyntacticSugar(fCtx core.FileContext) {
-	clazz, ok := fCtx.FindByKind(model.Class)
-	if ok {
+	// 5a: Record 成员。DesugarRecordMembers 会把组件元素就地改写 Variable→Field，
+	// 改写后 kindMap 尚未更新。
+	if clazz, ok := fCtx.FindByKind(model.Class); ok {
 		for _, entry := range clazz {
-			elem, node := entry.Element, entry.Node
-			if node.Kind() == "record_declaration" {
-				c.desugar.DesugarRecordMembers(elem, node, fCtx)
-			} else if node.Kind() == "class_declaration" {
-				c.desugar.DesugarDefaultConstructor(elem, node, fCtx)
-				c.desugar.DesugarLombok(elem, node, fCtx)
+			if entry.Node.Kind() == "record_declaration" {
+				c.desugar.DesugarRecordMembers(entry.Element, entry.Node, fCtx)
+			}
+		}
+	}
+
+	// 5b: Record 组件 Kind 改写 + Step3 变量 QN 改写后，必须重建派生索引，
+	// 否则下方 FindByKind(Field) 看不到已转为 FIELD 的组件（字段级语法糖失效），
+	// 且文件内查找仍按旧 QN 未命中会回退全局主索引（跨文件同 QN 串文件）。
+	if r, ok := fCtx.(core.DefinitionReindexer); ok {
+		r.RebuildIndex()
+	}
+
+	// 5c: 类/枚举/字段级语法糖。此阶段只新增定义（AddDefinition 增量维护索引），
+	// 不再就地改写既有元素标识。
+	if clazz, ok := fCtx.FindByKind(model.Class); ok {
+		for _, entry := range clazz {
+			if entry.Node.Kind() == "class_declaration" {
+				c.desugar.DesugarDefaultConstructor(entry.Element, entry.Node, fCtx)
+				c.desugar.DesugarLombok(entry.Element, entry.Node, fCtx)
 			}
 		}
 	}

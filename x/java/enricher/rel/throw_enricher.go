@@ -20,8 +20,11 @@ func (e *ThrowEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 
 	if node != nil {
 		rel.Mores[constants.RelAstKind] = "throw_statement"
-		rel.Target.Name = helper.Clean(rel.Target.Name)
-		rel.Target.QualifiedName = helper.Clean(rel.Target.QualifiedName)
+		// 仅外部兜底符号可清洗；内部异常类型元素与全局/文件索引共享指针，改写即脱节。
+		if rel.Target.IsFormExternal {
+			rel.Target.Name = helper.Clean(rel.Target.Name)
+			rel.Target.QualifiedName = helper.Clean(rel.Target.QualifiedName)
+		}
 		if node.Kind() == "type_identifier" || (node.Parent() != nil && node.Parent().Kind() == "object_creation_expression") {
 			rel.Mores[constants.RelThrowIsRuntime] = true
 		} else if node.Kind() == "identifier" {

@@ -135,6 +135,19 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 	}
 	ec.Profiler.AddStageSub("collector", "collector.normalize", time.Since(normStart))
 
+	// 路径相对化与跨文件归一化都会就地改写元素标识（File 元素 QN 绝对→相对、
+	// C/C++ 类外定义 QN 补全、Method→Function 归正）。这些改写发生在各文件
+	// FileContext 的派生索引（短名/QN/Kind/声明定义键）建立之后，必须重建，
+	// 否则文件内查找按旧键未命中会回退全局主索引——同 QN 跨文件时命中别的文件。
+	// 放在注册之前、所有归一化之后统一执行一次。
+	reindexStart := time.Now()
+	for _, c := range pending {
+		if r, ok := c.fc.(core.DefinitionReindexer); ok {
+			r.RebuildIndex()
+		}
+	}
+	ec.Profiler.AddStageSub("collector", "collector.reindex", time.Since(reindexStart))
+
 	regStart := time.Now()
 	for _, c := range pending {
 		ec.GC.RegisterFileContext(c.fc)
