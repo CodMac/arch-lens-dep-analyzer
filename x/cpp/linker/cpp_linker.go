@@ -168,11 +168,14 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 		}
 		// 同一函数可能在多个头文件重复声明，全部建链，避免只连第一个声明而丢失其余。
 		for _, def := range info.defs {
-			// 只与定义文件 include 闭包内的声明配对：C++ 定义必须能看到其声明，
-			// 否则会把不同翻译单元中同签名的独立函数（如各测试程序的 main）误配。
-			visible := closures.visible(def.Path)
+			// 只与同一翻译单元内的声明配对，否则会把不同 TU 中同签名的独立函数
+			// （如各测试程序的 main）误配。两种合法形态：
+			//   1) 定义文件 include 声明文件（.cc → .hh）；
+			//   2) 声明文件 include 定义文件（`Foo.hh` 末尾 include `Foo-impl.hh`，
+			//      类外成员定义写在 impl 头中）——此时含 Foo.hh 的 TU 先看到声明、
+			//      再看到定义，属于同一 TU，必须视为可见。
 			for _, decl := range info.decls {
-				if !visible[decl.Path] {
+				if !closures.sameTU(def.Path, decl.Path) {
 					continue
 				}
 				// 去重键必须含定义文件路径：同一 QN+签名的定义可能出现在多个文件
@@ -229,9 +232,9 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 			continue
 		}
 		for _, def := range info.defs {
-			visible := closures.visible(def.Path)
 			for _, decl := range info.decls {
-				if !visible[decl.Path] {
+				// 与函数同为「同一翻译单元」判定（含 impl 头、共同包含者形态）。
+				if !closures.sameTU(def.Path, decl.Path) {
 					continue
 				}
 				key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
@@ -255,13 +258,79 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 type includeClosureCache struct {
 	files map[string]core.FileContext
 	cache map[string]map[string]bool
+	// importers 是 include 关系的反向索引（直接包含某文件的文件）。
+	// sameTU 用它求「共同包含者」，判定两个文件是否出现在同一翻译单元。
+	importers map[string][]string
+	ancestors map[string]map[string]bool
 }
 
 func newIncludeClosureCache(gc core.GlobalContext) *includeClosureCache {
-	return &includeClosureCache{
-		files: gc.FileContexts(),
-		cache: make(map[string]map[string]bool),
+	c := &includeClosureCache{
+		files:     gc.FileContexts(),
+		cache:     make(map[string]map[string]bool),
+		importers: make(map[string][]string),
+		ancestors: make(map[string]map[string]bool),
 	}
+	for path, fc := range c.files {
+		for _, imps := range fc.Imports() {
+			for _, imp := range imps {
+				if imp == nil {
+					continue
+				}
+				for _, included := range resolveIncludePath(c.files, fc.FilePath(), imp.RawImportPath) {
+					c.importers[included] = append(c.importers[included], path)
+				}
+			}
+		}
+	}
+	return c
+}
+
+// sameTU 判定两个文件是否出现在同一翻译单元中：
+//   - a 的 include 闭包含 b，或 b 的闭包含 a（直接/间接包含关系）；
+//   - 或存在共同的包含者 root，其闭包同时含 a 与 b（如 `rpc.hh` 同时包含
+//     声明所在的 `rpc_types.hh` 与定义所在的 `rpc_impl.hh`）。
+//
+// 同签名同 QN 的声明/定义只有落在同一 TU 才可能是同一实体；不同 TU 中
+// 的同签名独立函数（如各示例的 main）不会被误配。
+func (c *includeClosureCache) sameTU(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if c.visible(a)[b] || c.visible(b)[a] {
+		return true
+	}
+	aa := c.ancestorSet(a)
+	if len(aa) == 0 {
+		return false
+	}
+	for anc := range c.ancestorSet(b) {
+		if aa[anc] {
+			return true
+		}
+	}
+	return false
+}
+
+// ancestorSet 返回包含 from（传递）的所有文件集合，含 from 自身。
+func (c *includeClosureCache) ancestorSet(from string) map[string]bool {
+	if m, ok := c.ancestors[from]; ok {
+		return m
+	}
+	seen := map[string]bool{from: true}
+	queue := []string{from}
+	for len(queue) > 0 {
+		path := queue[0]
+		queue = queue[1:]
+		for _, importer := range c.importers[path] {
+			if !seen[importer] {
+				seen[importer] = true
+				queue = append(queue, importer)
+			}
+		}
+	}
+	c.ancestors[from] = seen
+	return seen
 }
 
 // visible 返回 from 文件通过 #include（传递）可达的文件集合，含 from 自身。

@@ -273,7 +273,9 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | `static` 成员函数（类内声明 + 类外定义） | **参与配对**（外部链接） |
 | 同一函数在多个头文件声明 | 定义与**全部**声明分别建链 |
 | 同一 QN+签名在多个文件各有定义（条件编译桩类、合并副本、inline 分支） | **每份定义各自建链**：去重键含定义文件路径，避免后到定义被误判为重复而丢失 |
-| 声明所在头文件不在定义文件的 include 闭包内 | **不配对**：C++ 定义必须能看到其声明，否则会把不同翻译单元中同签名的独立函数（如各测试程序的 `main`）误配 |
+| 声明所在头文件与定义文件不在同一翻译单元 | **不配对**：C++ 定义必须能看到其声明，否则会把不同翻译单元中同签名的独立函数（如各测试程序的 `main`）误配。“同一翻译单元”判定：二者互为（传递）include 闭包，或存在同时（传递）包含二者的共同头（见下条） |
+| 声明头末尾 `#include` 实现头（`iostream.hh` → `iostream-impl.hh`，类外成员定义写在 impl 头中） | **配对**：`iostream.hh` 的 include 闭包含实现头；含 `iostream.hh` 的 TU 先见声明、再见定义，属同一 TU |
+| 声明头与实现头由第三个头共同包含（`rpc.hh` 同时 `#include` `rpc_types.hh` 与 `rpc_impl.hh`） | **配对**：二者存在共同（传递）包含者；Linker 用反向 importers 索引求祖先集合交集判定同一 TU |
 | 多个目录存在同名头文件（各示例工程各有 `ofApp.h`） | include 解析按「包含文件同目录 → 根相对精确 → 路径后缀择近（公共目录前缀最长，同分取字典序最小）」只解析出**一个**目标；否则全部同名头文件互相可见，声明-定义交叉配对会呈乘积级膨胀 |
 | Windows 反斜杠 include（`#include "..\ofApp.h"`、`<sub\foo.h>`） | Collector 存储前统一把 `\` 归一为 `/`；Linker/上下文解析与 Extractor 查找再做一次防御性归一，跨平台行为一致 |
 | 只声明无定义（`extern int extFunc()`） | 声明照常产出，**不建 ImplLink** |
@@ -780,6 +782,8 @@ type expr struct {
   | `TestLinkerCppImplLinkDirection` | ImplLink 方向定义→声明 |
   | `TestLinkerCppVariableImplLink` | extern 全局变量声明/定义建 ImplLink（定义 .cpp → 声明 .h） |
   | `TestLinkerCppVariableImplLinkElaborated` | 变量 ImplLink 签名归一化 elaborated-type：声明 `extern struct ElabNode v;` 与定义 `ElabNode v;` 仍配对 |
+  | `TestLinkerCppImplLinkImplHeader` | 声明头末尾 include 实现头形态：方法与 extern 变量均建 ImplLink（定义 → 声明） |
+  | `TestLinkerCppImplLinkSiblingHeaders` | 声明头与实现头由第三个头共同包含形态：同一 TU 判定下建 ImplLink |
   | `TestResolverCall` | 自由函数/成员/指针成员/静态/命名空间限定调用 |
   | `TestResolverCreate` | `new` 表达式 + 构造器 CALL |
   | `TestResolverUse` / `TestResolverAssign` | 变量/字段/枚举常量读写 |

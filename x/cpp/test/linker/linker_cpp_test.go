@@ -200,3 +200,47 @@ func TestLinkerCppImplLinkSameBasenameHeaders(t *testing.T) {
 		}
 	}
 }
+
+// TestLinkerCppImplLinkImplHeader 声明头末尾包含实现头（`Foo.hh` include
+// `Foo-impl.hh`，类外成员定义写在 impl 头中）时，定义与声明属于同一翻译
+// 单元，必须建 ImplLink。此前的可见性判定只认「定义文件 include 声明文件」，
+// 漏掉这一反向形态，导致 seastar iostream/rpc 等大量 impl 头成员未配对。
+func TestLinkerCppImplLinkImplHeader(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "linker/cpp/impl_header_inc", "*.hh", "*.cc")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	methods := []string{"Widget::size() const", "Widget::reset()"}
+	for _, qn := range methods {
+		qn := qn
+		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink &&
+				r.Source.QualifiedName == qn && r.Source.Kind == model.Method &&
+				r.Source.Path == "linker/cpp/impl_header_inc/widget-impl.hh" &&
+				r.Target.QualifiedName == qn && r.Target.Kind == model.MethodDecl &&
+				r.Target.Path == "linker/cpp/impl_header_inc/widget.hh"
+		})
+	}
+
+	// 全局变量同样：extern 声明在 widget.hh，定义在 widget-impl.hh。
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			r.Source.QualifiedName == "widget_count" &&
+			r.Target.QualifiedName == "widget_count"
+	})
+}
+
+// TestLinkerCppImplLinkSiblingHeaders 声明与定义分别位于两个兄弟头，
+// 由第三个头同时包含（`rpc.hh` 同时 include `rpc_types.hh` 与 `rpc_impl.hh`）
+// 时，二者出现在同一 TU，必须建 ImplLink。
+func TestLinkerCppImplLinkSiblingHeaders(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "linker/cpp/impl_sibling_headers", "*.hh", "*.cc")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			r.Source.QualifiedName == "Svc::id() const" && r.Source.Kind == model.Method &&
+			r.Source.Path == "linker/cpp/impl_sibling_headers/impl.hh" &&
+			r.Target.QualifiedName == "Svc::id() const" && r.Target.Kind == model.MethodDecl &&
+			r.Target.Path == "linker/cpp/impl_sibling_headers/decl.hh"
+	})
+}
