@@ -381,9 +381,10 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 		// methodReturnContainer 的 Clean 会剥离 []，得到元素类型容器。
 		// 仅限返回类型确为数组；非数组返回值的下标访问保持原有断链语义。
 		if curr.Kind == model.Method {
+			// 外部方法（NewExternalElement）没有 Extra，不能用 curr.Extra 直接取 Mores。
 			rt := cr.specializedType[curr]
 			if rt == "" {
-				rt, _ = curr.Extra.Mores[constants.MethodReturnType].(string)
+				rt = memberTypeText(curr)
 			}
 			if strings.HasSuffix(strings.TrimSpace(rt), "[]") {
 				if elem := cr.methodReturnContainer(curr, seg.ASTNode); elem != nil {
@@ -770,7 +771,7 @@ func (cr *ChainResolver) qualifySpecializedType(raw, sp string, member *model.Co
 			outer = e.QualifiedName
 		}
 	}
-	if outer == "" && member.Kind == model.Method {
+	if outer == "" && member.Kind == model.Method && member.Extra != nil {
 		if qn, _ := member.Extra.Mores[constants.MethodReturnTypeWithQN].(string); qn != "" && !strings.Contains(qn, "<") {
 			outer = qn
 		}

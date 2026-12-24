@@ -957,6 +957,86 @@ func TestCollectorS7Lombok(t *testing.T) {
 		}
 	})
 
+	// --- boolean isXxx 字段：getter 保持 isXxx()，setter 去掉 is 前缀（setXxx） ---
+	t.Run("BooleanIsPrefix", func(t *testing.T) {
+		// 原始 boolean `isActive`：getter=isActive()，setter=setActive(boolean isActive)。
+		// 形参名沿用字段名（Lombok/delombok 行为），不是去前缀后的属性名。
+		AssertDef(t, gc, "com.example.lombok.BooleanIsField.isActive()", model.Method)
+		AssertDef(t, gc, "com.example.lombok.BooleanIsField.setActive(boolean)", model.Method)
+		AssertMores(t, gc, "com.example.lombok.BooleanIsField.setActive(boolean)",
+			constants.MethodParameters, []string{"boolean isActive"})
+		AssertSig(t, gc, "com.example.lombok.BooleanIsField.setActive(boolean)", "(boolean isActive)")
+		AssertNoDef(t, gc, "com.example.lombok.BooleanIsField.setIsActive(boolean)")
+		AssertNoDef(t, gc, "com.example.lombok.BooleanIsField.isIsActive()")
+		AssertNoDef(t, gc, "com.example.lombok.BooleanIsField.getIsActive()")
+
+		// 包装 Boolean `isEnabled`：不剥离 is，getter=getIsEnabled()，setter=setIsEnabled(Boolean)。
+		AssertDef(t, gc, "com.example.lombok.BooleanIsField.getIsEnabled()", model.Method)
+		AssertDef(t, gc, "com.example.lombok.BooleanIsField.setIsEnabled(Boolean)", model.Method)
+		AssertNoDef(t, gc, "com.example.lombok.BooleanIsField.isEnabled()")
+
+		// 普通 boolean / 其它字段不受影响。
+		AssertDef(t, gc, "com.example.lombok.BooleanIsField.isVisible()", model.Method)
+		AssertDef(t, gc, "com.example.lombok.BooleanIsField.setVisible(boolean)", model.Method)
+	})
+
+	// --- 访问器命名矩阵：is 前缀剥离只对「原始 boolean + is+大写」生效，
+	// 且 setter 形参名始终沿用字段名（与 delombok 一致）。---
+	t.Run("AccessorNamingMatrix", func(t *testing.T) {
+		cases := []struct {
+			field, getter, setter, setterParams string
+		}{
+			{"is", "isIs()", "setIs(boolean)", "boolean is"},
+			{"isA", "isA()", "setA(boolean)", "boolean isA"},
+			{"isURL", "isURL()", "setURL(boolean)", "boolean isURL"},
+			{"is_active", "isIs_active()", "setIs_active(boolean)", "boolean is_active"},
+			{"isActive", "isActive()", "setActive(boolean)", "boolean isActive"},
+			{"isEnabled", "getIsEnabled()", "setIsEnabled(Boolean)", "Boolean isEnabled"},
+			{"flags", "getFlags()", "setFlags(boolean[])", "boolean[] flags"},
+		}
+		for _, c := range cases {
+			owner := "com.example.lombok.AccessorEdgeCases."
+			AssertDef(t, gc, owner+c.getter, model.Method)
+			setterQN := owner + c.setter
+			AssertDef(t, gc, setterQN, model.Method)
+			AssertMores(t, gc, setterQN, constants.MethodParameters, []string{c.setterParams})
+			// 反向：凡是发生 is 前缀剥离的，绝不能同时生成叠加前缀的名字
+			// （旧实现 setIsActive / isIsActive）。未剥离者两者本就同名，跳过。
+			cap := strings.ToUpper(c.field[:1]) + c.field[1:]
+			if c.setter != "set"+cap {
+				AssertNoDef(t, gc, owner+"set"+cap)
+			}
+			if c.getter != "is"+cap+"()" {
+				AssertNoDef(t, gc, owner+"is"+cap+"()")
+			}
+		}
+
+		// @Builder 的方法名与形参名都沿用字段名（isOn 字段 -> Builder.isOn(boolean isOn)），
+		// 不剥离 is 前缀。真实仓库 InputMedia 手写 Builder 亦为 isNewMedia(boolean isNewMedia)。
+		buildSetter := "com.example.lombok.AccessorEdgeCases.Buildable.Builder.isOn(boolean)"
+		AssertDef(t, gc, buildSetter, model.Method)
+		AssertMores(t, gc, buildSetter, constants.MethodParameters, []string{"boolean isOn"})
+		AssertNoDef(t, gc, "com.example.lombok.AccessorEdgeCases.Buildable.Builder.on(boolean)")
+
+		// @Accessors(chain=true) 叠加 isXxx：setter 仍去 is（setReady），
+		// 返回宿主类以便链式调用，形参名用字段名。
+		chainSetter := "com.example.lombok.AccessorEdgeCases.Chained.setReady(boolean)"
+		AssertDef(t, gc, chainSetter, model.Method)
+		AssertMores(t, gc, chainSetter, constants.MethodReturnType, "com.example.lombok.AccessorEdgeCases.Chained")
+		AssertMores(t, gc, chainSetter, constants.MethodParameters, []string{"boolean isReady"})
+	})
+
+	// --- 字段级 @Getter/@Setter 作用于 static 字段：访问器必须是 static ---
+	t.Run("StaticFieldAccessors", func(t *testing.T) {
+		owner := "com.example.lombok.AccessorEdgeCases."
+		AssertDef(t, gc, owner+"getStaticField()", model.Method)
+		AssertDef(t, gc, owner+"setStaticField(String)", model.Method)
+		AssertMods(t, gc, owner+"getStaticField()", "public", "static")
+		AssertMods(t, gc, owner+"setStaticField(String)", "public", "static")
+		AssertSig(t, gc, owner+"getStaticField()", "public static")
+		AssertSig(t, gc, owner+"setStaticField(String)", "public static")
+	})
+
 	// --- Getter/Setter 边界：static 字段不生成 getter/setter ---
 	t.Run("StaticNegatives", func(t *testing.T) {
 		// EdgeCases.staticField 是 static，@Data 不为其生成访问器

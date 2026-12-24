@@ -420,10 +420,11 @@ func (c *DeSugar) lombokGetterForField(elem *model.CodeElement, fieldEntry *core
 	// （否则生成的 getter 名与真实字节码不符，调用方 getXxx() 解析失败）。
 	// 已是 isXxx（is + 大写）的 boolean 字段直接用字段名，避免 isIsXxx。
 	var getterName string
+	base := lombokAccessorBase(fieldName, fieldType)
 	switch {
 	case fieldType != "boolean":
 		getterName = "get" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
-	case len(fieldName) > 2 && strings.HasPrefix(fieldName, "is") && fieldName[2] >= 'A' && fieldName[2] <= 'Z':
+	case base != fieldName:
 		getterName = fieldName
 	default:
 		getterName = "is" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
@@ -435,15 +436,20 @@ func (c *DeSugar) lombokGetterForField(elem *model.CodeElement, fieldEntry *core
 
 	getterQN := c.resolver.BuildQualifiedName(elem.QualifiedName, getterName+"()")
 
+	// 字段级 @Getter 作用于 static 字段时生成 static getter（类级 @Getter 跳过
+	// static 字段，只有 allowStatic 才走到这里）。缺失 static 会让静态调用被
+	// 成员解析的静态过滤拒绝，CALL 退化为外部符号。
+	accessorMods, accessorPrefix := lombokAccessorModifiers(isStatic)
+
 	addDef(fCtx, &model.CodeElement{
 		Kind:          model.Method,
 		Name:          getterName,
 		QualifiedName: getterQN,
 		Path:          fCtx.FilePath(),
 		Location:      elem.Location,
-		Signature:     fmt.Sprintf("public %s %s()", fieldType, getterName),
+		Signature:     fmt.Sprintf("%s %s %s()", accessorPrefix, fieldType, getterName),
 		Extra: &model.Extra{
-			Modifiers:   []string{"public"},
+			Modifiers:   accessorMods,
 			Annotations: make([]string, 0),
 			Mores: map[string]interface{}{
 				constants.MethodIsConstructor:     false,
@@ -454,6 +460,28 @@ func (c *DeSugar) lombokGetterForField(elem *model.CodeElement, fieldEntry *core
 		},
 		IsFormSugar: true,
 	}, elem.QualifiedName, node)
+}
+
+// lombokAccessorBase 返回 Lombok 访问器使用的属性名。
+// 原始类型 boolean 且字段名为 is + 大写（isRunning）时，属性名为去掉 is 的
+// 部分（running）：getter 仍是 isRunning()，但 setter 是 setRunning(...)。
+// 其余情况属性名即字段名；包装类型 Boolean 不做剥离。
+func lombokAccessorBase(fieldName, fieldType string) string {
+	if fieldType == "boolean" && len(fieldName) > 2 && strings.HasPrefix(fieldName, "is") &&
+		fieldName[2] >= 'A' && fieldName[2] <= 'Z' {
+		return strings.ToLower(fieldName[2:3]) + fieldName[3:]
+	}
+	return fieldName
+}
+
+// lombokAccessorModifiers 返回访问器的修饰符列表与 Signature 前缀。
+// 字段级 @Getter/@Setter 可作用于 static 字段，此时 Lombok 生成 static 访问器；
+// 修饰符必须真实写入元素，否则静态调用解析会被静态过滤拒绝。
+func lombokAccessorModifiers(isStatic bool) ([]string, string) {
+	if isStatic {
+		return []string{"public", "static"}, "public static"
+	}
+	return []string{"public"}, "public"
 }
 
 // lombokAccessorsChain 判断注解集合是否含 @Accessors(chain = true)。
@@ -508,7 +536,12 @@ func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core
 		return
 	}
 
-	setterName := "set" + strings.ToUpper(fieldName[:1]) + fieldName[1:]
+	// Lombok 的属性名：原始 boolean 且字段名为 is+大写 时去掉 is 前缀，
+	// setter 为 setXxx（isNewMedia -> setNewMedia）。形参名仍沿用字段名
+	// （setNewMedia(boolean isNewMedia)），与 Lombok/delombok 生成的源码一致。
+	base := lombokAccessorBase(fieldName, fieldType)
+	setterName := "set" + strings.ToUpper(base[:1]) + base[1:]
+	paramName := fieldName
 
 	// QN 参数列表剥泛型实参（保留 []/...），与源码方法规则一致；
 	// Signature / MethodParameters 仍用原始类型（含泛型），供展示与类型解析。
@@ -529,15 +562,17 @@ func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core
 		retDisplay = elem.Name
 	}
 
+	accessorMods, accessorPrefix := lombokAccessorModifiers(isStatic)
+
 	addDef(fCtx, &model.CodeElement{
 		Kind:          model.Method,
 		Name:          setterName,
 		QualifiedName: setterQN,
 		Path:          fCtx.FilePath(),
 		Location:      elem.Location,
-		Signature:     fmt.Sprintf("public %s %s(%s %s)", retDisplay, setterName, fieldType, fieldName),
+		Signature:     fmt.Sprintf("%s %s %s(%s %s)", accessorPrefix, retDisplay, setterName, fieldType, paramName),
 		Extra: &model.Extra{
-			Modifiers:   []string{"public"},
+			Modifiers:   accessorMods,
 			Annotations: make([]string, 0),
 			Mores: map[string]interface{}{
 				constants.MethodIsConstructor:     false,
@@ -546,7 +581,7 @@ func (c *DeSugar) lombokSetterForField(elem *model.CodeElement, fieldEntry *core
 				// 缺失会导致方法无 return_type Mores（下游 RETURN 判空、
 				// 展示层与方法契约不一致）。
 				constants.MethodReturnType: retType,
-				constants.MethodParameters: []string{fieldType + " " + fieldName},
+				constants.MethodParameters: []string{fieldType + " " + paramName},
 			},
 		},
 		IsFormSugar: true,
