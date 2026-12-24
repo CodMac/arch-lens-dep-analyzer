@@ -3300,3 +3300,142 @@ func TestTypenameFunctionalCastMatrix(t *testing.T) {
 		})
 	}
 }
+
+// TestMultilineSyntaxFixupsMatrix 穷举「关键字/宏与操作数之间隔着换行、空行或
+// 注释」的形态。这些形态此前由逐行规则处理，跨行时静默失效并让整段声明变成
+// tree-sitter ERROR：
+//   - `if\nconsteval` / `if !\nconsteval` / 中间夹注释；
+//   - `if` 与守卫宏之间夹空行、单行注释、多行块注释；
+//   - `extern\ntemplate class X<int>;`；
+//   - 表达式位置 `typename X<(N > 0)>()` / `typename X<decltype(a > b)>()`：
+//     模板实参内的 `>` 是关系运算符，不能提前闭合 angle。
+//
+// 每个用例同时断言等长与「归一化后可被 tree-sitter 无 ERROR 解析」。
+func TestMultilineSyntaxFixupsMatrix(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		absent  []string
+		present []string
+	}{
+		{
+			name:    "consteval 换行",
+			src:     "void f() { if\nconsteval { g(); } }\n",
+			absent:  []string{"consteval"},
+			present: []string{"if\n(1)"},
+		},
+		{
+			name:    "consteval 取反换行",
+			src:     "void f() { if !\nconsteval { g(); } }\n",
+			absent:  []string{"consteval"},
+			present: []string{"(!(1))"},
+		},
+		{
+			name:    "consteval 跨行注释",
+			src:     "void f() { if /* c\nc */ !\n/* d */consteval { g(); } }\n",
+			absent:  []string{"consteval"},
+			present: []string{"(!(1))"},
+		},
+		{
+			name:    "控制宏跨空行",
+			src:     "#define M(x) (x)\nvoid f() {\nif\n\nM (1) { g(); }\n}\n",
+			absent:  []string{"M (1)"},
+			present: []string{"(1) { g(); }"},
+		},
+		{
+			name:    "控制宏跨多行行注释",
+			src:     "#define M(x) (x)\nvoid f() {\nif\n// a\n// b\nM (1) { g(); }\n}\n",
+			absent:  []string{"M (1)"},
+			present: []string{"if\n// a\n// b\n"},
+		},
+		{
+			name:    "控制宏跨多行块注释",
+			src:     "#define M(x) (x)\nvoid f() {\nif /* a\nb\nc */ M (1) { g(); }\n}\n",
+			absent:  []string{"M (1)"},
+			present: []string{"c */   (1)"},
+		},
+		{
+			name:    "extern template 换行",
+			src:     "template <class T> class X {};\nextern\ntemplate class X<int>;\n",
+			absent:  []string{"extern\ntemplate"},
+			present: []string{"template class X<int>"},
+		},
+		{
+			name:    "extern template 跨注释",
+			src:     "template <class T> class X {};\nextern /* c\nc */ template class X<int>;\n",
+			absent:  []string{"extern /*"},
+			present: []string{"template class X<int>"},
+		},
+		{
+			name:    "typename 实参内关系运算符",
+			src:     "struct X {};\nvoid f() { g(typename X<(1>0)>()); }\n",
+			absent:  []string{"typename X"},
+			present: []string{"X<(1>0)>()"},
+		},
+		{
+			name:    "typename decltype 内关系运算符",
+			src:     "struct X {};\nvoid f() { g(typename X<decltype(1 > 0)>()); }\n",
+			absent:  []string{"typename X"},
+			present: []string{"X<decltype(1 > 0)>()"},
+		},
+		{
+			name:    "负值-if constexpr 保留",
+			src:     "void f() { if constexpr (true) { g(); } }\n",
+			present: []string{"if constexpr (true)"},
+		},
+		{
+			name:    "负值-extern C 保留",
+			src:     "extern \"C\" { void f(); }\n",
+			present: []string{"extern \"C\""},
+		},
+		{
+			name:    "负值-extern 变量保留",
+			src:     "extern int g;\n",
+			present: []string{"extern int g;"},
+		},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			src := []byte(c.src)
+			out := preproc.NormalizeMacrosWith(src, nil, nil)
+			if len(out) != len(src) {
+				t.Fatalf("length changed: %d -> %d\n%s", len(src), len(out), out)
+			}
+			for _, bad := range c.absent {
+				if bytes.Contains(out, []byte(bad)) {
+					t.Errorf("fragment %q should be blanked:\n%s", bad, out)
+				}
+			}
+			for _, want := range c.present {
+				if !bytes.Contains(out, []byte(want)) {
+					t.Errorf("fragment %q lost:\n%s", want, out)
+				}
+			}
+			parser := sitter.NewParser()
+			parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+			tree := parser.Parse(out, nil)
+			// 只统计真实 ERROR 节点：extern template 的显式实例化在
+			// tree-sitter-cpp 中会补一个零宽 missing identifier（语法容许的
+			// 不完整节点），不属于本次要消除的级联 ERROR。
+			if nerr := countPreprocErrorNodes(tree.RootNode()); nerr != 0 {
+				t.Fatalf("normalized source still has %d ERROR nodes:\n%s", nerr, out)
+			}
+		})
+	}
+}
+
+// countPreprocErrorNodes 只统计 ERROR/IsError 节点（不含 IsMissing）。
+func countPreprocErrorNodes(n *sitter.Node) int {
+	if n == nil {
+		return 0
+	}
+	count := 0
+	if n.IsError() || n.Kind() == "ERROR" {
+		count++
+	}
+	for i := uint(0); i < n.ChildCount(); i++ {
+		count += countPreprocErrorNodes(n.Child(i))
+	}
+	return count
+}

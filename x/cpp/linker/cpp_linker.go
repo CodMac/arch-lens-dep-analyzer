@@ -61,6 +61,9 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 	for _, rel := range relMap {
 		result = append(result, rel)
 	}
+	// relMap 迭代顺序来自 Go map（随机）。按统一的关系身份键稳定排序，
+	// 保证 `.archlen` 产物与下游阶段输入可逐字节复现。
+	model.SortRelations(result)
 	return result
 }
 
@@ -123,10 +126,11 @@ func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.
 // 签名 = 完整 QN（含 ns::Class）+ 参数类型列表；static 函数无声明不参与；
 // 只声明无定义不建链接。
 func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
+	// 索引只保存配对候选；签名一律在产出关系时从定义端元素重新推导，
+	// 避免「谁先创建索引项」决定 Mores（Definition 顺序来自并行收集，非契约）。
 	type sigInfo struct {
-		signature string
-		defs      []*model.CodeElement
-		decls     []*model.CodeElement
+		defs  []*model.CodeElement
+		decls []*model.CodeElement
 	}
 	// 实测：签名推导虽为纯 CPU 工作，但只占 linker 总耗时的小部分；按核分片会产生
 	// 多份索引 map 并在合并时放大内存与遍历成本，整阶段反而变慢（bde 516s→679s）。
@@ -149,7 +153,7 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 		for _, key := range implLinkKeys(elem, sig) {
 			info := index[key]
 			if info == nil {
-				info = &sigInfo{signature: sig}
+				info = &sigInfo{}
 				index[key] = info
 			}
 			if isDeclKind(elem.Kind) {
@@ -162,12 +166,14 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 
 	closures := newIncludeClosureCache(gc)
 	for _, info := range index {
-		sig := info.signature
 		if len(info.defs) == 0 || len(info.decls) == 0 {
 			continue
 		}
 		// 同一函数可能在多个头文件重复声明，全部建链，避免只连第一个声明而丢失其余。
 		for _, def := range info.defs {
+			// 关系的签名属于定义端；声明端拼写可能与实现不同（QN 兜底键配对的
+			// 典型场景），不能复用索引项里先到元素的签名。
+			sig := implSignature(def)
 			// 只与同一翻译单元内的声明配对，否则会把不同 TU 中同签名的独立函数
 			// （如各测试程序的 main）误配。两种合法形态：
 			//   1) 定义文件 include 声明文件（.cc → .hh）；
@@ -203,10 +209,6 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 	type varInfo struct {
 		defs  []*model.CodeElement
 		decls []*model.CodeElement
-		// sig 是写入关系的规范签名：同一变量可能有多个等价键（raw / 展开后
-		// type_with_qn），若按命中的键写会受 map 迭代顺序影响而产生不稳定 Mores。
-		// 统一取元素的首选规范签名，保证输出确定。
-		sig string
 	}
 	index := make(map[string]*varInfo)
 	for _, def := range defs {
@@ -218,15 +220,12 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 		// 类型、`long int` vs `long`、`unsigned` vs `unsigned int`、`struct X` vs `X`）。
 		// 与函数 ImplLink 一样按「规范化类型」建多键：raw_type 与展开后的 type_with_qn
 		// 各产一个候选键，任一同键即配对，避免等价拼写漏配。
-		keys, canonical := varLinkKeys(elem)
+		keys, _ := varLinkKeys(elem)
 		for _, sig := range keys {
 			info := index[sig]
 			if info == nil {
 				info = &varInfo{}
 				index[sig] = info
-			}
-			if info.sig == "" {
-				info.sig = canonical
 			}
 			if isDeclarationElem(elem) {
 				info.decls = append(info.decls, elem)
@@ -242,6 +241,9 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 			continue
 		}
 		for _, def := range info.defs {
+			// 变量签名同样由定义端重新推导：同一变量可有 raw/展开后两个等价键，
+			// 索引项里「先到元素」的拼写不能代表配对关系。
+			_, defSig := varLinkKeys(def)
 			for _, decl := range info.decls {
 				// 与函数同为「同一翻译单元」判定（含 impl 头、共同包含者形态）。
 				if !closures.sameTU(def.Path, decl.Path) {
@@ -256,7 +258,7 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 					Source:   def,
 					Target:   decl,
 					Location: def.Location,
-					Mores:    map[string]interface{}{constants.RelImplLinkSignature: info.sig},
+					Mores:    map[string]interface{}{constants.RelImplLinkSignature: defSig},
 				}
 			}
 		}

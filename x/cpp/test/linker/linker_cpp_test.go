@@ -366,3 +366,78 @@ func TestLinkerCppImplLinkSiblingHeaders(t *testing.T) {
 			r.Target.Path == "linker/cpp/impl_sibling_headers/decl.hh"
 	})
 }
+
+// TestLinkerCppImplLinkSignatureFromDefinition 回归：变量/函数 ImplLink 的
+// Mores 签名必须由**定义端**推导，不能取「先创建索引项元素」的拼写。声明端
+// 的 type_with_qn 可能未解析（`Dep`），定义端解析为 `st::Dep`；若按命中键或
+// 先到元素写 Mores，同一关系会在两种拼写间随收集顺序漂移。
+func TestLinkerCppImplLinkSignatureFromDefinition(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "extractor/cpp/structural", "*.h", "*.cpp")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	rel := testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			r.Source.QualifiedName == "st::g_dep" && r.Source.Kind == model.Variable &&
+			r.Source.Path == "extractor/cpp/structural/structural.cpp" &&
+			r.Target.QualifiedName == "st::g_dep" && r.Target.Kind == model.Variable &&
+			r.Target.Path == "extractor/cpp/structural/structural.h"
+	})
+	sig, _ := rel.Mores[constants.RelImplLinkSignature].(string)
+	if sig != "st::g_dep|st::Dep" {
+		t.Fatalf("variable ImplLink signature = %q, want definition-side canonical %q", sig, "st::g_dep|st::Dep")
+	}
+}
+
+// TestLinkerCppImplLinkOrderInvariant 输入文件顺序（影响并行收集的 Definitions
+// 顺序）反转后，ImplLink 的签名字符串必须完全一致。
+func TestLinkerCppImplLinkOrderInvariant(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "linker/cpp/impl_sig_determinism", "*.hh", "*.cc")
+	reversed := []string{paths[len(paths)-1], paths[0]}
+
+	sigOf := func(ps []string) string {
+		ec := testsupport.RunPipeline(t, "x/cpp/testdata", ps, core.LevelRaw)
+		rel := testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink &&
+				r.Source.QualifiedName == "sd::f(Box)" && r.Source.Kind == model.Function &&
+				r.Target.QualifiedName == "sd::f(Box)" && r.Target.Kind == model.FunctionDecl
+		})
+		sig, _ := rel.Mores[constants.RelImplLinkSignature].(string)
+		return sig
+	}
+	forward, backward := sigOf(paths), sigOf(reversed)
+	if forward != backward {
+		t.Fatalf("ImplLink signature depends on input order: %q vs %q", forward, backward)
+	}
+	if forward != "sd::f(sd::Box)" {
+		t.Fatalf("unexpected ImplLink signature %q", forward)
+	}
+}
+
+// TestLinkerCppRelationOrderDeterministic 关系输出顺序必须与 map 迭代顺序无关：
+// 同一输入跑两遍，关系身份序列应逐项相同。
+func TestLinkerCppRelationOrderDeterministic(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "extractor/cpp/structural", "*.h", "*.cpp")
+
+	identity := func() []string {
+		ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+		out := make([]string, 0, len(ec.Relations))
+		for _, r := range ec.Relations {
+			loc := ""
+			if r.Location != nil {
+				loc = r.Location.FilePath
+			}
+			out = append(out, string(r.Type)+"|"+r.Source.Path+"|"+r.Source.QualifiedName+"|"+
+				r.Target.Path+"|"+r.Target.QualifiedName+"|"+loc)
+		}
+		return out
+	}
+	a, b := identity(), identity()
+	if len(a) != len(b) {
+		t.Fatalf("relation count differs across runs: %d vs %d", len(a), len(b))
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			t.Fatalf("relation order differs at %d:\n  %s\n  %s", i, a[i], b[i])
+		}
+	}
+}

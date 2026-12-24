@@ -342,8 +342,10 @@ func (s *NoiseFilterStage) Execute(ec *EngineContext) error {
 	filter := ec.Impl.NoiseFilter
 	filter.SetLevel(ec.Config.FilterLevel)
 
-	// LevelRaw 直通。
+	// LevelRaw 直通（仍需统一排序：关系由 extractor 并行 append、linker 经
+	// map 汇总，插入顺序不稳定，导出前必须确定化）。
 	if ec.Config.FilterLevel == core.LevelRaw {
+		model.SortRelations(ec.Relations)
 		return nil
 	}
 
@@ -353,6 +355,7 @@ func (s *NoiseFilterStage) Execute(ec *EngineContext) error {
 			result = append(result, rel)
 		}
 	}
+	model.SortRelations(result)
 	ec.Relations = result
 	return nil
 }

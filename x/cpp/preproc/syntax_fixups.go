@@ -276,10 +276,6 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				// 小写调用约定关键字（MSVC/mingw），与 __restrict 一样不参与
 				// 类型模型，任意位置置空。
 				blankRange(out, pos+s, pos+i)
-			case "extern":
-				if j, k := nextWord(line, i); string(line[j:k]) == "template" {
-					blankRange(out, pos+s, pos+i)
-				}
 			case "using":
 				if j, k := nextWord(line, i); string(line[j:k]) == "typename" {
 					blankRange(out, pos+j, pos+k)
@@ -296,98 +292,124 @@ func normalizeSyntaxKeywords(out, src []byte) {
 // `consteval` 替换为 `(1)      `，得到 `if (1)      {`；`!` 形态的 10 字节
 // `!consteval` 替换为 `(!(1))    `，得到 `if (!(1))    {`（条件必须带括号）。
 // 跳过注释、字符串与预处理指令行。
-func normalizeConstevalIf(out, src []byte) {
-	pos := 0
-	inDirective := false
-	inBlock := false
-	for pos < len(src) {
-		eol := bytes.IndexByte(src[pos:], '\n')
-		if eol < 0 {
-			eol = len(src)
-		} else {
-			eol += pos
+// skipNonCode 若 i 处开始的是注释、字符串/字符字面量或预处理指令（含反斜杠续行），
+// 返回其后的代码位置；否则返回 -1。整缓冲区归一化统一经此跳过非代码文本，
+// 避免各规则各自维护一套（且各自漏掉某个形态）。
+func skipNonCode(src []byte, i int) int {
+	if i < 0 || i >= len(src) {
+		return -1
+	}
+	switch src[i] {
+	case '/':
+		if i+1 < len(src) && src[i+1] == '/' {
+			j := i + 2
+			for j < len(src) && src[j] != '\n' {
+				j++
+			}
+			return j
 		}
-		line := src[pos:eol]
-		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
-			inDirective = endsWithBackslash(line)
-			pos = eol + 1
+		if i+1 < len(src) && src[i+1] == '*' {
+			j := i + 2
+			for j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/') {
+				j++
+			}
+			if j+1 < len(src) {
+				return j + 2
+			}
+			return len(src)
+		}
+	case '"', '\'':
+		quote := src[i]
+		j := i + 1
+		for j < len(src) {
+			if src[j] == '\\' {
+				j += 2
+				continue
+			}
+			if src[j] == quote {
+				return j + 1
+			}
+			j++
+		}
+		return len(src)
+	case '#':
+		if atLineStart(src, i) {
+			j := i
+			for j < len(src) {
+				eol := bytes.IndexByte(src[j:], '\n')
+				if eol < 0 {
+					return len(src)
+				}
+				eol += j
+				k := eol - 1
+				for k >= j && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r') {
+					k--
+				}
+				if k >= j && src[k] == '\\' {
+					j = eol + 1
+					continue
+				}
+				return eol + 1
+			}
+		}
+	}
+	return -1
+}
+
+// normalizeExternTemplate 等长置空 `extern` 显式模板实例化声明中的 `extern`
+// （`extern template class X<int>;`），使其按普通 template_instantiation 解析。
+// 关键字与 `template` 之间允许空白、注释与换行；tree-sitter 对跨行形态会报 ERROR
+// 并级联吞掉实例化声明。逐行规则无法覆盖跨行，故统一在整缓冲区上处理。
+func normalizeExternTemplate(out, src []byte) {
+	const kw = "extern"
+	for i := 0; i+len(kw) <= len(src); i++ {
+		if n := skipNonCode(src, i); n >= 0 {
+			i = n - 1
 			continue
 		}
-		i := 0
-		if inBlock {
-			if j := bytes.Index(line, []byte("*/")); j >= 0 {
-				inBlock = false
-				i = j + 2
-			} else {
-				pos = eol + 1
-				continue
-			}
+		if !hasWordAt(src, i, kw) || (i > 0 && isIdentChar(src[i-1])) {
+			continue
 		}
-		for i < len(line) {
-			c := line[i]
-			if c == '/' && i+1 < len(line) && line[i+1] == '/' {
-				break
-			}
-			if c == '/' && i+1 < len(line) && line[i+1] == '*' {
-				if j := bytes.Index(line[i+2:], []byte("*/")); j >= 0 {
-					i = i + 2 + j + 2
-					continue
-				}
-				inBlock = true
-				break
-			}
-			if c == '"' || c == '\'' {
-				quote := c
-				i++
-				for i < len(line) {
-					if line[i] == '\\' {
-						i += 2
-						continue
-					}
-					if line[i] == quote {
-						i++
-						break
-					}
-					i++
-				}
-				continue
-			}
-			if c == 'i' && i+2 <= len(line) && string(line[i:i+2]) == "if" &&
-				(i == 0 || !isIdentByte(line[i-1])) && (i+2 == len(line) || !isIdentByte(line[i+2])) {
-				j := i + 2
-				for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
-					j++
-				}
-				bang := -1
-				if j < len(line) && line[j] == '!' {
-					bang = j
-					j++
-					for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
-						j++
-					}
-				}
-				if j+len("consteval") <= len(line) && string(line[j:j+len("consteval")]) == "consteval" &&
-					(j+len("consteval") == len(line) || !isIdentByte(line[j+len("consteval")])) {
-					if bang >= 0 {
-						// `!consteval`（含中间空白）至少 10 字节；从 `!` 起
-						// 覆盖整个 `! ... consteval` 区间为 10 字节的
-						// `(!(1))    `，多余字节置空格保持等长。
-						end := pos + j + len("consteval")
-						copy(out[pos+bang:end], "(!(1))    ")
-						for k := pos + bang + len("(!(1))    "); k < end; k++ {
-							out[k] = ' '
-						}
-						i = j + len("consteval")
-						continue
-					}
-					copy(out[pos+j:pos+j+len("consteval")], "(1)      ")
-					i = j + len("consteval")
-					continue
-				}
-			}
-			i++
+		if j := skipSpaceCommentsWhole(src, i+len(kw)); hasWordAt(src, j, "template") {
+			blankRange(out, i, i+len(kw))
+			i += len(kw) - 1
 		}
-		pos = eol + 1
+	}
+}
+
+func normalizeConstevalIf(out, src []byte) {
+	const kw = "consteval"
+	for i := 0; i+2 <= len(src); i++ {
+		if n := skipNonCode(src, i); n >= 0 {
+			i = n - 1
+			continue
+		}
+		if !hasWordAt(src, i, "if") {
+			continue
+		}
+		// 关键字与操作数之间允许空白、注释与换行：`if\nconsteval`、
+		// `if /* c */ !\nconsteval` 都是合法 C++23 写法。
+		j := skipSpaceCommentsWhole(src, i+2)
+		bang := -1
+		if j < len(src) && src[j] == '!' {
+			bang = j
+			j = skipSpaceCommentsWhole(src, j+1)
+		}
+		if !hasWordAt(src, j, kw) {
+			continue
+		}
+		end := j + len(kw)
+		if bang >= 0 {
+			// `!consteval`（含中间空白/注释）至少 10 字节；从 `!` 起覆盖
+			// 整个区间为 10 字节的 `(!(1))    `，多余字节置空格保持等长。
+			copy(out[bang:bang+len("(!(1))    ")], "(!(1))    ")
+			for k := bang + len("(!(1))    "); k < end; k++ {
+				out[k] = ' '
+			}
+		} else {
+			copy(out[j:j+len("(1)      ")], "(1)      ")
+		}
+		i = end - 1
 	}
 }
 
@@ -495,29 +517,31 @@ func normalizeControlKeywordMacros(out, src []byte) {
 				continue
 			}
 		}
-		// 上一行的关键字操作数落在本行（行注释/跨行块注释之后）。
+		// 上一行的关键字操作数落在本行（行注释/跨行块注释/空行之后）。
+		// pending 必须保留到真正见到操作数为止：`if` 与宏之间可以有任意多行
+		// 注释或空行，单次清空会让后续宏名残留，产生 `if M (cond)` 级联 ERROR。
 		if pending != "" {
 			kw := pending
-			pending = ""
 			j, openBlock := skipSpaceComments(line, i)
 			if openBlock {
 				inBlock = true
 			}
-			if j < len(line) {
-				if isIdentStartByte(line[j]) {
-					k := j
-					for k < len(line) && isIdentByte(line[k]) {
-						k++
-					}
-					operandMacro(line, pos, j, k, kw)
-					i = k
-				} else {
-					i = j
-				}
-			}
-			if i >= len(line) {
+			if j >= len(line) {
 				pos = eol + 1
 				continue
+			}
+			if isIdentStartByte(line[j]) {
+				k := j
+				for k < len(line) && isIdentByte(line[k]) {
+					k++
+				}
+				operandMacro(line, pos, j, k, kw)
+				pending = ""
+				i = k
+			} else {
+				// 关键字后直接是 `(`/`{` 等非宏形态，结束等待。
+				pending = ""
+				i = j
 			}
 		}
 		for i < len(line) {
@@ -685,42 +709,8 @@ func normalizeClassRequiresClauses(out, src []byte) {
 func normalizeTypenameFunctionalCast(out, src []byte) {
 	const kw = "typename"
 	for i := 0; i+len(kw) <= len(src); i++ {
-		if src[i] == '/' && i+1 < len(src) {
-			if src[i+1] == '/' {
-				for i < len(src) && src[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if src[i+1] == '*' {
-				i += 2
-				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
-					i++
-				}
-				i++
-				continue
-			}
-		}
-		if src[i] == '"' || src[i] == '\'' {
-			quote := src[i]
-			i++
-			for i < len(src) {
-				if src[i] == '\\' {
-					i += 2
-					continue
-				}
-				if src[i] == quote {
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if src[i] == '#' && atLineStart(src, i) {
-			// 跳过预处理指令整行（含反斜杠续行），不改写宏定义体。
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
+		if n := skipNonCode(src, i); n >= 0 {
+			i = n - 1
 			continue
 		}
 		if !hasWordAt(src, i, kw) || (i > 0 && isIdentChar(src[i-1])) {
@@ -840,8 +830,11 @@ func skipSpaceCommentsWhole(src []byte, i int) int {
 
 // matchAngleClose 从 `<' 处匹配配对的 `>`，返回 `>` 之后下标。
 // 处理嵌套 `<...>` 与 `>>`（逐个关闭）、字符串；忽略 `->` 中的 `>`。
+// 括号/方括号内的 `<`/`>` 不参与配平：非类型模板实参常写成 `X<(N > 0)>`、
+// `X<decltype(a > b)>`，其中 `>` 是关系运算符而非模板右界；若按裸字符配平会
+// 提前闭合，导致 matchTypenameCast 判否、原表达式继续 ERROR。
 func matchAngleClose(src []byte, start int) (int, bool) {
-	depth := 0
+	depth, paren, bracket := 0, 0, 0
 	for i := start; i < len(src); i++ {
 		switch src[i] {
 		case '"', '\'':
@@ -857,9 +850,26 @@ func matchAngleClose(src []byte, start int) (int, bool) {
 				}
 				i++
 			}
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
 		case '<':
-			depth++
+			if paren == 0 && bracket == 0 {
+				depth++
+			}
 		case '>':
+			if paren > 0 || bracket > 0 {
+				continue
+			}
 			if i > 0 && src[i-1] == '-' {
 				continue
 			}
