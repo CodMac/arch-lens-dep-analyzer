@@ -197,7 +197,7 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 }
 
 // linkImplVariables 配对全局变量的 extern 声明与定义，产出 ImplLink（定义 → 声明）。
-// 签名 = QN + 原始类型，避免同名不同类型的变量误配；只声明无定义不建链。
+// 签名 = QN + 规范化类型，避免同名不同类型的变量误配；只声明无定义不建链。
 // 局部变量没有声明项（extern 局部声明极少且无对应定义），自然不参与配对。
 func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
 	type varInfo struct {
@@ -210,19 +210,21 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 		if elem.Kind != model.Variable || elem.Extra == nil {
 			continue
 		}
-		raw, _ := elem.Extra.Mores[constants.VariableRawType].(string)
-		// 归一化 elaborated-type 关键字：声明侧 `extern struct X v;` 与定义侧 `X v;`
-		// 的 raw_type 分别为 "struct X" / "X"，不归一化会导致签名不一致、漏配 ImplLink。
-		sig := elem.QualifiedName + "|" + symbol_resolver.NormalizeVarSigType(raw)
-		info := index[sig]
-		if info == nil {
-			info = &varInfo{}
-			index[sig] = info
-		}
-		if isDeclarationElem(elem) {
-			info.decls = append(info.decls, elem)
-		} else {
-			info.defs = append(info.defs, elem)
+		// 同一变量在声明/定义两侧可能用不同但等价的类型拼写（typedef 别名 vs 底层
+		// 类型、`long int` vs `long`、`unsigned` vs `unsigned int`、`struct X` vs `X`）。
+		// 与函数 ImplLink 一样按「规范化类型」建多键：raw_type 与展开后的 type_with_qn
+		// 各产一个候选键，任一同键即配对，避免等价拼写漏配。
+		for _, sig := range varLinkKeys(elem) {
+			info := index[sig]
+			if info == nil {
+				info = &varInfo{}
+				index[sig] = info
+			}
+			if isDeclarationElem(elem) {
+				info.decls = append(info.decls, elem)
+			} else {
+				info.defs = append(info.defs, elem)
+			}
 		}
 	}
 
@@ -504,6 +506,36 @@ func implLinkKeys(elem *model.CodeElement, sig string) []string {
 	keys := []string{"sig:" + sig}
 	if qn := strings.Join(strings.Fields(elem.QualifiedName), " "); qn != "" {
 		keys = append(keys, "qn:"+qn)
+	}
+	return keys
+}
+
+// varLinkKeys 返回一个变量的 ImplLink 索引键集合：<QN>|<规范化类型>。
+// 类型分别取 raw_type 与展开后的 type_with_qn（如 typedef 别名展开为底层类型），
+// 各自再做 elaborated-type 剥离与基本类型等价拼写归一，去重后返回。声明与定义在
+// 任一候选类型上一致即视为同一变量，避免等价拼写导致的漏配；无类型信息时退回
+// QN|（与历史行为一致）。
+func varLinkKeys(elem *model.CodeElement) []string {
+	raw, _ := elem.Extra.Mores[constants.VariableRawType].(string)
+	withQN, _ := elem.Extra.Mores[constants.VariableTypeWithQN].(string)
+	seen := make(map[string]bool, 2)
+	keys := make([]string, 0, 2)
+	add := func(t string) {
+		t = symbol_resolver.CanonicalPrimitive(symbol_resolver.NormalizeVarSigType(t))
+		if t == "" {
+			return
+		}
+		k := elem.QualifiedName + "|" + t
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
+	add(raw)
+	add(withQN)
+	if len(keys) == 0 {
+		keys = append(keys, elem.QualifiedName+"|")
 	}
 	return keys
 }

@@ -229,6 +229,116 @@ func TestLinkerCppImplLinkImplHeader(t *testing.T) {
 	})
 }
 
+// TestLinkerCppImplLinkVisibilityMatrix 穷举「同一翻译单元」可见性判定的全部
+// 结构形态，正向确保该配的都配上，负向确保跨翻译单元不误配：
+//   - 定义文件经中间头间接包含声明头（传递 include）；
+//   - 尖括号 include 经路径后缀命中项目内头；
+//   - 声明头/实现头由第三个 .cc 共同包含（共同包含者是源文件）；
+//   - 声明头间接包含实现头（反向传递 include）；
+//   - 完全无包含关系 → 不配；
+//   - 同名同 QN 的两个独立 TU 各配各的，不交叉；
+//   - 重载按参数类型区分，各自配对；
+//   - 全局变量的 sibling-header / 无包含负例。
+func TestLinkerCppImplLinkVisibilityMatrix(t *testing.T) {
+	paths := testsupport.ResolveTree(t, "linker/cpp/impl_visibility", ".hh", ".cc")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	base := "linker/cpp/impl_visibility/"
+	type linkCase struct {
+		name string
+		src  string
+		srcK model.ElementKind
+		dst  string
+		dstK model.ElementKind
+	}
+	positives := []linkCase{
+		{"传递 include", "vis::chain_fn()", model.Function, "vis::chain_fn()", model.FunctionDecl},
+		{"尖括号后缀命中", "vis::angle_fn()", model.Function, "vis::angle_fn()", model.FunctionDecl},
+		{"共同包含者是 .cc", "vis::common_fn()", model.Function, "vis::common_fn()", model.FunctionDecl},
+		{"声明头间接包含实现头", "vis::implchain_fn()", model.Function, "vis::implchain_fn()", model.FunctionDecl},
+		{"重载参数区分 int", "vis::ov(int)", model.Function, "vis::ov(int)", model.FunctionDecl},
+		{"重载参数区分 double", "vis::ov(double)", model.Function, "vis::ov(double)", model.FunctionDecl},
+		{"extern \"C\" 块", "cfn()", model.Function, "cfn()", model.FunctionDecl},
+		{"嵌套 namespace", "vis::inner::nn_fn()", model.Function, "vis::inner::nn_fn()", model.FunctionDecl},
+		{"C++17 嵌套 namespace", "vis::inner::nn17_fn()", model.Function, "vis::inner::nn17_fn()", model.FunctionDecl},
+		{"声明带默认实参", "vis::df(int)", model.Function, "vis::df(int)", model.FunctionDecl},
+		{"const& 限定成员", "vis::CR::h() const &", model.Method, "vis::CR::h() const &", model.MethodDecl},
+		{"noexcept 成员", "vis::CR::nf()", model.Method, "vis::CR::nf()", model.MethodDecl},
+	}
+	for _, c := range positives {
+		c := c
+		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink &&
+				r.Source.QualifiedName == c.src && r.Source.Kind == c.srcK &&
+				r.Target.QualifiedName == c.dst && r.Target.Kind == c.dstK
+		})
+	}
+
+	// 变量：sibling-header（facade 共同包含）必须配对；无包含关系不得配对。
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			r.Source.QualifiedName == "vis::vis_counter" && r.Source.Kind == model.Variable &&
+			r.Source.Path == base+"var_sibling/impl.hh" &&
+			r.Target.QualifiedName == "vis::vis_counter" && r.Target.Kind == model.Variable &&
+			r.Target.Path == base+"var_sibling/decl.hh"
+	})
+
+	// 变量签名的类型归一化（与函数侧对齐）：typedef 别名 / 基本类型等价拼写
+	// 的声明与定义必须配对——`extern sz_t v;` ↔ `unsigned long v;`、
+	// `extern long int v;` ↔ `long v;`、`extern unsigned v;` ↔ `unsigned int v;`。
+	for _, qn := range []string{"vis::v_typedef", "vis::v_long", "vis::v_unsigned"} {
+		qn := qn
+		testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink &&
+				r.Source.QualifiedName == qn && r.Source.Kind == model.Variable &&
+				r.Source.Path == base+"var_canon/def.cc" &&
+				r.Target.QualifiedName == qn && r.Target.Kind == model.Variable &&
+				r.Target.Path == base+"var_canon/decl.hh"
+		})
+	}
+
+	// 负例：同 QN 但类型不同（int 声明 / double 定义）不得因类型归一化被误配。
+	if testsupport.HasRel(ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink && r.Source.QualifiedName == "vis::v_conflict"
+	}) {
+		t.Errorf("vis::v_conflict declared int / defined double must not pair")
+	}
+
+	// 负例：无任何包含关系，不建 ImplLink。
+	for _, qn := range []string{"vis::neg_fn()", "vis::vis_neg"} {
+		qn := qn
+		if testsupport.HasRel(ec.Relations, func(r *model.DependencyRelation) bool {
+			return r.Type == model.ImplLink && r.Source.QualifiedName == qn
+		}) {
+			t.Errorf("%s must not get ImplLink without include relationship", qn)
+		}
+	}
+
+	// 同名同 QN 的两个独立 TU（a/b 各一份 Svc::id() const）各配各的，不得交叉。
+	var svcLinks []*model.DependencyRelation
+	for _, r := range ec.Relations {
+		if r.Type == model.ImplLink && r.Source.QualifiedName == "vis::Svc::id() const" {
+			svcLinks = append(svcLinks, r)
+		}
+	}
+	if len(svcLinks) != 2 {
+		t.Fatalf("want 2 ImplLink for vis::Svc::id() const (one per TU), got %d", len(svcLinks))
+	}
+	for _, r := range svcLinks {
+		if r.Source.Path == base+"two_tu/a/def.cc" {
+			if r.Target.Path != base+"two_tu/a/Svc.hh" {
+				t.Errorf("a/def.cc paired with foreign header %q", r.Target.Path)
+			}
+		} else if r.Source.Path == base+"two_tu/b/def.cc" {
+			if r.Target.Path != base+"two_tu/b/Svc.hh" {
+				t.Errorf("b/def.cc paired with foreign header %q", r.Target.Path)
+			}
+		} else {
+			t.Errorf("unexpected Svc::id() ImplLink source %q", r.Source.Path)
+		}
+	}
+}
+
 // TestLinkerCppImplLinkSiblingHeaders 声明与定义分别位于两个兄弟头，
 // 由第三个头同时包含（`rpc.hh` 同时 include `rpc_types.hh` 与 `rpc_impl.hh`）
 // 时，二者出现在同一 TU，必须建 ImplLink。
