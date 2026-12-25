@@ -20,6 +20,12 @@ func TestCleanTypeText(t *testing.T) {
 		"extends ServiceHelper<Foo>":                                    "ServiceHelper",
 		"new ExtrasBomVerifier()":                                       "ExtrasBomVerifier",
 		"java.util.List":                                                "java.util.List",
+		// type-use 注解可出现在继承子句/泛型实参/数组维度上，必须剥离后再取类型名。
+		"@Marker Base":             "Base",
+		"@a.b.Marker Base<String>": "Base",
+		"Foo<@Marker Bar>":         "Foo",
+		"String @Marker []":        "String",
+		"extends @Marker Base":     "Base",
 	}
 	for in, want := range cases {
 		if got := helper.Clean(in); got != want {
@@ -55,6 +61,8 @@ func TestArraySuffixHelpers(t *testing.T) {
 		"String[]...":               "String[]",
 		"Object...":                 "Object",
 		"List<String>":              "List",
+		"String @Marker []":         "String[]",
+		"@Marker byte[]":            "byte[]",
 	}
 	for in, want := range cleanCases {
 		if got := helper.CleanPreserveArray(in); got != want {

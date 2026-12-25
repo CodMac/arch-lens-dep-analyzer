@@ -952,25 +952,10 @@ func bindTypeParams(elem *model.CodeElement, args []string) map[string]string {
 }
 
 // supertypeTexts 返回类型的父类/接口声明文本（含泛型实参）。
+// 三个继承键统一由 helper.InheritanceSupertypes 读取，避免按 Kind 二选一
+// 丢失 enum implements / interface extends。
 func supertypeTexts(elem *model.CodeElement) []string {
-	if elem == nil || elem.Extra == nil {
-		return nil
-	}
-	mores := elem.Extra.Mores
-	var out []string
-	if elem.Kind == model.Interface {
-		if l, ok := mores[constants.InterfaceImplementedInterfaces].([]string); ok {
-			out = append(out, l...)
-		}
-		return out
-	}
-	if sc, ok := mores[constants.ClassSuperClass].(string); ok && sc != "" {
-		out = append(out, sc)
-	}
-	if l, ok := mores[constants.ClassImplementedInterfaces].([]string); ok {
-		out = append(out, l...)
-	}
-	return out
+	return helper.InheritanceSupertypes(elem)
 }
 
 // topLevelTypeArgs 返回类型文本的顶层泛型实参（保留原始类型文本，不解析）。

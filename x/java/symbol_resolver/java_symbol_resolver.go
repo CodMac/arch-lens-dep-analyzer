@@ -90,7 +90,7 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 	if receiver != "" {
 		// 场景 A: this / super。
 		if receiver == "this" || receiver == "super" {
-			container := helper.GetBestElement(fc, node, []model.ElementKind{model.Class, model.AnonymousClass})
+			container := helper.GetBestElement(fc, node, []model.ElementKind{model.Class, model.Interface, model.Enum, model.AnonymousClass})
 			if container == nil {
 				return nil
 			}
@@ -104,7 +104,7 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 		// 场景 B: 类名静态访问。
 		if entries := helper.PreciseResolve(gc, fc, receiver); len(entries) > 0 {
 			receiverEle := entries[0].Element
-			if receiverEle.Kind == model.Class || receiverEle.Kind == model.Interface || receiverEle.Kind == model.AnonymousClass {
+			if receiverEle.Kind == model.Class || receiverEle.Kind == model.Interface || receiverEle.Kind == model.Enum || receiverEle.Kind == model.AnonymousClass {
 				return r.resolveInScopeHierarchy(gc, fc, receiverEle.QualifiedName, symbol, true, receiverEle)
 			}
 		}
@@ -116,7 +116,7 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 				// 数组声明的 QN 保留 `[]`（重载签名需要），成员解析按元素类型进行。
 				if entries := helper.PreciseResolve(gc, fc, helper.Clean(typeQN)); len(entries) > 0 {
 					receiverType := entries[0].Element
-					if receiverType.Kind == model.Class || receiverType.Kind == model.Interface || receiverType.Kind == model.AnonymousClass {
+					if receiverType.Kind == model.Class || receiverType.Kind == model.Interface || receiverType.Kind == model.Enum || receiverType.Kind == model.AnonymousClass {
 						return r.resolveInScopeHierarchy(gc, fc, receiverType.QualifiedName, symbol, false, receiverVar)
 					}
 				}
@@ -228,7 +228,7 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 
 		// this/super。
 		if container == nil && (receiver == "this" || receiver == "super") {
-			container = helper.GetBestElement(fc, node, []model.ElementKind{model.Class, model.AnonymousClass})
+			container = helper.GetBestElement(fc, node, []model.ElementKind{model.Class, model.Interface, model.Enum, model.AnonymousClass})
 			if receiver == "super" && container != nil {
 				if sc, ok := container.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
 					if parents := helper.ResolveInheritanceParent(gc, fc, container, helper.Clean(sc)); len(parents) > 0 {
@@ -271,7 +271,7 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 
 	// 无 receiver：从当前位置找最近类。
 	if container == nil {
-		container = helper.GetBestElement(fc, node, []model.ElementKind{model.Class, model.AnonymousClass})
+		container = helper.GetBestElement(fc, node, []model.ElementKind{model.Class, model.Interface, model.Enum, model.AnonymousClass})
 	}
 	if container == nil {
 		// 无容器兜底：方法名裸符号，归 <external>（与 ResolveType 外部兜底一致）。
@@ -389,7 +389,7 @@ func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, f
 	}
 
 	// 2. 类/接口：递归继承链。
-	if previousEntry.Element.Kind == model.Class || previousEntry.Element.Kind == model.Interface || previousEntry.Element.Kind == model.AnonymousClass {
+	if previousEntry.Element.Kind == model.Class || previousEntry.Element.Kind == model.Interface || previousEntry.Element.Kind == model.Enum || previousEntry.Element.Kind == model.AnonymousClass {
 		if inherited := r.resolveFromInheritance(gc, fc, previousEntry.Element, symbol, isStatic, container); inherited != nil {
 			return inherited
 		}
@@ -416,17 +416,9 @@ func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc
 	}
 	defer guard.Leave(elem.QualifiedName)
 
-	var supers []string
-	if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
-		supers = append(supers, sc)
-	}
-	if itfs, ok := elem.Extra.Mores[constants.ClassImplementedInterfaces].([]string); ok {
-		supers = append(supers, itfs...)
-	}
-
-	for _, rawSuper := range supers {
-		cleanSuper := strings.Split(rawSuper, "<")[0]
-		if parents := helper.ResolveInheritanceParent(gc, fc, elem, cleanSuper); len(parents) > 0 {
+	// 统一读取父类/class.implements/interface(枚举).interfaces；Clean 剥离泛型实参与注解。
+	for _, rawSuper := range helper.InheritanceSupertypes(elem) {
+		if parents := helper.ResolveInheritanceParent(gc, fc, elem, helper.Clean(rawSuper)); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := r.BuildQualifiedName(parent.QualifiedName, symbol)
 			if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok {

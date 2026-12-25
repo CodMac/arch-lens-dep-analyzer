@@ -516,22 +516,7 @@ func findInheritedMemberType(gc core.GlobalContext, fc core.FileContext, owner *
 	}
 	visited[key] = true
 
-	mores := owner.Extra.Mores
-	var supers []string
-	if owner.Kind == model.Interface {
-		if itfs, ok := mores[constants.InterfaceImplementedInterfaces].([]string); ok {
-			supers = append(supers, itfs...)
-		}
-	} else {
-		if sc, ok := mores[constants.ClassSuperClass].(string); ok && sc != "" {
-			supers = append(supers, sc)
-		}
-		if itfs, ok := mores[constants.ClassImplementedInterfaces].([]string); ok {
-			supers = append(supers, itfs...)
-		}
-	}
-
-	for _, name := range supers {
+	for _, name := range InheritanceSupertypes(owner) {
 		for _, parentDef := range ResolveInheritanceParent(gc, fc, owner, Clean(name)) {
 			parent := parentDef.Element
 			if parent == nil || !IsTypeKind(parent.Kind) {
@@ -1054,7 +1039,7 @@ func GetOwnerClassQN(gc core.GlobalContext, elem *model.CodeElement) string {
 func GetOwnerClassQNScoped(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement) string {
 	curr := elem
 	for curr != nil {
-		if curr.Kind == model.Class || curr.Kind == model.Interface || curr.Kind == model.AnonymousClass {
+		if curr.Kind == model.Class || curr.Kind == model.Interface || curr.Kind == model.Enum || curr.Kind == model.AnonymousClass {
 			return curr.QualifiedName
 		}
 		if entry, ok := core.FindByQualifiedNameScoped(gc, fc, curr.QualifiedName); ok && entry.ParentQN != "" {
@@ -1126,6 +1111,43 @@ func FindNamedChildOfType(node coreast.Node, nodeType string) coreast.Node {
 	return nil
 }
 
+// InheritanceSupertypes 返回类型元素的全部直接父类型原始文本（父类 + 接口）。
+//
+// Java 的继承信息分散在三个 Mores 键上：class（父类、implements）、interface
+// （extends 父接口）、enum/record 之外的非 class 类型 implements 也落在
+// java.interface.interfaces。任何继承遍历都必须同时读取三者，不能按 Kind
+// 二选一——否则 enum 的 implements、interface 的父接口会静默丢失。
+func InheritanceSupertypes(elem *model.CodeElement) []string {
+	if elem == nil || elem.Extra == nil {
+		return nil
+	}
+	mores := elem.Extra.Mores
+	var out []string
+	seen := make(map[string]bool, 3)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	if sc, ok := mores[constants.ClassSuperClass].(string); ok {
+		add(sc)
+	}
+	if itfs, ok := mores[constants.ClassImplementedInterfaces].([]string); ok {
+		for _, itf := range itfs {
+			add(itf)
+		}
+	}
+	if itfs, ok := mores[constants.InterfaceImplementedInterfaces].([]string); ok {
+		for _, itf := range itfs {
+			add(itf)
+		}
+	}
+	return out
+}
+
 // IsSubClassOf 判断 srcQN 类是否为 superQN 的子类（含自身）。
 func IsSubClassOf(gc core.GlobalContext, fc core.FileContext, srcQN, superQN string) bool {
 	return isSubClassOfRecursive(gc, fc, srcQN, superQN, make(map[string]bool))
@@ -1146,21 +1168,7 @@ func isSubClassOfRecursive(gc core.GlobalContext, fc core.FileContext, srcQN, su
 		return false
 	}
 
-	mores := entry.Element.Extra.Mores
-	var supers []string
-	if sc, ok := mores["java.class.superclass"].(string); ok && sc != "" {
-		supers = append(supers, sc)
-	}
-	if itfs, ok := mores["java.class.interfaces"].([]string); ok {
-		supers = append(supers, itfs...)
-	}
-	// 接口继承接口（interface I extends J）单独存于 java.interface.interfaces；
-	// 缺此分支时 IsSubClassOf 无法沿接口层级回溯，接口形参的实参可赋值判定失败。
-	if itfs, ok := mores["java.interface.interfaces"].([]string); ok {
-		supers = append(supers, itfs...)
-	}
-
-	for _, parentName := range supers {
+	for _, parentName := range InheritanceSupertypes(entry.Element) {
 		// 父类型必须按「声明当前类型所在文件」解析：中间父类可能只在该文件可见
 		// （同包或 import），调用方文件未必 import 它。只用调用方 fc 会在中途
 		// 解析失败，使多级继承判定（NameParam -> StringParam -> MethodParam）断链。

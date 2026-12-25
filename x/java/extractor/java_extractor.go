@@ -165,6 +165,18 @@ func (e *Extractor) extractStructural(fCtx core.FileContext, gc core.GlobalConte
 			}
 		}
 
+		// --- 3. 处理 Enum (Implement)：枚举的 implements 落在 interface 键 ---
+		if elem.Kind == model.Enum {
+			if impls, ok := elem.Extra.Mores[constants.InterfaceImplementedInterfaces].([]string); ok {
+				for _, implName := range impls {
+					target := helper.ResolveTypeStrictScoped(gc, fCtx, entry.ParentQN, implName)
+					if target != nil {
+						rels = append(rels, &model.DependencyRelation{Type: model.Implement, Source: elem, Target: target})
+					}
+				}
+			}
+		}
+
 		// --- 3. 处理注解 (Annotation) ---
 		for _, anno := range elem.Extra.Annotations {
 			target := helper.ResolveAnnotationTarget(gc, fCtx, anno)

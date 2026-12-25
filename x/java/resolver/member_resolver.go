@@ -72,29 +72,12 @@ func (mr *MemberResolver) collectMethodCandidates(container *model.CodeElement, 
 			}
 		}
 
-		// 递归父类。
-		if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
-			if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(sc)); len(parents) > 0 {
+		// 递归全部直接父类型（父类 + class.implements + interface/枚举父接口）。
+		// 三个键必须统一读取：enum implements、interface extends 分别落在不同键上，
+		// 按 Kind 二选一会静默丢失其中一类父类型。
+		for _, superName := range helper.InheritanceSupertypes(elem) {
+			if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(superName)); len(parents) > 0 {
 				visit(parents[0].Element)
-			}
-		}
-
-		// 递归接口。
-		if itfs, ok := elem.Extra.Mores[constants.ClassImplementedInterfaces].([]string); ok {
-			for _, itf := range itfs {
-				if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(itf)); len(parents) > 0 {
-					visit(parents[0].Element)
-				}
-			}
-		}
-
-		// 递归父接口（接口 extends 接口，Mores 键与类的 implements 不同）。
-		// 缺此分支时接口接收者无法解析父接口中声明的方法。
-		if itfs, ok := elem.Extra.Mores[constants.InterfaceImplementedInterfaces].([]string); ok {
-			for _, itf := range itfs {
-				if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(itf)); len(parents) > 0 {
-					visit(parents[0].Element)
-				}
 			}
 		}
 	}
@@ -139,24 +122,9 @@ func (mr *MemberResolver) resolveFromInheritanceGuarded(elem *model.CodeElement,
 	}
 	defer guard.Leave(elem.QualifiedName)
 
-	var supers []string
-	if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
-		supers = append(supers, sc)
-	}
-	if itfs, ok := elem.Extra.Mores[constants.ClassImplementedInterfaces].([]string); ok {
-		supers = append(supers, itfs...)
-	}
-	if itfs, ok := elem.Extra.Mores[constants.InterfaceImplementedInterfaces].([]string); ok {
-		supers = append(supers, itfs...)
-	}
-
-	for _, rawSuper := range supers {
-		// 父接口名可能带泛型实参（如 Iterable<T>），解析前剥离。旧代码对超类做
-		// strings.Split("<")[0]，接口分支未剥离，带泛型实参的父接口会解析失败。
-		if idx := strings.Index(rawSuper, "<"); idx >= 0 {
-			rawSuper = rawSuper[:idx]
-		}
-		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, rawSuper); len(parents) > 0 {
+	// 统一的父类型集合（父类 + 两个接口键）；Clean 负责剥离泛型实参与 type-use 注解。
+	for _, rawSuper := range helper.InheritanceSupertypes(elem) {
+		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(rawSuper)); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := mr.gc.BuildQualifiedName(parent.QualifiedName, symbol)
 			if entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN); ok {
@@ -209,10 +177,14 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 		//    - 恰好多 1：弱匹配（可能是缺省/近似）
 		//    - 实参过多且非变长：不适用，跳过（避免单参重载抢走变长调用）。
 		switch {
-		case definedCount == argCount:
-			currentScore += 100
+		// 变长参数先判：varargs 只有在固定元数候选都不可用时才适用（JLS 15.12.2
+		// 第三阶段），因此无论实参数是否等于声明数都只给较弱分。若先判
+		// definedCount==argCount，`k(int...)` 以 1 个 int 调用会拿到强匹配分，
+		// 反压过同样适用且加宽更精确的 `k(long)`。
 		case isVarargs && argCount >= definedCount-1:
 			currentScore += 60
+		case definedCount == argCount:
+			currentScore += 100
 		case definedCount == argCount+1:
 			currentScore += 50
 		default:
@@ -244,6 +216,12 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 				typeMatches++
 			} else if mr.isAssignable(definedType, inferred) {
 				currentScore += 40
+				typeMatches++
+			} else if dist := wideningDistance(definedType, inferred); dist > 0 {
+				// 基本类型加宽（JLS 5.1.2）属第一阶段，优先于装箱；同一阶段内
+				// 加宽距离越近越精确（int→long 优于 int→double）。分值区间 (30,40)
+				// 保证不越过引用可赋值/精确匹配，且始终高于装箱。
+				currentScore += 36 - dist
 				typeMatches++
 			} else if mr.isBoxingMatch(definedType, inferred) {
 				currentScore += 30
@@ -295,6 +273,36 @@ func (mr *MemberResolver) isAssignable(definedType, inferred string) bool {
 // isJavaLangObject 判断类型文本是否为 java.lang.Object（含裸名）。
 func isJavaLangObject(t string) bool {
 	return t == "Object" || t == "java.lang.Object"
+}
+
+// wideningChain 基本类型可加宽的目标序列（按加宽距离由近到远，JLS 5.1.2）。
+var wideningChain = map[string][]string{
+	"byte":  {"short", "int", "long", "float", "double"},
+	"short": {"int", "long", "float", "double"},
+	"char":  {"int", "long", "float", "double"},
+	"int":   {"long", "float", "double"},
+	"long":  {"float", "double"},
+	"float": {"double"},
+}
+
+// wideningDistance 计算 definedType 是否能由 inferred 基本类型加宽得到；
+// 返回加宽步数（1 起），不可加宽（含数组、非基本类型）返回 0。
+func wideningDistance(definedType, inferred string) int {
+	defBase, defSuffix := helper.SplitArraySuffix(definedType)
+	infBase, infSuffix := helper.SplitArraySuffix(inferred)
+	if defSuffix != "" || infSuffix != "" {
+		return 0
+	}
+	chain, ok := wideningChain[infBase]
+	if !ok {
+		return 0
+	}
+	for i, t := range chain {
+		if t == defBase {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // isBoxingMatch 基本类型装箱匹配（int<->Integer 等）。

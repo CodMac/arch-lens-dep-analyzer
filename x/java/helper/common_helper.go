@@ -267,6 +267,15 @@ func StripGenericArgs(t string) string {
 // `SomeEnum>>>`，最终误解析为 SomeEnum（而非 ServiceHelper）。
 // 通配符/前缀剥离只对“整串以 ? / extends / super 开头”生效，不会误伤泛型内部。
 func Clean(s string) string {
+	// type-use 注解可修饰继承子句/泛型实参/数组维度上的类型（`extends @Marker Base`、
+	// `Foo<@Marker Bar>`、`String @Marker []`）。不剥离会得到 `Marker Base` 之类
+	// 非法类型文本，父类型解析/重载比较全部失败。整串只有注解时保留旧行为
+	// （退化为去掉前导 `@`），避免把注解名本身清洗成空串。
+	if strings.Contains(s, "@") {
+		if stripped := StripTypeUseAnnotations(s); strings.TrimSpace(stripped) != "" {
+			s = stripped
+		}
+	}
 	s = strings.TrimPrefix(s, "@")
 	s = strings.TrimPrefix(s, "new ")
 	s = StripGenericArgs(s)
