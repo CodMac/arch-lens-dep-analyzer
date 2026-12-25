@@ -565,14 +565,31 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 	switch arg.Kind() {
 	case "string_literal":
 		return "String"
-	case "decimal_integer_literal", "hex_integer_literal":
-		return "int"
-	case "decimal_floating_point_literal":
-		return "double"
+	case "character_literal":
+		return "char"
+	case "decimal_integer_literal", "hex_integer_literal", "binary_integer_literal", "octal_integer_literal":
+		// 整数字面量的 long 后缀决定类型：`1L` 不能被当成 int（否则
+		// `f(int)/f(long)` 会按声明顺序或加宽误选 int 重载）。
+		return integerLiteralType(arg.Utf8Text(src))
+	case "decimal_floating_point_literal", "hex_floating_point_literal":
+		return floatingLiteralType(arg.Utf8Text(src))
 	case "true", "false":
 		return "boolean"
 	case "null_literal":
 		return "null"
+	case "class_literal":
+		// `X.class` 的静态类型恒为 java.lang.Class。
+		return "java.lang.Class"
+	case "binary_expression":
+		return r.inferBinaryType(gc, fc, arg)
+	case "unary_expression":
+		return r.inferUnaryType(gc, fc, arg)
+	case "ternary_expression":
+		return r.inferTernaryType(gc, fc, arg)
+	case "switch_expression":
+		return r.inferSwitchExpressionType(gc, fc, arg)
+	case "instanceof_expression":
+		return "boolean"
 	case "object_creation_expression", "cast_expression":
 		if t := arg.ChildByFieldName("type"); t != nil {
 			// 按声明点作用域解析为 QN：`new Model()` 可能同时存在单类型导入的同名外部
@@ -626,6 +643,22 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 			return r.inferArgType(gc, n, fc)
 		}
 		return "unknown"
+	case "this", "super":
+		// `this`/`super` 是独立节点类型，不是变量；按所在类型/父类型推断。
+		// `f(this)` 若退化为 unknown，会在同元数重载间按声明顺序误选。
+		if container := helper.GetBestElement(fc, arg, []model.ElementKind{
+			model.Class, model.Interface, model.Enum, model.AnonymousClass,
+		}); container != nil {
+			if arg.Kind() == "this" {
+				return container.QualifiedName
+			}
+			for _, rawSuper := range helper.InheritanceSupertypes(container) {
+				if parents := helper.ResolveInheritanceParent(gc, fc, container, helper.Clean(rawSuper)); len(parents) > 0 {
+					return parents[0].Element.QualifiedName
+				}
+			}
+		}
+		return "unknown"
 	case "identifier":
 		// 变量/参数/类成员字段：按声明类型推断。
 		sym := arg.Utf8Text(src)
@@ -655,6 +688,10 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 // 类成员字段经 resolveInScopeHierarchy 命中 Field 的 FieldRawType。
 func (r *SymbolResolver) inferTypeFromVar(gc core.GlobalContext, fc core.FileContext, node coreast.Node, symbol string) string {
 	if varElem := r.ResolveVar(gc, fc, node, "", symbol); varElem != nil && varElem.Extra != nil {
+		// 枚举常量没有字段类型 Mores，其静态类型就是声明它的枚举。
+		if varElem.Kind == model.EnumConstant {
+			return varElem.EnclosingQN
+		}
 		if t, ok := varElem.Extra.Mores[constants.VariableTypeWithQN].(string); ok && t != "" {
 			return helper.CleanPreserveArray(t)
 		}
@@ -684,9 +721,21 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 		if ents := helper.PreciseResolve(gc, fc, objName); len(ents) > 0 {
 			recv := ents[0].Element
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
-				if field := r.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, true, recv); field != nil && field.Extra != nil {
-					if t, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && t != "" {
-						return helper.CleanPreserveArray(t)
+				// 枚举常量按完整 QN 直接判定：它们不是普通 Field，成员解析路径
+				// 可能不返回，静态类型应为其枚举自身。
+				if e, ok := core.FindByQualifiedNameScoped(gc, fc, gc.BuildQualifiedName(recv.QualifiedName, fieldName)); ok &&
+					e.Element.Kind == model.EnumConstant {
+					return recv.QualifiedName
+				}
+				if field := r.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, true, recv); field != nil {
+					// `EnumType.CONST` 的静态类型是枚举自身，而不是字段类型。
+					if field.Kind == model.EnumConstant {
+						return recv.QualifiedName
+					}
+					if field.Extra != nil {
+						if t, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && t != "" {
+							return helper.CleanPreserveArray(t)
+						}
 					}
 				}
 			}
@@ -694,7 +743,13 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 	}
 
 	// 场景 B：实例字段访问（obj.field）——先解析 obj 类型。
-	if t := r.inferTypeFromVar(gc, fc, obj, obj.Utf8Text(src)); t != "" {
+	// 走 inferArgType 而非仅 inferTypeFromVar：`this.field` / `super.field`
+	// 的 object 不是变量，只有统一入口能给出接收者类型。
+	t := r.inferArgType(gc, obj, fc)
+	if t == "unknown" || t == "" {
+		t = r.inferTypeFromVar(gc, fc, obj, obj.Utf8Text(src))
+	}
+	if t != "" && t != "unknown" {
 		if ents := helper.PreciseResolve(gc, fc, t); len(ents) > 0 {
 			recv := ents[0].Element
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
@@ -771,6 +826,182 @@ func (r *SymbolResolver) inferTypeFromMethodCall(gc core.GlobalContext, fc core.
 		return ""
 	}
 	return helper.CleanPreserveArray(retQN)
+}
+
+// integerLiteralType 按 long 后缀区分整数字面量（十进制/十六/二进制/八进制
+// 共用同一规则）：`1` -> int，`1L` -> long。
+func integerLiteralType(text string) string {
+	if strings.HasSuffix(text, "L") || strings.HasSuffix(text, "l") {
+		return "long"
+	}
+	return "int"
+}
+
+// floatingLiteralType 按 float 后缀区分浮点字面量：`1.0` -> double，`1.0f` -> float。
+func floatingLiteralType(text string) string {
+	if strings.HasSuffix(text, "f") || strings.HasSuffix(text, "F") {
+		return "float"
+	}
+	return "double"
+}
+
+// inferBinaryType 推断二元表达式的静态类型（JLS §15.17–15.18 / §15.21–15.24）：
+// 比较/相等/逻辑运算 -> boolean；`+` 含字符串操作数 -> String；其余按数值提升。
+func (r *SymbolResolver) inferBinaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+	src := *fc.SourceBytes()
+	op := ""
+	if n := node.ChildByFieldName("operator"); n != nil {
+		op = n.Utf8Text(src)
+	}
+	if op == "" {
+		return "unknown"
+	}
+	left := node.ChildByFieldName("left")
+	right := node.ChildByFieldName("right")
+	lt := r.inferArgType(gc, left, fc)
+	rt := r.inferArgType(gc, right, fc)
+
+	switch op {
+	case "&&", "||", "==", "!=", "<", ">", "<=", ">=":
+		return "boolean"
+	case "+":
+		// 任一操作数为 String（含字符串字面量）即字符串拼接。
+		if isStringType(lt) || isStringType(rt) || isStringLiteralNode(left) || isStringLiteralNode(right) {
+			return "String"
+		}
+		return numericPromote(lt, rt)
+	case "-", "*", "/", "%":
+		return numericPromote(lt, rt)
+	case "&", "|", "^":
+		if lt == "boolean" || rt == "boolean" {
+			return "boolean"
+		}
+		return numericPromote(lt, rt)
+	case "<<", ">>", ">>>":
+		return unaryNumericPromote(lt)
+	}
+	return "unknown"
+}
+
+// inferUnaryType 推断一元表达式类型：`!` -> boolean，`+`/`-`/`~` 走一元数值提升。
+func (r *SymbolResolver) inferUnaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+	src := *fc.SourceBytes()
+	op := ""
+	if n := node.ChildByFieldName("operator"); n != nil {
+		op = n.Utf8Text(src)
+	}
+	operand := node.ChildByFieldName("operand")
+	if op == "!" {
+		return "boolean"
+	}
+	if op == "+" || op == "-" || op == "~" {
+		return unaryNumericPromote(r.inferArgType(gc, operand, fc))
+	}
+	return "unknown"
+}
+
+// inferTernaryType 推断三元表达式类型：两分支同型取该类型；`null` 分支取另一
+// 分支类型；数值分支按二元数值提升。无法确定时保持 unknown，不猜。
+func (r *SymbolResolver) inferTernaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+	cons := r.inferArgType(gc, node.ChildByFieldName("consequence"), fc)
+	alt := r.inferArgType(gc, node.ChildByFieldName("alternative"), fc)
+	if cons == alt {
+		return cons
+	}
+	if cons == "null" {
+		return alt
+	}
+	if alt == "null" {
+		return cons
+	}
+	if t := numericPromote(cons, alt); t != "" {
+		return t
+	}
+	return "unknown"
+}
+
+// inferSwitchExpressionType 推断 switch 表达式类型：取第一条以表达式形式产出
+// 结果的 switch_rule 的类型（`case 1 -> 1;`）。分支体是 block 时取块内首条
+// 表达式语句。混合/无法确定的形态保持 unknown。
+func (r *SymbolResolver) inferSwitchExpressionType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+	body := node.ChildByFieldName("body")
+	if body == nil {
+		return "unknown"
+	}
+	for i := 0; i < body.NamedChildCount(); i++ {
+		rule := body.NamedChild(i)
+		if rule.Kind() != "switch_rule" {
+			continue
+		}
+		for j := 0; j < rule.NamedChildCount(); j++ {
+			child := rule.NamedChild(j)
+			switch child.Kind() {
+			case "expression_statement":
+				if n := child.NamedChild(0); n != nil {
+					return r.inferArgType(gc, n, fc)
+				}
+			case "block":
+				for k := 0; k < child.NamedChildCount(); k++ {
+					if stmt := child.NamedChild(k); stmt.Kind() == "expression_statement" {
+						if n := stmt.NamedChild(0); n != nil {
+							return r.inferArgType(gc, n, fc)
+						}
+					}
+				}
+			}
+		}
+	}
+	return "unknown"
+}
+
+// isStringType 判断类型文本是否为 String。
+func isStringType(t string) bool {
+	base, _ := helper.SplitArraySuffix(helper.Clean(t))
+	return base == "String" || base == "java.lang.String"
+}
+
+// isStringLiteralNode 判断节点是否字符串字面量（含文本块）。
+func isStringLiteralNode(n coreast.Node) bool {
+	return n != nil && n.Kind() == "string_literal"
+}
+
+// numericRank 数值类型提升序（byte/short/char 先提升为 int）。
+var numericRank = map[string]int{"int": 1, "long": 2, "float": 3, "double": 4}
+
+// numericPromote 计算二元数值运算结果类型；任一操作数非数值/未知时返回 ""。
+func numericPromote(a, b string) string {
+	a = numericBase(a)
+	b = numericBase(b)
+	ra, okA := numericRank[a]
+	rb, okB := numericRank[b]
+	if !okA || !okB {
+		return ""
+	}
+	if ra >= rb {
+		return a
+	}
+	return b
+}
+
+// unaryNumericPromote 一元数值提升：byte/short/char -> int，其余保持。
+func unaryNumericPromote(t string) string {
+	switch numericBase(t) {
+	case "byte", "short", "char":
+		return "int"
+	case "int", "long", "float", "double":
+		return numericBase(t)
+	}
+	return ""
+}
+
+// numericBase 把 byte/short/char 归一到 int，其余原样返回。
+func numericBase(t string) string {
+	base, _ := helper.SplitArraySuffix(helper.Clean(t))
+	switch base {
+	case "byte", "short", "char":
+		return "int"
+	}
+	return base
 }
 
 // findInvocationNode 向上查找调用节点。

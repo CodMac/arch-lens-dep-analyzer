@@ -248,7 +248,11 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 			}
 		}
 
-		if currentScore > maxScore || (currentScore == maxScore && typeMatches > maxTypeMatches) {
+		// 同分时按 JLS §15.12.2.5「最具体方法」选择，而不是声明顺序先到先得：
+		// `pick(Object)` 与 `pick(String)` 对 String 实参同分，必须选 String。
+		if best == nil || currentScore > maxScore ||
+			(currentScore == maxScore && typeMatches > maxTypeMatches) ||
+			(currentScore == maxScore && typeMatches == maxTypeMatches && mr.moreSpecific(elem, best, argCount)) {
 			maxScore = currentScore
 			maxTypeMatches = typeMatches
 			best = elem
@@ -259,6 +263,81 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 		return best
 	}
 	return entries[0].Element
+}
+
+// moreSpecific 判断 a 是否比 b 更具体（JLS §15.12.2.5）：a 的每个形参类型都是
+// b 对应形参类型的子类型（或相同），且至少一个严格更窄。只有两者形参数一致时
+// 才能两两比较；变长/元数不同的情形保持既有打分结果。
+func (mr *MemberResolver) moreSpecific(a, b *model.CodeElement, argCount int) bool {
+	pa := methodParamTypes(a)
+	pb := methodParamTypes(b)
+	if len(pa) == 0 || len(pa) != len(pb) {
+		return false
+	}
+	strict := false
+	for i := range pa {
+		if i >= argCount && !strings.HasSuffix(pa[i], "...") {
+			break
+		}
+		x := strings.TrimSuffix(helper.CleanPreserveArray(pa[i]), "...")
+		y := strings.TrimSuffix(helper.CleanPreserveArray(pb[i]), "...")
+		if !mr.typeAtLeastAsSpecific(x, y) {
+			return false
+		}
+		if !mr.typeAtLeastAsSpecific(y, x) {
+			strict = true
+		}
+	}
+	return strict
+}
+
+// methodParamTypes 取方法的形参类型列表（与 pickBestOverload 的打分同源）。
+func methodParamTypes(elem *model.CodeElement) []string {
+	if elem == nil || elem.Extra == nil {
+		return nil
+	}
+	params, _ := elem.Extra.Mores[constants.MethodParametersWithQN].([]string)
+	return params
+}
+
+// typeAtLeastAsSpecific 判断 x 是否等于 y 或是 y 的子类型。
+func (mr *MemberResolver) typeAtLeastAsSpecific(x, y string) bool {
+	if x == y || qualifiedVsSimpleMatch(x, y) {
+		return true
+	}
+	return mr.isSubtype(x, y)
+}
+
+// isSubtype 判断 sub 是否为 sup 的子类型（含数组协变与基本类型加宽）。
+func (mr *MemberResolver) isSubtype(sub, sup string) bool {
+	subBase, subSuf := helper.SplitArraySuffix(helper.CleanPreserveArray(sub))
+	supBase, supSuf := helper.SplitArraySuffix(helper.CleanPreserveArray(sup))
+
+	if subSuf != "" || supSuf != "" {
+		if supSuf == "" {
+			return isJavaLangObject(supBase) && !helper.IsPrimitiveType(subBase)
+		}
+		if subSuf != supSuf {
+			return false
+		}
+		return mr.isSubtype(subBase, supBase)
+	}
+
+	if subBase == supBase || qualifiedVsSimpleMatch(subBase, supBase) {
+		return true
+	}
+	if helper.IsPrimitiveType(subBase) || helper.IsPrimitiveType(supBase) {
+		return helper.IsPrimitiveType(subBase) && helper.IsPrimitiveType(supBase) &&
+			wideningDistance(supBase, subBase) > 0
+	}
+	if isJavaLangObject(supBase) {
+		return true
+	}
+	supDefs, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, supBase)
+	if !ok {
+		return false
+	}
+	return helper.IsSubClassOf(mr.gc, mr.fc, subBase, supDefs.Element.QualifiedName)
 }
 
 // qualifiedVsSimpleMatch 判断两个类型文本是否为「一个全限定、一个简单名」的同一类型。
@@ -304,9 +383,18 @@ func (mr *MemberResolver) isAssignable(definedType, inferred string) bool {
 		return mr.isAssignable(defBase, infBase)
 	}
 
+	// java.lang.Object 通常不在源码索引中，但它能接收任意引用类型（含数组，
+	// 数组分支已处理），必须显式认定，否则 accept(Object) 对 String 实参
+	// 拿不到「可赋值」分，会被更窄的无关重载按最具体规则反超。
+	if isJavaLangObject(defBase) {
+		return !helper.IsPrimitiveType(infBase)
+	}
+
 	if defs, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, definedType); ok {
-		return helper.IsSubClassOf(mr.gc, mr.fc, defs.Element.QualifiedName, inferred) ||
-			helper.IsSubClassOf(mr.gc, mr.fc, inferred, defs.Element.QualifiedName)
+		// 方向性判断：只有「实参类型是形参类型的子类型」才可赋值。反向判断会把
+		// 「传入父类型实参」误当成可赋给子类型形参，使 f(Sub)/f(Super) 对父类型
+		// 实参同分，最终按声明顺序选择。
+		return helper.IsSubClassOf(mr.gc, mr.fc, inferred, defs.Element.QualifiedName)
 	}
 	return false
 }
