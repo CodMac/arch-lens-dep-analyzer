@@ -736,6 +736,223 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 var testMacroNames = map[string]bool{
 	"TEST": true, "TEST_F": true, "TEST_P": true,
 	"TYPED_TEST": true, "TYPED_TEST_P": true,
+	// Boost.Test：宏体来自外部 boost 头（不在项目文件集内），无法靠宏体合成，
+	// 按已知测试宏名处理。首个实参是测试名/套件名。
+	"BOOST_AUTO_TEST_CASE": true, "BOOST_AUTO_TEST_SUITE": true,
+	"BOOST_FIXTURE_TEST_CASE": true,
+}
+
+// normalizeDeclarationMacroDefs 处理「宏生成函数声明/定义」的通用形态：
+//
+//	define_method(ret, name, (params)) { body }      // 定义
+//	declare_method(ret, name, (params));             // 声明
+//	declare_static_method(ret, name, (params));      // 类内声明
+//
+// 这类宏（yomm2、各类 method/registration DSL）不在本文件展开，tree-sitter 会把
+// `MACRO(args) {` 误解析成名为 `MACRO` 的伪函数（实参被当成形参），或对无体的
+// `MACRO(args);` 报 ERROR 并级联污染其后的真实声明（如 `int main(`），进而
+// 产生文件作用域的孤儿 `block$N`。此处按**语法形态**而非宏名识别并等长改写为
+// `void <name>(<params>)`：
+//   - 行首（仅空白前缀）的已知函数式宏调用；
+//   - 实参中至少有一个「整体被括号包裹」的类型元组（方法形参表）；
+//   - 调用后（可跨行）紧跟 `{`（定义）或 `;`（声明）。
+//
+// 名字取「最后一个顶层简单标识符实参」（即形参元组前的标识符），形参取最后一个
+// 顶层括号元组的内容。返回类型无法在不展开宏的前提下确定，统一写 `void`
+// （返回类型不进 QN）。改写为非空白改写，通过 onSynth 上报区间供解析层覆盖原文，
+// 否则 Collector 回原文取名会读到 `define_method(...)` 片段。
+func normalizeDeclarationMacroDefs(out, src []byte, macros, global map[string]MacroInfo, onSynth func(SyntheticIdent)) []byte {
+	cat := newCatalog(src, macros, global)
+	skipRoles := RoleAttributeObject | RoleAttributeCall | RoleType | RoleGuard |
+		RoleControlFlowObject | RoleControlFlowCall | RoleLambdaTail | RoleDefaultValue | RolePaste
+	pos := 0
+	inDirective := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		line := src[pos:next]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = next
+			continue
+		}
+		inDirective = false
+		i := 0
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		s := i
+		for i < len(line) && isIdentChar(line[i]) {
+			i++
+		}
+		name := string(line[s:i])
+		if name == "" || i >= len(line) || line[i] != '(' {
+			pos = next
+			continue
+		}
+		if _, ok := cat.lookup(name); !ok || cat.Role(name)&skipRoles != 0 {
+			pos = next
+			continue
+		}
+		open, end, ok := callSpanAcross(src, pos+i)
+		if !ok {
+			pos = next
+			continue
+		}
+		args := splitTopLevelArgs(src[open+1 : end-1])
+		params, hasTuple := "", false
+		for _, a := range args {
+			if inner, ok := parenWrappedTypeTuple(a); ok {
+				params = inner
+				hasTuple = true
+			}
+		}
+		if !hasTuple {
+			pos = next
+			continue
+		}
+		j := end
+		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') {
+			j++
+		}
+		if j >= len(src) || (src[j] != '{' && src[j] != ';') {
+			pos = next
+			continue
+		}
+		fname := pickDeclMacroName(args)
+		if fname == "" {
+			pos = next
+			continue
+		}
+		start := pos + s
+		width := end - start
+		repl := "void " + fname + "(" + strings.TrimSpace(params) + ")"
+		if len(repl) > width {
+			repl = "void " + fname + "()"
+			if len(repl) > width {
+				maxName := width - len("void ()")
+				if maxName < 1 {
+					pos = next
+					continue
+				}
+				if len(fname) > maxName {
+					fname = fname[:maxName]
+				}
+				repl = "void " + fname + "()"
+			}
+		}
+		writeEqualDecl(out, src, start, end, repl)
+		if onSynth != nil {
+			onSynth(SyntheticIdent{Start: start, End: end, Name: fname})
+		}
+		pos = next
+	}
+	return out
+}
+
+// writeEqualDecl 把 repl 连续写到 [start,end)（覆盖换行），再把该区间原有的换行
+// 移到合成声明之后，保持总行数/字节偏移不变（与 normalizeTestMacros 一致）。
+func writeEqualDecl(out, src []byte, start, end int, repl string) {
+	for k := start; k < end; k++ {
+		if out[k] != '\n' {
+			out[k] = ' '
+		}
+	}
+	copy(out[start:end], repl)
+	declEnd := len(repl)
+	for declEnd > 0 && repl[declEnd-1] == ' ' {
+		declEnd--
+	}
+	insert := start + declEnd
+	for k := start; k < end; k++ {
+		if src[k] != '\n' {
+			continue
+		}
+		if k >= insert {
+			out[k] = '\n'
+			insert = k + 1
+		} else {
+			out[insert] = '\n'
+			insert++
+		}
+	}
+}
+
+// parenWrappedTypeTuple 判断实参 a 是否整体被括号包裹（方法形参元组），是则返回
+// 内层文本。
+func parenWrappedTypeTuple(arg []byte) (string, bool) {
+	a := strings.TrimSpace(string(arg))
+	if len(a) < 2 || a[0] != '(' || a[len(a)-1] != ')' {
+		return "", false
+	}
+	depth := 0
+	for i := 0; i < len(a); i++ {
+		switch a[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i != len(a)-1 {
+				return "", false // 外层括号提前闭合，不是一个包裹元组
+			}
+		}
+	}
+	return a[1 : len(a)-1], depth == 0
+}
+
+// pickDeclMacroName 取最后一个「顶层标识符（允许 `::` 限定）且非类型关键字」实参
+// 作为函数名。方法 DSL 的形参元组之前通常紧邻方法名（`ret, name, (params)` /
+// `container, ret, name, (params)` / `ret, Cls::name, (params)`），故从后往前找
+// 第一个符合条件的标识符。限定名（`no_adl::speak`）原样保留，合成
+// `void no_adl::speak(...)` 得到类外成员定义。
+func pickDeclMacroName(args [][]byte) string {
+	for i := len(args) - 1; i >= 0; i-- {
+		a := strings.TrimSpace(string(args[i]))
+		if isQualifiedIdentifierArg(a) && !isTypeishKeyword(lastQNSegment(a)) {
+			return a
+		}
+	}
+	return ""
+}
+
+// isQualifiedIdentifierArg 判断是否为 `[::]seg(::seg)*` 形态的标识符。
+func isQualifiedIdentifierArg(s string) bool {
+	s = strings.TrimPrefix(s, "::")
+	if s == "" {
+		return false
+	}
+	for _, seg := range strings.Split(s, "::") {
+		if !isSimpleIdentifier(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+func lastQNSegment(s string) string {
+	if i := strings.LastIndex(s, "::"); i >= 0 {
+		return s[i+2:]
+	}
+	return s
+}
+
+// isTypeishKeyword 判断标识符是否为 C++ 关键字或内建类型名（不应作为函数名）。
+func isTypeishKeyword(s string) bool {
+	switch s {
+	case "void", "bool", "char", "short", "int", "long", "float", "double",
+		"signed", "unsigned", "auto", "const", "volatile", "static", "inline",
+		"virtual", "explicit", "constexpr", "consteval", "constinit", "mutable",
+		"struct", "class", "union", "enum", "typename", "template", "using",
+		"typedef", "namespace", "public", "private", "protected", "friend",
+		"operator", "return", "new", "delete", "this", "nullptr", "true", "false",
+		"wchar_t", "char8_t", "char16_t", "char32_t", "size_t", "auto&",
+		"decltype", "noexcept", "override", "final":
+		return true
+	}
+	return false
 }
 
 // normalizeTestMacros 把 `TEST(args) {` 改写为等长的 `void <name>() {`，
@@ -805,12 +1022,23 @@ func normalizeTestMacros(out, src []byte) []byte {
 			continue
 		}
 		start := pos + s
-		repl := synthTestFuncDecl(name, string(src[open+1:end-1]), end-start)
+		// 同一行的 `)` 与 `{` 之间的空白也计入宽度：否则长宏名
+		// （BOOST_AUTO_TEST_CASE）会把测试名截断（beta → bet）。
+		spanEnd := end
+		if j > end && j < len(src) && src[j] == '{' {
+			spanEnd = j
+		}
+		repl := synthTestFuncDecl(name, string(src[open+1:end-1]), spanEnd-start)
 		if repl == "" {
 			pos = eol + 1
 			continue
 		}
-		copy(out[start:end], repl)
+		for k := start; k < spanEnd; k++ {
+			if out[k] != '\n' {
+				out[k] = ' '
+			}
+		}
+		copy(out[start:spanEnd], repl)
 		// 保留原区间内的换行（含落在合成声明内部的换行，移到声明之后），
 		// 避免投影合并行影响 `//` 注释与行结构。
 		declEnd := len(repl)
@@ -818,7 +1046,7 @@ func normalizeTestMacros(out, src []byte) []byte {
 			declEnd--
 		}
 		insert := start + declEnd
-		for k := start; k < end; k++ {
+		for k := start; k < spanEnd; k++ {
 			if src[k] != '\n' {
 				continue
 			}

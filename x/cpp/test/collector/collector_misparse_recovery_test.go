@@ -138,6 +138,72 @@ func TestCollectorCppFunctionNamePlaceholderMacro(t *testing.T) {
 	}
 }
 
+// TestCollectorCppDeclarationMacroDefs 回归：宏生成函数声明/定义
+// `MACRO(ret, name, (params)) { }` / `... ;` 不展开时，tree-sitter 会产出名为宏
+// 的伪函数（实参当形参）或对无体调用报 ERROR 并级联污染后续声明。归一化后应得到
+// 真实函数名、形参元组作形参，且不产以宏名命名的伪元素。
+func TestCollectorCppDeclarationMacroDefs(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "preproc/macro_declaration_defs")
+	assertNoParseError(t, sf)
+
+	countKind := func(kind model.ElementKind, name string) int {
+		n := 0
+		for _, def := range fc.Definitions() {
+			if def.Element != nil && def.Element.Kind == kind && def.Element.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	// 两个 define_method(int, speak, ...) 重载都应恢复为 speak。
+	if n := countKind(model.Function, "speak"); n != 2 {
+		t.Errorf("expected 2 FUNCTION speak overloads, got %d", n)
+	}
+	// 4 实参形态：container 丢失但函数名/形参保留。
+	if n := countKind(model.Function, "static_speak"); n != 1 {
+		t.Errorf("expected 1 FUNCTION static_speak, got %d", n)
+	}
+	// 类内 declare_static_method 恢复为成员声明。
+	if findQN(fc, "container::static_speak(const Animal&)", model.MethodDecl) == nil {
+		t.Errorf("METHOD_DECL container::static_speak missing")
+	}
+	// 限定名实参（widget::draw）恢复为类外成员定义。
+	if findQN(fc, "widget::draw(const Animal&)", model.Method) == nil {
+		t.Errorf("METHOD widget::draw(const Animal&) missing (qualified macro name not recovered)")
+	}
+	// BOOST_AUTO_TEST_CASE 恢复为普通函数。
+	if findQN(fc, "sc()", model.Function) == nil {
+		t.Errorf("FUNCTION sc() missing (BOOST_AUTO_TEST_CASE not recovered)")
+	}
+	// 不得产以宏名命名的伪函数。
+	if e := firstElement(fc, func(def *core.DefinitionEntry) bool {
+		n := def.Element.Name
+		return def.Element.Kind != model.Macro && (n == "DEFINE_METHOD" || n == "DECLARE_METHOD")
+	}); e != nil {
+		t.Errorf("phantom function from raw macro call: %q (%s)", e.Name, e.QualifiedName)
+	}
+}
+
+// TestCollectorCppFunctionTypeAliasParams 回归：类型别名/字段类型里的函数类型
+// 形参名（`using F = void (*)(int n)`、`void (*cb)(int sz)`）是类型的一部分，
+// 不是可引用变量，不得产出命名空间级变量元素；真实函数定义的形参仍产出变量。
+func TestCollectorCppFunctionTypeAliasParams(t *testing.T) {
+	fc, _ := collectFromSourceDir(t, "collector/cpp/function_type_alias_params")
+
+	// 真实函数形参仍是变量。
+	if findQN(fc, "demo::real(int)::named", model.Variable) == nil {
+		t.Errorf("VARIABLE demo::real(int)::named missing (real parameter should be collected)")
+	}
+	// 函数类型里的形参名不得成为变量。
+	for _, bad := range []string{"error", "arity", "sz", "code"} {
+		if e := firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.Name == bad
+		}); e != nil {
+			t.Errorf("phantom VARIABLE %q from function-type parameter (%s)", bad, e.QualifiedName)
+		}
+	}
+}
+
 func containsSubstr(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {

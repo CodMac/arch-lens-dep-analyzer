@@ -121,6 +121,12 @@ var builtinAttributeMacros = map[string]bool{
 	"_In_z_": true, "_Out_z_": true, "_Inout_z_": true,
 	"_Reserved_": true, "_Check_return_": true, "_Success_": true,
 	"_Post_": true, "_Pre_": true,
+	// Boost 的属性/说明符宏（定义在外部 boost 头，项目内通常不可见）：
+	// `static BOOST_NORETURN return_type f()` / `BOOST_NORETURN T C::f()`。
+	// 不置空会被 tree-sitter 当成返回类型/标识符，破坏依赖返回类型与限定定义。
+	"BOOST_NORETURN": true, "BOOST_NOINLINE": true, "BOOST_FORCEINLINE": true,
+	"BOOST_NOEXCEPT": true, "BOOST_CONSTEXPR": true, "BOOST_CXX14_CONSTEXPR": true,
+	"BOOST_SYMBOL_VISIBLE": true, "BOOST_SYMBOL_EXPORT": true, "BOOST_SYMBOL_IMPORT": true,
 	// EABase 的 constexpr/inline 说明符：`inline EA_CONSTEXPR T f()`。
 	// 项目内通常不可见，按纯属性置空；保留真实返回类型 `T`。
 	"EA_CONSTEXPR": true, "EA_CONSTEXPR_OR_CONST": true,

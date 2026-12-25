@@ -147,6 +147,15 @@ func TestMacroNormalizationScenarioMatrix(t *testing.T) {
 			contains:    []string{"class console final", "auto make()", "class impl :", "public other"},
 			notContains: []string{"STATIC_", "ASYNC_", "INTERFACE_"},
 		},
+		{
+			// 宏生成函数声明/定义：`MACRO(ret, name, (params)) { }` / `... ;`。
+			// 宏体不可展开时按调用点形态改写为普通函数（名字取形参元组前的标识符，
+			// 形参取括号元组），恢复函数元素并消除 `define_method` 伪函数与级联 ERROR。
+			caseName:    "macro_declaration_defs",
+			wantErrFree: true,
+			contains:    []string{"void speak(", "void static_speak(", " sc()"},
+			notContains: []string{"DEFINE_METHOD(", "DECLARE_METHOD("},
+		},
 	}
 
 	parser := sitter.NewParser()

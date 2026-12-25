@@ -392,6 +392,9 @@ func (p *normalizePipeline) run() ([]byte, []MacroAnn) {
 	out = normalizeFunctionNamePlaceholderMacros(out, p.macros, p.global, func(id SyntheticIdent) {
 		p.synthetic = append(p.synthetic, id)
 	})
+	out = normalizeDeclarationMacroDefs(out, p.src, p.macros, p.global, func(id SyntheticIdent) {
+		p.synthetic = append(p.synthetic, id)
+	})
 	out = normalizeStatementMacros(out, p.macros, p.global)
 	out = blankStatementMacroPrefixes(out, p.macros, p.global)
 	out = blankAttributeMacroBeforeTypeKeyword(out, p.macros, p.global)

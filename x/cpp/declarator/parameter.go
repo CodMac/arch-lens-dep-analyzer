@@ -196,12 +196,21 @@ func IsFunctionPointerParameter(node coreast.Node) bool {
 		switch p.Kind() {
 		case "pointer_declarator", "reference_declarator", "parenthesized_declarator",
 			"attributed_declarator", "init_declarator", "array_declarator",
-			"abstract_pointer_declarator", "abstract_reference_declarator":
+			"abstract_pointer_declarator", "abstract_reference_declarator",
+			// 函数类型嵌在类型表达式内部：模板实参、限定名、类型描述符、
+			// 以及返回函数类型的函数声明器等，都是「类型的一部分」，继续上溯。
+			"function_declarator", "abstract_function_declarator",
+			"template_type", "template_argument_list", "qualified_identifier",
+			"type_descriptor", "sized_type_specifier":
 			cur = p
 		case "function_definition":
 			return false
 		case "field_declaration", "declaration", "parameter_declaration",
-			"optional_parameter_declaration", "variadic_parameter_declaration":
+			"optional_parameter_declaration", "variadic_parameter_declaration",
+			// 类型别名（`using X = std::function<void(int n)>` /
+			// `typedef void (*F)(int n)`）里的函数类型形参名是类型的一部分，
+			// 不是可引用变量。
+			"type_definition", "alias_declaration", "using_declaration":
 			return true
 		default:
 			return false
