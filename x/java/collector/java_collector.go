@@ -275,6 +275,12 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 		cStart, cEnd := int(containerNode.StartPoint().Row)+1, int(containerNode.EndPoint().Row)+1
 		var best *core.DefinitionEntry
 		bestSpan := 1 << 30
+		// 头部变量回退挂载的语句体块必须按语法字段精确选择（body/consequence），
+		// 不能取「容器内第一个 block」：try 的 catch/finally 块、if 的 else 块也会
+		// 落在容器范围内，取错会把资源/pattern 变量挂到不该出现的作用域，
+		// 使 else/finally 中的同名引用错误命中。
+		preferredBody := statementBodyBlockNode(containerNode)
+		strictBody := containerNode.Kind() == "if_statement"
 		var fallback *core.DefinitionEntry
 		for _, bDef := range blocks {
 			loc := bDef.Element.Location
@@ -284,7 +290,11 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 			if loc.StartLine < cStart || loc.EndLine > cEnd {
 				continue
 			}
-			if fallback == nil {
+			if preferredBody != nil {
+				if bDef.Node != nil && bDef.Node.Equal(preferredBody) {
+					fallback = bDef
+				}
+			} else if !strictBody && fallback == nil {
 				fallback = bDef
 			}
 			if varRow >= 0 && varRow >= loc.StartLine && varRow <= loc.EndLine {
@@ -299,8 +309,38 @@ func (c *Collector) refineVariableScopes(fCtx core.FileContext) {
 			continue
 		}
 
-		// 5. 无 block 包含变量声明行：回退到第一个 block（try-with-resources/catch/for 头/instanceof 模式变量）
+		// 5. 无 block 包含变量声明行：回退到语句体 block
+		// （try-with-resources/catch/for 头/instanceof/while/do 条件模式变量）
 		if fallback != nil {
+			// 头部声明的变量作用域是「整个语句」（含初始化/条件/更新），但回退块
+			// 的 Location 原本只覆盖语句体。若不把块区间前移到语句头，语句头部对
+			// 该变量的引用/初始化动作在 GetBestElement 中找不到块，会退化为外层
+			// 方法乃至同名方法（`for (int length = ...; length > 0; ...)` 误解析到
+			// 其它类的 length()）。末尾保持语句体末行：if 的 then 体块不应把
+			// pattern 变量泄漏进 else 块。
+			//
+			// 例外：
+			//   - enhanced-for 的循环变量作用域仅限循环体（不含 iterable 表达式），
+			//     不能把块起始行前移到 for 头，否则 `for (String s : s)` 中
+			//     iterable 的 s 会被误解析为循环变量。
+			//   - do-while 的 pattern 变量声明在尾部条件、位于循环体之后，块末端
+			//     需后移到条件末行，否则条件中的引用落在块外。
+			if loc := fallback.Element.Location; loc != nil {
+				if containerNode.Kind() != "enhanced_for_statement" {
+					fStart := int(containerNode.StartPoint().Row) + 1
+					if fStart < loc.StartLine {
+						loc.StartLine = fStart
+						loc.StartColumn = int(containerNode.StartPoint().Column)
+					}
+				}
+				if containerNode.Kind() == "do_statement" {
+					fEnd := int(containerNode.EndPoint().Row) + 1
+					if fEnd > loc.EndLine {
+						loc.EndLine = fEnd
+						loc.EndColumn = int(containerNode.EndPoint().Column)
+					}
+				}
+			}
 			rebuild(entry, fallback.Element.QualifiedName)
 		}
 	}
@@ -596,6 +636,24 @@ func (c *Collector) applyUniqueQN(elem *model.CodeElement, node coreast.Node, pa
 	elem.QualifiedName = c.resolver.BuildQualifiedName(parentQN, identity)
 }
 
+// statementBodyBlockNode 返回语句容器中承载「语句体」的 block 节点：
+// if 的 consequence，其余（for/enhanced-for/while/do/try/catch）的 body。
+// 返回 nil 表示语句体不是 block（单条语句），调用方据此决定是否回退。
+func statementBodyBlockNode(container coreast.Node) coreast.Node {
+	if container == nil {
+		return nil
+	}
+	field := "body"
+	if container.Kind() == "if_statement" {
+		field = "consequence"
+	}
+	n := container.ChildByFieldName(field)
+	if n != nil && n.Kind() == "block" {
+		return n
+	}
+	return nil
+}
+
 func (c *Collector) findNearestBlockParent(node coreast.Node) coreast.Node {
 	// for(String s : list)
 	if node.Kind() == "enhanced_for_statement" {
@@ -606,7 +664,8 @@ func (c *Collector) findNearestBlockParent(node coreast.Node) coreast.Node {
 	curr := node.Parent()
 	for curr != nil {
 		k := curr.Kind()
-		if k == "for_statement" || k == "enhanced_for_statement" || k == "try_with_resources_statement" || k == "catch_clause" || k == "if_statement" {
+		if k == "for_statement" || k == "enhanced_for_statement" || k == "try_with_resources_statement" ||
+			k == "catch_clause" || k == "if_statement" || k == "while_statement" || k == "do_statement" {
 			return curr
 		}
 		// 作用域容器是边界：变量/形参不得越过 lambda、方法引用、方法/构造器/类型声明

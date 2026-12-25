@@ -568,7 +568,11 @@ func (e *Extractor) mapAction(capName string, node coreast.Node, fCtx core.FileC
 			"field_access", "lambda_expression", "assignment_expression", "return_statement",
 			"throw_statement", "assert_statement", "yield_statement",
 			"explicit_constructor_invocation", "field_declaration",
-			"switch_label", "annotation_argument_list", "enum_constant")
+			"switch_label", "annotation_argument_list", "enum_constant",
+			// try-with-resources 的资源初始化表达式（`try (A a = make(r))`）不在任何
+			// 语句节点之下：identifier → argument_list → object_creation_expression →
+			// resource。漏列 resource 会让资源初始化器里的变量引用被整体丢弃。
+			"resource")
 		if ctxNode == nil {
 			return nil
 		}

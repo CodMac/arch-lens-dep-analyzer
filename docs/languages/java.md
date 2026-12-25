@@ -31,6 +31,8 @@ Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp
 
 > 各元素 QN 的完整规则与示例见 [qn-format.md](../qn-format.md) §2。
 
+语句头声明的变量（`for` 初始化、`try` 资源、`catch` 参数、`instanceof` 模式变量、`while`/`do` 条件变量）挂到语句体 `block$N`，且该 block 的 `Location` 起始行覆盖语句头（末尾仍为语句体末行），保证初始化/条件/更新处的引用解析到块内变量而非退化为外层方法或同名方法。回退块按语法字段选择（`if` 取 `consequence`，其余取 `body`），不会误选 `else`/`catch`/`finally` 块；行区间是近似，解析时还会过滤「引用点早于声明」的候选（`if (e > 0 && x instanceof T e)` 左操作数、更早资源初始化器引用后声明资源），`enhanced-for` 循环变量不作用于 iterable（`for (String s : s)` 的 s 是外层变量），`do-while` 条件变量则把块末端后移到条件末行。
+
 ### 2.1 展示层三字段（NamespaceQN / EnclosingQN / TypeQN）
 
 展示层按 `package → 类型 → 成员` 三层组织，`CodeElement` 提供三个字段支撑：

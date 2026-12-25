@@ -126,7 +126,7 @@ func TestResolveInScopeHierarchy_ParentQNSelfLoop(t *testing.T) {
 
 	ch := make(chan *model.CodeElement, 1)
 	go func() {
-		ch <- env.r.resolveInScopeHierarchy(env.gc, env.fc, "A", "missing", false, a)
+		ch <- env.r.resolveInScopeHierarchy(env.gc, env.fc, nil, "A", "missing", false, a)
 	}()
 	select {
 	case got := <-ch:
@@ -147,7 +147,7 @@ func TestResolveInScopeHierarchy_ParentQNMutualLoop(t *testing.T) {
 
 	ch := make(chan *model.CodeElement, 1)
 	go func() {
-		ch <- env.r.resolveInScopeHierarchy(env.gc, env.fc, "A", "missing", false, a)
+		ch <- env.r.resolveInScopeHierarchy(env.gc, env.fc, nil, "A", "missing", false, a)
 	}()
 	select {
 	case got := <-ch:
@@ -213,7 +213,7 @@ func TestResolveInScopeHierarchy_DirectHit(t *testing.T) {
 	env.fieldDef("A", "f", false)
 	env.build()
 
-	got := env.r.resolveInScopeHierarchy(env.gc, env.fc, "A", "f", false, a)
+	got := env.r.resolveInScopeHierarchy(env.gc, env.fc, nil, "A", "f", false, a)
 	if got == nil || got.QualifiedName != "A.f" {
 		t.Fatalf("resolveInScopeHierarchy(A.f) = %v, want A.f", got)
 	}

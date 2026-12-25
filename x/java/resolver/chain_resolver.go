@@ -528,6 +528,20 @@ func (cr *ChainResolver) resolveCtorOnType(mr *MemberResolver, elem *model.CodeE
 }
 
 // resolveIdent 解析标识符头部：优先变量/字段，其次类名。
+// isMethodReferenceName 判断标识符是否为方法引用 `obj::name` 的 name 部分
+// （最后一个具名子节点）。`A::new` 的 name 是匿名 token "new"，此时最后一
+// 具名子节点是 object（类型名），返回 true 不影响类型解析。
+func isMethodReferenceName(node coreast.Node) bool {
+	if node == nil {
+		return false
+	}
+	p := node.Parent()
+	if p == nil || p.Kind() != "method_reference" || p.NamedChildCount() == 0 {
+		return false
+	}
+	return p.NamedChild(p.NamedChildCount() - 1).Equal(node)
+}
+
 func (cr *ChainResolver) resolveIdent(head ExpressionHead) *model.CodeElement {
 	symbol := head.Name
 	if symbol == "" {
@@ -564,8 +578,11 @@ func (cr *ChainResolver) resolveIdent(head ExpressionHead) *model.CodeElement {
 		if isTypeKind(typeEle.Kind) {
 			return typeEle
 		}
-		// 方法引用目标：this::foo / Class::foo 的 foo 是方法名，类型兜底命中 Method 合法。
-		if typeEle.Kind == model.Method {
+		// 方法引用目标：this::foo / Class::foo 的 foo 是方法名，类型兜底命中 Method
+		// 合法。其它值位置（变量/赋值目标）若同名方法被短名兜底命中，返回 Method
+		// 会把 ASSIGN/USE 目标错指成方法（`for (int length = ...)` 命中 Entry.length()）；
+		// 此时应视为解析失败，交由外部符号兜底。
+		if typeEle.Kind == model.Method && isMethodReferenceName(head.ASTNode) {
 			return typeEle
 		}
 		// 静态导入的字段/常量引用（`import static a.b.Document.URL;` 后的裸名 URL）

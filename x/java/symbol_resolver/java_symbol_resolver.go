@@ -98,14 +98,14 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 			if receiver == "super" {
 				return r.resolveFromInheritance(gc, fc, container, symbol, isStatic, container)
 			}
-			return r.resolveInScopeHierarchy(gc, fc, container.QualifiedName, symbol, isStatic, container)
+			return r.resolveInScopeHierarchy(gc, fc, node, container.QualifiedName, symbol, isStatic, container)
 		}
 
 		// 场景 B: 类名静态访问。
 		if entries := helper.PreciseResolve(gc, fc, receiver); len(entries) > 0 {
 			receiverEle := entries[0].Element
 			if receiverEle.Kind == model.Class || receiverEle.Kind == model.Interface || receiverEle.Kind == model.Enum || receiverEle.Kind == model.AnonymousClass {
-				return r.resolveInScopeHierarchy(gc, fc, receiverEle.QualifiedName, symbol, true, receiverEle)
+				return r.resolveInScopeHierarchy(gc, fc, node, receiverEle.QualifiedName, symbol, true, receiverEle)
 			}
 		}
 
@@ -117,7 +117,7 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 				if entries := helper.PreciseResolve(gc, fc, helper.Clean(typeQN)); len(entries) > 0 {
 					receiverType := entries[0].Element
 					if receiverType.Kind == model.Class || receiverType.Kind == model.Interface || receiverType.Kind == model.Enum || receiverType.Kind == model.AnonymousClass {
-						return r.resolveInScopeHierarchy(gc, fc, receiverType.QualifiedName, symbol, false, receiverVar)
+						return r.resolveInScopeHierarchy(gc, fc, node, receiverType.QualifiedName, symbol, false, receiverVar)
 					}
 				}
 			}
@@ -152,7 +152,7 @@ func (r *SymbolResolver) ResolveVar(gc core.GlobalContext, fc core.FileContext, 
 	// 类级 static（静态嵌套类 static class Nested 的 static 只说明类本身是静态
 	// 成员，不代表其字段初始化器/方法体处于静态上下文）。
 	isStatic = isStaticContext(fc, container, node)
-	return r.resolveInScopeHierarchy(gc, fc, container.QualifiedName, symbol, isStatic, container)
+	return r.resolveInScopeHierarchy(gc, fc, node, container.QualifiedName, symbol, isStatic, container)
 }
 
 // resolveSwitchPatternVar 在引用点最近的 switch_rule 行区间内查找同名变量。
@@ -354,16 +354,17 @@ func (r *SymbolResolver) ResolveAction(gc core.GlobalContext, fc core.FileContex
 // 作用域链与继承查找
 // =============================================================================
 
-// resolveInScopeHierarchy 递归向上查找容器及继承链。
-func (r *SymbolResolver) resolveInScopeHierarchy(gc core.GlobalContext, fc core.FileContext, previousQN, symbol string, isStatic bool, container *model.CodeElement) *model.CodeElement {
-	return r.resolveInScopeHierarchyGuarded(gc, fc, previousQN, symbol, isStatic, container,
+// resolveInScopeHierarchy 递归向上查找容器及继承链。refNode 为引用点，
+// 用于判定候选变量是否在引用点已进入作用域（见 variableNotYetInScope）。
+func (r *SymbolResolver) resolveInScopeHierarchy(gc core.GlobalContext, fc core.FileContext, refNode coreast.Node, previousQN, symbol string, isStatic bool, container *model.CodeElement) *model.CodeElement {
+	return r.resolveInScopeHierarchyGuarded(gc, fc, refNode, previousQN, symbol, isStatic, container,
 		resolver.NewVisitGuard(resolver.MaxScopeChainDepth))
 }
 
 // resolveInScopeHierarchyGuarded 是作用域链回溯的实现：
 // 用 previousQN 作为身份，环重入或超过深度预算时停止回溯（返回 nil）。
 // ParentQN 正常是树；跨文件同名 QN 或 collector 重挂变量可能形成自环/互环。
-func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, fc core.FileContext, previousQN, symbol string, isStatic bool, container *model.CodeElement, guard *resolver.VisitGuard) *model.CodeElement {
+func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, fc core.FileContext, refNode coreast.Node, previousQN, symbol string, isStatic bool, container *model.CodeElement, guard *resolver.VisitGuard) *model.CodeElement {
 	if previousQN == "" {
 		return nil
 	}
@@ -374,7 +375,7 @@ func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, f
 
 	// 1. 当前层级直接匹配。
 	targetQN := r.BuildQualifiedName(previousQN, symbol)
-	if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok {
+	if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok && !variableNotYetInScope(fc, refNode, entry) {
 		if r.checkVisibility(gc, fc, container, entry) {
 			isIllegalStatic := isStatic && entry.Element.Kind == model.Field && !slices.Contains(entry.Element.Extra.Modifiers, "static")
 			if !isIllegalStatic {
@@ -396,7 +397,41 @@ func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, f
 	}
 
 	// 3. 递归上一级 Lexical Scope。
-	return r.resolveInScopeHierarchyGuarded(gc, fc, previousEntry.ParentQN, symbol, isStatic, container, guard)
+	return r.resolveInScopeHierarchyGuarded(gc, fc, refNode, previousEntry.ParentQN, symbol, isStatic, container, guard)
+}
+
+// variableNotYetInScope 判断候选变量在引用点是否尚未进入作用域。语句头变量的
+// 回退块 Location 会前移到语句头以覆盖初始化/条件，但这只是行区间近似：
+//   - 引用出现在变量声明之前（`if (e > 0 && x instanceof T e)` 的左操作数、
+//     try 中后声明的资源被更早资源初始化器引用）时，JLS 规定尚不可见，应继续
+//     向外层作用域查找，不能被近似覆盖的块「提前遮蔽」外层同名变量。
+//   - enhanced-for 的循环变量不作用于 iterable 表达式（`for (String s : s)`）。
+func variableNotYetInScope(fc core.FileContext, refNode coreast.Node, entry *core.DefinitionEntry) bool {
+	if refNode == nil || entry == nil || entry.Element == nil {
+		return false
+	}
+	el := entry.Element
+	if el.Kind != model.Variable || el.Location == nil {
+		return false
+	}
+
+	// enhanced-for：引用位于 iterable（value）表达式内时，循环变量未绑定。
+	if entry.Node != nil && entry.Node.Kind() == "enhanced_for_statement" {
+		if value := entry.Node.ChildByFieldName("value"); value != nil &&
+			refNode.StartByte() >= value.StartByte() && refNode.EndByte() <= value.EndByte() {
+			return true
+		}
+	}
+
+	if el.Path != "" && !core.SameFilePath(el.Path, fc.FilePath()) {
+		return false
+	}
+	p := refNode.StartPoint()
+	row, col := int(p.Row)+1, int(p.Column)
+	if row < el.Location.StartLine {
+		return true
+	}
+	return row == el.Location.StartLine && col < el.Location.StartColumn
 }
 
 // resolveFromInheritance 沿继承树查找字段/常量。
@@ -649,7 +684,7 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 		if ents := helper.PreciseResolve(gc, fc, objName); len(ents) > 0 {
 			recv := ents[0].Element
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
-				if field := r.resolveInScopeHierarchy(gc, fc, recv.QualifiedName, fieldName, true, recv); field != nil && field.Extra != nil {
+				if field := r.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, true, recv); field != nil && field.Extra != nil {
 					if t, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && t != "" {
 						return helper.CleanPreserveArray(t)
 					}
@@ -663,7 +698,7 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 		if ents := helper.PreciseResolve(gc, fc, t); len(ents) > 0 {
 			recv := ents[0].Element
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
-				if field := r.resolveInScopeHierarchy(gc, fc, recv.QualifiedName, fieldName, false, recv); field != nil && field.Extra != nil {
+				if field := r.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, false, recv); field != nil && field.Extra != nil {
 					if ft, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && ft != "" {
 						return helper.CleanPreserveArray(ft)
 					}

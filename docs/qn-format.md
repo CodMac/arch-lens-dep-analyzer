@@ -176,6 +176,9 @@ com.example.base.ScopeTest.test().lambda$1.a
 - `$static` 对应 `static_initializer`，`$instance` 对应类体内无名的 `class_body` 顶层块。
 - 嵌套 block 会形成**链式编号**：`block$1.block$1`（外层第 1 个块的内部第 1 个块）。
 - 变量重定位：`refineVariableScopes` 会把 for/try/if/catch 等逻辑容器中的变量**重新归属**到最近的 block 之下（`block$4.item`）。
+- 语句头声明的变量（`for` 初始化/`try` 资源/`catch` 参数/`instanceof` 模式变量/`while`·`do` 条件变量）作用域是**整个语句**：回退挂载到语句体 `block$N` 时，该 block 的 `Location` 起始行前移到语句头（覆盖初始化/条件/更新），末尾保持语句体末行（`if` 的 pattern 变量不泄漏到 `else`）。否则头部引用在 `GetBestElement` 中找不到块，会退化为外层方法或同名方法。回退块按语法字段精确选择（`if` 取 `consequence`，其余取 `body`），不能取容器内第一个 block（`try` 的 catch/finally、`if` 的 else 会被误选）。
+- 上述行区间是近似：解析时还会按 JLS 过滤「引用点早于声明」的候选变量（`if (e > 0 && x instanceof T e)` 左操作数、`try (a = make(r); r = make())` 中更早资源初始化器里的 `r`），继续向外层作用域查找；`enhanced-for` 的循环变量不作用于 iterable 表达式（`for (String s : s)` 的 s 是外层变量），故不把其块起始行前移到 `for` 头。`do-while` 的 pattern 变量声明在尾部条件，块末端需后移到条件末行。
+- 边界：`if (!(x instanceof T e)) return; use(e);` 这类 flow-scoping（pattern 变量在 if 之后仍可见）无法用块行区间表达，USE 会落空；`then` 为单条语句时 pattern 变量保持方法作用域。
 
 ### 2.10 MethodRef（方法引用）
 
