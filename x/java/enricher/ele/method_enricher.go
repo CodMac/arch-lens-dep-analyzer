@@ -30,7 +30,7 @@ func (c *MethodEnricher) EnrichMetadata(elem *model.CodeElement, node coreast.No
 	if tpNode := node.ChildByFieldName("type_parameters"); tpNode != nil {
 		// 剥离 type-use 注解（`<R extends @Nullable Object>`），避免注解泄漏进
 		// java.method.type_parameters。
-		typeParams = helper.StripTypeUseAnnotations(helper.GetNodeContent(tpNode, *srcs)) + " "
+		typeParams = helper.NormalizeTypeText(helper.GetNodeContent(tpNode, *srcs)) + " "
 		extra.Mores[constants.MethodTypeParameters] = strings.TrimSpace(typeParams)
 	}
 
@@ -38,7 +38,7 @@ func (c *MethodEnricher) EnrichMetadata(elem *model.CodeElement, node coreast.No
 	if tNode := node.ChildByFieldName("type"); tNode != nil {
 		// 剥离 type-use 注解（`@Nullable Foo`），否则注解会泄漏进 return_type
 		// 与 return_type_with_qn，后者不是合法 QN，会破坏下游返回类型解析。
-		retType = helper.StripTypeUseAnnotations(helper.GetNodeContent(tNode, *srcs))
+		retType = helper.NormalizeTypeText(helper.GetNodeContent(tNode, *srcs))
 		extra.Mores[constants.MethodReturnType] = retType
 	}
 
@@ -92,7 +92,7 @@ func (c *MethodEnricher) extractParameterList(node coreast.Node, src *[]byte) []
 		}
 		// 剥离 type-use 注解（`byte @Nullable [] a` -> `byte [] a`），
 		// 否则注解会经 Binder 泄漏进参数 QN（E1），破坏重载解析。
-		params = append(params, helper.StripTypeUseAnnotations(helper.GetNodeContent(child, *src)))
+		params = append(params, helper.NormalizeTypeText(helper.GetNodeContent(child, *src)))
 	}
 
 	return params

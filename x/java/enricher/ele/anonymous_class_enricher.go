@@ -27,7 +27,7 @@ func (c *AnonymousClassEnricher) EnrichMetadata(elem *model.CodeElement, node co
 	if typeNode != nil {
 		// 剥离 type-use 注解（`JsonValue.Visitor<@Nullable Object>`），避免注解
 		// 泄漏进 java.anonymous_class.type。
-		typeName := helper.StripTypeUseAnnotations(helper.GetNodeContent(typeNode, *c.fCtx.SourceBytes()))
+		typeName := helper.NormalizeTypeText(helper.GetNodeContent(typeNode, *c.fCtx.SourceBytes()))
 		extra.Mores[constants.AnonymousClassType] = typeName
 		elem.Signature = "anonymous extends/implements " + typeName
 	}

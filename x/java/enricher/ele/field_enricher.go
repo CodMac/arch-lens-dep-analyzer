@@ -52,14 +52,14 @@ func (c *FieldEnricher) extractTypeString(node coreast.Node, src *[]byte) string
 		// 剥离 type-use 注解（`OllamaApi.@Nullable Message`、`float @Nullable[]`），
 		// 否则注解会泄漏进 raw_type 与 type_with_qn：后者不是合法 QN，且会使
 		// 接收者类型解析失败、丢失 USE/CALL。
-		return helper.StripTypeUseAnnotations(helper.GetNodeContent(tNode, *src))
+		return helper.NormalizeTypeText(helper.GetNodeContent(tNode, *src))
 	}
 
 	if node.Kind() == "spread_parameter" {
 		for i := 0; i < node.NamedChildCount(); i++ {
 			child := node.NamedChild(i)
 			if strings.Contains(child.Kind(), "type") {
-				return helper.StripTypeUseAnnotations(helper.GetNodeContent(child, *src)) + "..."
+				return helper.NormalizeTypeText(helper.GetNodeContent(child, *src)) + "..."
 			}
 		}
 	}

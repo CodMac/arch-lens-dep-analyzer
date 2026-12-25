@@ -53,6 +53,11 @@ func (cr *ChainResolver) ResolveChain(chain *ExpressionChain, relType model.Depe
 		return nil
 	}
 
+	// 0. 归一化「全限定类型接收者」：`java.nio.ByteBuffer.wrap(...)` 会被拉平成
+	// Head(java) + [nio, ByteBuffer, wrap]，逐段在外部包名上解析会退化成
+	// `java.wrap()`。把能解析为类型的最长前导 field 段折进头部，再继续解析成员。
+	cr.foldQualifiedTypeHead(chain)
+
 	// 1. 处理 Head，并据此初始化实例上下文。
 	cr.instanceCtx = false
 	cr.headTypeText = ""
@@ -87,6 +92,62 @@ func (cr *ChainResolver) ResolveChain(chain *ExpressionChain, relType model.Depe
 	}
 
 	return lastGood
+}
+
+// foldQualifiedTypeHead 把「以包名开头、后续段拼成类型名」的前导 field 段
+// 合并为类型头，避免全限定静态调用/字段访问在包段上逐段解析而错拼目标 QN。
+// 仅当头部不是变量/字段（包名不会解析为变量）且至少折入一个段时生效。
+func (cr *ChainResolver) foldQualifiedTypeHead(chain *ExpressionChain) {
+	if chain.Head.Type != HeadIdent || len(chain.Segments) == 0 {
+		return
+	}
+	// 头部能解析为变量/字段时是普通接收者链（obj.inner.field），不得折叠；
+	// 解析为类型时仍可折叠（`Outer.Inner.staticMethod()` 的类型前缀）。
+	if ele := cr.resolveVarInScope(chain.Head.ASTNode, chain.Head.Name); ele != nil &&
+		(ele.Kind == model.Variable || ele.Kind == model.Field || ele.Kind == model.EnumConstant) {
+		return
+	}
+	name := chain.Head.Name
+	consumed := -1
+	for i, seg := range chain.Segments {
+		if seg.Kind != SegmentField {
+			break
+		}
+		name = cr.gc.BuildQualifiedName(name, seg.Name)
+		if !cr.isTypePrefix(name) {
+			continue
+		}
+		consumed = i
+	}
+	if consumed < 1 {
+		return
+	}
+	chain.Head = ExpressionHead{
+		Type:    HeadType,
+		Name:    name,
+		ASTNode: chain.Head.ASTNode,
+		RawText: name,
+	}
+	chain.Segments = chain.Segments[consumed+1:]
+}
+
+// isTypePrefix 判断点分文本是否为可解析的类型前缀：优先精确命中源码类型；
+// 否则按「末段首字母大写」识别外部全限定类型（`java.nio.ByteBuffer`）。
+func (cr *ChainResolver) isTypePrefix(name string) bool {
+	if def, ok := core.FindByQualifiedNameScoped(cr.gc, cr.fc, name); ok && isTypeKind(def.Element.Kind) {
+		return true
+	}
+	for _, e := range helper.PreciseResolveType(cr.gc, cr.fc, name) {
+		if e != nil && isTypeKind(e.Element.Kind) {
+			return true
+		}
+	}
+	last := name[strings.LastIndex(name, ".")+1:]
+	if last == "" {
+		return false
+	}
+	r := []rune(last)[0]
+	return r >= 'A' && r <= 'Z'
 }
 
 // seedInstanceCtx 依据头部类型与解析结果初始化 instanceCtx。

@@ -130,7 +130,7 @@ func (c *DeSugar) DesugarRecordMembers(elem *model.CodeElement, node coreast.Nod
 				// `McpClientCommonProperties.@Nullable Protocol`、`float @Nullable[]`）。
 				// 它们会泄漏进组件字段 raw_type、访问器签名与规范构造器参数 QN，
 				// 必须与普通方法/字段一致地剥离（并归一化数组维度空白）。
-				vType: helper.StripTypeUseAnnotations(helper.GetNodeContent(child.ChildByFieldName("type"), *fCtx.SourceBytes())),
+				vType: helper.NormalizeTypeText(helper.GetNodeContent(child.ChildByFieldName("type"), *fCtx.SourceBytes())),
 			})
 		}
 	}

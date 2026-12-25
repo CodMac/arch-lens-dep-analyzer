@@ -289,7 +289,32 @@ func Clean(s string) string {
 	}
 	s = strings.Split(s, "(")[0]
 	s = strings.TrimSuffix(s, "...")
+	// 源码里的类型文本可以跨行并在 `.` 两侧留空白（protobuf 生成代码常见：
+	// `(akka...ReplicatedEventSourcing\n    .Snapshot)`）；不归一会让 QN 查找与
+	// 重载类型比较因字符串不等而失败。
+	s = NormalizeTypeWhitespace(s)
 	return strings.TrimSpace(strings.TrimRight(s, "> ,[]"))
+}
+
+// NormalizeTypeWhitespace 折叠类型文本中的换行/制表/连续空白，并移除点号两侧空白。
+func NormalizeTypeWhitespace(s string) string {
+	if !strings.ContainsAny(s, "\n\r\t ") {
+		return s
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	// 保护变长参数 `...`：否则 ". " 规则会把 `String[]... s` 粘成 `String[]...s`。
+	s = strings.ReplaceAll(s, "...", "\x00")
+	s = strings.ReplaceAll(s, " .", ".")
+	s = strings.ReplaceAll(s, ". ", ".")
+	s = strings.ReplaceAll(s, "\x00", "...")
+	return s
+}
+
+// NormalizeTypeText 统一类型文本的声明侧归一化：剥离 type-use 注解并折叠空白。
+// 所有把源码片段写入 QN/Mores 的类型提取点都应走这里，避免跨行全限定类型
+// （protobuf 生成代码常见）把换行带进方法 QN / parameters_with_qn。
+func NormalizeTypeText(s string) string {
+	return NormalizeTypeWhitespace(StripTypeUseAnnotations(s))
 }
 
 // SplitArraySuffix 拆出类型文本尾部的数组维度后缀，返回基类型与规范化的 `[]` 串。

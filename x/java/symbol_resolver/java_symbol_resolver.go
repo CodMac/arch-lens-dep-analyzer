@@ -373,9 +373,23 @@ func (r *SymbolResolver) resolveInScopeHierarchyGuarded(gc core.GlobalContext, f
 	}
 	defer guard.Leave(previousQN)
 
-	// 1. 当前层级直接匹配。
+	// 1. 当前层级直接匹配。值位置只接受变量/字段/枚举常量：同容器内可能有同名
+	// 类型（javac 允许类型名与变量名分属不同命名空间），其 QN 不带 `$N`，
+	// 字段/变量则被 `applyUniqueQN` 追加了 `$N`，必须再按 Name 回查，否则
+	// 字段引用会错命中同名的类型元素。
+	// 同名的值成员优先（字段/变量可能带 `$N`），但仍保留类型命中：作用域链
+	// 也承担「继承的嵌套类型」查找（`Sub` 内引用 `Inner` 指向 `Base.Inner`）。
 	targetQN := r.BuildQualifiedName(previousQN, symbol)
-	if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok && !variableNotYetInScope(fc, refNode, entry) {
+	entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN)
+	if !ok || !isValueMember(entry.Element.Kind) {
+		if valueEntry := helper.FindMemberByDisplayName(gc, fc, previousQN, symbol,
+			model.Variable, model.Field, model.EnumConstant); valueEntry != nil {
+			entry, ok = valueEntry, true
+		} else {
+			ok = entry != nil
+		}
+	}
+	if ok && !variableNotYetInScope(fc, refNode, entry) {
 		if r.checkVisibility(gc, fc, container, entry) {
 			isIllegalStatic := isStatic && entry.Element.Kind == model.Field && !slices.Contains(entry.Element.Extra.Modifiers, "static")
 			if !isIllegalStatic {
@@ -456,7 +470,16 @@ func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc
 		if parents := helper.ResolveInheritanceParent(gc, fc, elem, helper.Clean(rawSuper)); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := r.BuildQualifiedName(parent.QualifiedName, symbol)
-			if entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN); ok {
+			entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN)
+			if !ok || !isValueMember(entry.Element.Kind) {
+				if valueEntry := helper.FindMemberByDisplayName(gc, fc, parent.QualifiedName, symbol,
+					model.Variable, model.Field, model.EnumConstant); valueEntry != nil {
+					entry, ok = valueEntry, true
+				} else {
+					ok = entry != nil
+				}
+			}
+			if ok {
 				if r.checkVisibility(gc, fc, source, entry) {
 					if !isStatic || slices.Contains(entry.Element.Extra.Modifiers, "static") {
 						return entry.Element
@@ -469,6 +492,13 @@ func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc
 		}
 	}
 	return nil
+}
+
+// isValueMember 判断元素是否属于「值命名空间」（变量/字段/枚举常量）。
+// 类型命名空间（Class/Interface/Enum/Annotation）与之可同名；值位置引用只应
+// 命中前者。
+func isValueMember(k model.ElementKind) bool {
+	return k == model.Variable || k == model.Field || k == model.EnumConstant
 }
 
 // checkVisibility 可见性检查。

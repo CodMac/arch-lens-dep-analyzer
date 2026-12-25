@@ -154,6 +154,8 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 
 - **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 加宽 + 装箱，多级打分选最佳；变长形参按 JLS 区分「数组整体传入（形参等价 `组件类型[]`）」与「数组作为单元素传入」；参数类型 QN 与实参推断文本允许「全限定 vs 简单名」同类型匹配。同分候选按 **JLS §15.12.2.5 最具体方法**选择（形参更窄者胜），不再按声明顺序先到先得；引用可赋值判定是**方向性**的（实参必须是形参的子类型），`java.lang.Object` 视为可接收任意引用类型（含数组）。实参来自外部 JDK 方法时，返回类型由最小知识表 `helper.KnownJdkReturnType`（包装拆箱、Object/Throwable/String/集合常用方法、静态 parse/valueOf）与 `Collection.toArray(T[])` 泛型契约兜底推断，避免 unknown 导致同元数重载按声明顺序误选。
 - **实参类型推断（重载消歧的输入）**：字面量按后缀区分（`1`→int、`1L`→long、`1.0f`→float、字符字面量→char、文本块→String）；表达式覆盖字符串拼接（任一侧 String）、数值二元表达式（二元数值提升）、关系/相等/逻辑表达式与一元 `!`（boolean）、`instanceof`（boolean）、三元表达式（同型/`null` 分支/数值提升）、switch 表达式（取首个表达式结果）；`this`/`super` 实参按所在类型/直接父类型、`this.field`/`super.field` 按字段声明类型、`X.class` 按 `java.lang.Class`、枚举常量按声明枚举类型推断。lambda 与方法引用实参仍保持 unknown（函数式接口元数未建模），属已知边界。
+- **全限定类型接收者归一化**：链解析前把「可解析为类型的最长前导 field 段」折进类型头（`java.nio.ByteBuffer.wrap(...)`、`akka...X.getDefaultInstance()`），避免逐段在包名上解析出错拼目标（`java.wrap()`）。头部能解析为变量/字段时不折叠（`obj.inner.field`）。
+- **类型文本归一化**：声明侧类型文本（参数/返回/字段/变量/泛型参数/注解成员/匿名类父类型/record 组件）统一经 `helper.NormalizeTypeText` 剥 type-use 注解并折叠空白，跨行全限定类型不会把换行带进 QN / `parameters_with_qn`；`helper.Clean` 同步归一化。
 - **继承链回溯**：沿 `extends` / `implements` 向上递归查找目标符号。
 - **上下文感知解析**：按 receiver（`this`/`super`/变量实例）自动切换搜索容器。
 - **统一作用域类型解析**：声明侧（字段/参数/返回/throws/泛型实参及上界）与表达式侧（接收者、cast、new、instanceof、switch 选择器、点分嵌套）共用同一解析顺序——精确 QN → 基本类型 → 文件内短名 → 类型变量上界 → 词法外层类链 + 各层继承成员类型 → 点分嵌套 → 单类型导入（JLS §7.5.1 优先于同包）→ 同包/通配导入/静态导入/全局 QN（`helper.ResolveTypeNameAt` / `ResolveTypeNameScoped`）。因此实现类可直接以简单名引用父类/父接口的嵌套类型，`<T extends Base.Inner>` 的类型变量成员也能落到上界类型；调用实参的静态类型推断（`new X()` / `(X) o` / `new X[]`）同样走该入口，避免同名类型导致重载误选。

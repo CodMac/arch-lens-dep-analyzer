@@ -300,6 +300,8 @@ test().lambda$1   test().lambda$2   test().lambda$3 ...
 - **方法/构造器只在签名完全相同时才触发条件序号**。序号**必须插在参数列表之前**：`apply$2(int,int)`，而不是 `apply(int,int)$2`——后者破坏「QN 以参数列表结尾」的契约，并会被 `CallEnricher` 误判为缺参数列表再补一个 `()`（`apply(int,int)$2()`）。
 - 枚举常量类体（`enum_constant`）是**独立作用域容器**，其成员挂在常量之下（`E.A.apply(int,int)`），因此不同常量里的同名方法**不会互相触发消歧**。
 - 序号计数**每个作用域容器独立**（`childOccurrences` 在进入容器时重置，见 `collectBasicDefinitions`）。
+- `$N` 是**展示/去重身份**，不是引用键：引用点仍写源码名。按 `容器QN.名` 精确查找会命中同名的其它命名空间元素（如嵌套类与同名字段）或落空，因此值位置（USE/ASSIGN）必须按 `Name` 在容器内回查并过滤 `Variable/Field/EnumConstant`（`helper.FindMemberByDisplayName`）。
+- 跨行书写的类型文本（protobuf 生成代码的 `(a.b` 换行 `.C)`、跨行形参声明）在进入 QN/Mores 前必须归一化空白（`helper.NormalizeTypeText`），否则 QN 内含换行，且重载参数比较失配。
 
 > ✅ **已覆盖**：`collector/dup/DupNameTest.java`（S10 盲区用例）真实触发该规则并断言——同容器内嵌套类与同名字段（`DupNameTest.Inner` 与 `DupNameTest.Inner$2`、`DupNameTest.Config` 与 `DupNameTest.Config$2`）。不同容器（`block$1.dup` / `block$2.dup`）各自独立计数，不触发。断言见 `TestCollectorS10DedupBlindspot`。
 

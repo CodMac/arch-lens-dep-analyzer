@@ -92,9 +92,17 @@ func (mr *MemberResolver) ResolveField(container *model.CodeElement, symbol stri
 		return nil
 	}
 
-	// 直接命中。
+	// 直接命中。字段可能因同容器内存在同名类型而被 `applyUniqueQN` 追加 `$N`
+	// （`容器QN.名$2`），精确 QN 会命中同名类型或落空，需按 Name 回查字段。
 	targetQN := mr.gc.BuildQualifiedName(container.QualifiedName, symbol)
-	if entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN); ok {
+	// 同名值成员（可能带 `$N`）优先；没有时保留原命中（可能是嵌套类型，
+	// 供 `Outer.Inner.staticMethod()` 这类以类型作为接收者的链继续解析）。
+	entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN)
+	if valueEntry := helper.FindMemberByDisplayName(mr.gc, mr.fc, container.QualifiedName, symbol,
+		model.Field, model.EnumConstant); valueEntry != nil {
+		entry, ok = valueEntry, true
+	}
+	if ok {
 		if mr.checkVisibility(container, entry) {
 			isIllegalStatic := isStatic && entry.Element.Kind == model.Field && !slices.Contains(entry.Element.Extra.Modifiers, "static")
 			if !isIllegalStatic {
@@ -127,7 +135,12 @@ func (mr *MemberResolver) resolveFromInheritanceGuarded(elem *model.CodeElement,
 		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(rawSuper)); len(parents) > 0 {
 			parent := parents[0].Element
 			targetQN := mr.gc.BuildQualifiedName(parent.QualifiedName, symbol)
-			if entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN); ok {
+			entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN)
+			if valueEntry := helper.FindMemberByDisplayName(mr.gc, mr.fc, parent.QualifiedName, symbol,
+				model.Field, model.EnumConstant); valueEntry != nil {
+				entry, ok = valueEntry, true
+			}
+			if ok {
 				if mr.checkVisibility(elem, entry) {
 					if !isStatic || slices.Contains(entry.Element.Extra.Modifiers, "static") {
 						return entry.Element

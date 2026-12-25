@@ -62,6 +62,8 @@ func KnownJdkReturnType(receiverType, method string) (string, bool) {
 		}
 	case "String":
 		switch method {
+		case "valueOf", "format", "join":
+			return "String", true
 		case "length", "hashCode", "indexOf", "lastIndexOf", "compareTo":
 			return "int", true
 		case "isEmpty", "equals", "equalsIgnoreCase", "startsWith", "endsWith", "contains", "matches":
@@ -143,6 +145,74 @@ func KnownJdkReturnType(receiverType, method string) (string, bool) {
 			return "int", true
 		case "round":
 			return "long", true
+		}
+	// 常见 JDK 静态工厂 / 流式 API：返回类型确定，用于外部方法作实参时的推断。
+	case "ByteBuffer":
+		switch method {
+		case "wrap", "allocate", "allocateDirect", "put", "putInt", "putLong", "putShort", "putChar", "putFloat",
+			"putDouble", "flip", "clear", "rewind", "mark", "reset", "limit", "position", "order", "slice",
+			"duplicate", "asReadOnlyBuffer", "compact":
+			return "java.nio.ByteBuffer", true
+		}
+	case "ByteArrayOutputStream":
+		if method == "toByteArray" {
+			return "byte[]", true
+		}
+	case "StringBuilder", "StringBuffer":
+		switch method {
+		case "append", "insert", "replace", "reverse", "delete", "deleteCharAt":
+			return base, true
+		}
+	case "Paths":
+		if method == "get" {
+			return "java.nio.file.Path", true
+		}
+	case "Path":
+		switch method {
+		case "of", "resolve", "toAbsolutePath", "normalize", "getFileName", "getParent", "relativize":
+			return "java.nio.file.Path", true
+		}
+	case "Files":
+		switch method {
+		case "readAllBytes":
+			return "byte[]", true
+		case "readString":
+			return "String", true
+		case "lines", "list", "walk":
+			return "java.util.stream.Stream", true
+		}
+	case "URI":
+		if method == "create" {
+			return "java.net.URI", true
+		}
+	case "Duration":
+		switch method {
+		case "ofMillis", "ofSeconds", "ofNanos", "ofMinutes", "ofHours", "ofDays":
+			return "java.time.Duration", true
+		}
+	case "Instant":
+		switch method {
+		case "now", "ofEpochMilli", "ofEpochSecond":
+			return "java.time.Instant", true
+		}
+	case "Arrays":
+		switch method {
+		case "asList":
+			return "java.util.List", true
+		}
+	case "Collections":
+		switch method {
+		case "emptyList", "singletonList", "unmodifiableList", "synchronizedList":
+			return "java.util.List", true
+		case "emptySet", "singleton", "unmodifiableSet", "synchronizedSet":
+			return "java.util.Set", true
+		case "emptyMap", "singletonMap", "unmodifiableMap", "synchronizedMap":
+			return "java.util.Map", true
+		}
+	case "Optional":
+		switch method {
+		case "of", "ofNullable", "empty":
+			return "java.util.Optional", true
 		}
 	case "List", "Collection", "Set", "Queue", "Deque", "Map", "Iterable":
 		switch method {
