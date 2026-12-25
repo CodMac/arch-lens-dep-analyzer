@@ -198,6 +198,3 @@ func enumConstantValue(node coreast.Node, src []byte) string {
 	}
 	return ""
 }
-
-// countEffectiveLOC 计算有效代码行数（排除空行与纯注释行）。
-// 简化处理：不处理块注释内的代码行，与 Java 版语义对齐（Java 版移除块注释后再统计）。

@@ -4,32 +4,12 @@ import (
 	"strings"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/metrics"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
 func countEffectiveLOC(src []byte) int {
-	text := string(src)
-	// 移除块注释。
-	for {
-		start := strings.Index(text, "/*")
-		if start < 0 {
-			break
-		}
-		end := strings.Index(text[start+2:], "*/")
-		if end < 0 {
-			text = text[:start]
-			break
-		}
-		text = text[:start] + text[start+2+end+2:]
-	}
-	loc := 0
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "//") {
-			loc++
-		}
-	}
-	return loc
+	return metrics.CountEffectiveLines(src)
 }
 
 // isGlobalDeclaration 判定 declaration 是否为全局变量（顶层或 namespace 内）。

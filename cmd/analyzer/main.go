@@ -71,7 +71,7 @@ func run() int {
 
 	relFiles := make([]string, 0, len(files))
 	for _, f := range files {
-		relFiles = append(relFiles, relPathOf(absRoot, f))
+		relFiles = append(relFiles, engine.RelPath(absRoot, f))
 	}
 	if err := summaryExp.ExportFileList(output.FileScanFiles, relFiles); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 写入扫描清单失败: %v\n", err)
@@ -332,7 +332,7 @@ func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, s
 	var scanErrs []engine.FileOutcome
 	err = filepath.Walk(absRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			rel := relPathOf(absRoot, path)
+			rel := engine.RelPath(absRoot, path)
 			if path == absRoot {
 				// 根目录本身不可访问时，相对路径退化为 "."，改用用户传入的根路径。
 				rel = filepath.ToSlash(rootPath)
@@ -348,7 +348,7 @@ func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, s
 			return filepath.SkipDir
 		}
 		if excludeRe != nil {
-			rel := relPathOf(absRoot, path)
+			rel := engine.RelPath(absRoot, path)
 			target := rel
 			if info.IsDir() {
 				target = rel + "/"
@@ -367,15 +367,6 @@ func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, s
 	})
 	sort.Strings(files)
 	return files, filter, scanErrs, err
-}
-
-// relPathOf 返回 path 相对项目根的 '/' 分隔路径。
-func relPathOf(absRoot, path string) string {
-	rel, err := filepath.Rel(absRoot, path)
-	if err != nil {
-		return filepath.ToSlash(path)
-	}
-	return filepath.ToSlash(rel)
 }
 
 // langExtensions 各语言的默认源文件扩展名列表（无自定义 filter 时的扫描依据）。

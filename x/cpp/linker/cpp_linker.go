@@ -28,7 +28,7 @@ func New(resolver *symbol_resolver.SymbolResolver) *Linker {
 
 // LinkHierarchy 构建 C/C++ 拓扑树并补齐 ImplLink。
 func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelation {
-	relMap := make(map[string]*model.DependencyRelation)
+	rels := model.NewRelationSet()
 
 	// 全局定义只取一次：Definitions() 每次都会复制全量切片（大项目可达数十万指针），
 	// 后续各子步骤复用同一快照，避免重复复制与遍历。
@@ -42,26 +42,23 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 				continue
 			}
 			if isTopLevel(entry, fCtx) {
-				l.addRel(relMap, model.File, filePath, entry.Element.Kind, entry.Element.QualifiedName, filePath)
+				l.addRel(rels, model.File, filePath, entry.Element.Kind, entry.Element.QualifiedName, filePath)
 			}
 		}
 	}
 
 	// --- 2. Namespace 层级（C++） ---
-	l.linkNamespaces(gc, relMap)
+	l.linkNamespaces(gc, rels)
 
 	// --- 3. ImplLink（定义 → 声明） ---
-	l.linkImpl(gc, defs, relMap)
-	l.linkImplVariables(gc, defs, relMap)
+	l.linkImpl(gc, defs, rels)
+	l.linkImplVariables(gc, defs, rels)
 
 	// --- 4. OVERRIDE（派生方法 → 基类方法） ---
-	l.linkOverrides(gc, defs, relMap)
+	l.linkOverrides(gc, defs, rels)
 
-	result := make([]*model.DependencyRelation, 0, len(relMap))
-	for _, rel := range relMap {
-		result = append(result, rel)
-	}
-	// relMap 迭代顺序来自 Go map（随机）。按统一的关系身份键稳定排序，
+	result := rels.List()
+	// rels 迭代顺序来自 Go map（随机）。按统一的关系身份键稳定排序，
 	// 保证 `.archlen` 产物与下游阶段输入可逐字节复现。
 	model.SortRelations(result)
 	return result
@@ -108,7 +105,7 @@ func isOutOfLineDefinition(node coreast.Node) bool {
 // linkNamespaces 构建 Namespace → File 关系。
 // Namespace → SubNamespace / 直接子元素统一由 Extractor 的 Contain 产出（按 ParentQN），
 // 此处不重复生成，避免同一 (Source, Target) 出现两条 CONTAIN。
-func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkNamespaces(gc core.GlobalContext, rels *model.RelationSet) {
 
 	// Namespace → File（文件内出现该 namespace 即建边）。
 	for _, fCtx := range gc.FileContexts() {
@@ -117,7 +114,7 @@ func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.
 			continue
 		}
 		for _, ns := range nfc.Namespaces() {
-			l.addRel(relMap, model.Namespace, ns, model.File, fCtx.FilePath(), fCtx.FilePath())
+			l.addRel(rels, model.Namespace, ns, model.File, fCtx.FilePath(), fCtx.FilePath())
 		}
 	}
 }
@@ -125,7 +122,7 @@ func (l *Linker) linkNamespaces(gc core.GlobalContext, relMap map[string]*model.
 // linkImpl 按函数签名配对声明与定义，产出 ImplLink（定义 → 声明）。
 // 签名 = 完整 QN（含 ns::Class）+ 参数类型列表；static 函数无声明不参与；
 // 只声明无定义不建链接。
-func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, rels *model.RelationSet) {
 	// 索引只保存配对候选；签名一律在产出关系时从定义端元素重新推导，
 	// 避免「谁先创建索引项」决定 Mores（Definition 顺序来自并行收集，非契约）。
 	type sigInfo struct {
@@ -202,17 +199,17 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 			// 去重键必须含定义文件路径：同一 QN+签名的定义可能出现在多个文件
 			// （如条件编译下的桩类、合并副本），否则后到的定义会被误判为重复而丢失。
 			key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
-			if _, exists := relMap[key]; exists {
+			if rels.Contains(key) {
 				paired = true
 				continue
 			}
-			relMap[key] = &model.DependencyRelation{
+			rels.Put(key, &model.DependencyRelation{
 				Type:     model.ImplLink,
 				Source:   def,
 				Target:   decl,
 				Location: def.Location,
 				Mores:    map[string]interface{}{constants.RelImplLinkSignature: sig},
-			}
+			})
 			paired = true
 		}
 		if paired {
@@ -276,7 +273,7 @@ func implQNKey(elem *model.CodeElement) string {
 // linkImplVariables 配对全局变量的 extern 声明与定义，产出 ImplLink（定义 → 声明）。
 // 签名 = QN + 规范化类型，避免同名不同类型的变量误配；只声明无定义不建链。
 // 局部变量没有声明项（extern 局部声明极少且无对应定义），自然不参与配对。
-func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.DefinitionEntry, rels *model.RelationSet) {
 	type varInfo struct {
 		defs  []*model.CodeElement
 		decls []*model.CodeElement
@@ -321,16 +318,16 @@ func (l *Linker) linkImplVariables(gc core.GlobalContext, defs []*core.Definitio
 					continue
 				}
 				key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
-				if _, exists := relMap[key]; exists {
+				if rels.Contains(key) {
 					continue
 				}
-				relMap[key] = &model.DependencyRelation{
+				rels.Put(key, &model.DependencyRelation{
 					Type:     model.ImplLink,
 					Source:   def,
 					Target:   decl,
 					Location: def.Location,
 					Mores:    map[string]interface{}{constants.RelImplLinkSignature: defSig},
-				}
+				})
 			}
 		}
 	}
@@ -680,17 +677,11 @@ func isStaticFunc(elem *model.CodeElement) bool {
 	return false
 }
 
-// addRel 生成唯一 Key 并加入 Map（已存在则跳过）。
+// addRel 生成 CONTAIN 关系并按统一身份键去重（已存在则跳过）。
 // path 为关系归属文件，写入两端元素，供快照区分跨文件同 QN 的关系。
-func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.ElementKind, srcQN string, tgtKind model.ElementKind, tgtQN string, path string) {
-	// 去重键必须含目标 Kind：同名不同类的元素（`typedef ... uInt;` 的 TYPE 与
-	// `#define uInt ...` 的 MACRO、同 QN 的 FUNCTION_DECL 与 FUNCTION）是不同节点，
-	// 只按 QN 去重会让其一静默丢失 CONTAIN 入边。
-	key := string(srcKind) + ":" + srcQN + "->" + string(tgtKind) + ":" + tgtQN
-	if _, exists := m[key]; exists {
-		return
-	}
-	m[key] = &model.DependencyRelation{
+func (l *Linker) addRel(rels *model.RelationSet, srcKind model.ElementKind, srcQN string, tgtKind model.ElementKind, tgtQN string, path string) {
+	key := model.ContainKey(srcKind, srcQN, tgtKind, tgtQN)
+	rels.Put(key, &model.DependencyRelation{
 		Type: model.Contain,
 		Source: &model.CodeElement{
 			Kind: srcKind, QualifiedName: srcQN, Path: path, IsFormSource: true,
@@ -698,13 +689,13 @@ func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.El
 		Target: &model.CodeElement{
 			Kind: tgtKind, QualifiedName: tgtQN, Path: path, IsFormSource: true,
 		},
-	}
+	})
 }
 
 // linkOverrides 产出派生方法 → 基类方法的 OVERRIDE 关系。
 // 仅对带 virtual/override 标记的派生方法建模，避免把同名同参的普通方法误判为覆盖；
 // 沿基类链递归查找（多级继承），多继承时各基类分别建链。
-func (l *Linker) linkOverrides(gc core.GlobalContext, defs []*core.DefinitionEntry, relMap map[string]*model.DependencyRelation) {
+func (l *Linker) linkOverrides(gc core.GlobalContext, defs []*core.DefinitionEntry, rels *model.RelationSet) {
 	classes := make(map[string]*model.CodeElement)
 	methodsByClass := make(map[string][]*model.CodeElement)
 	for _, def := range defs {
@@ -742,15 +733,15 @@ func (l *Linker) linkOverrides(gc core.GlobalContext, defs []*core.DefinitionEnt
 						continue
 					}
 					key := string(model.Override) + ":" + m.QualifiedName + "->" + bm.QualifiedName + "@" + m.Path
-					if _, exists := relMap[key]; exists {
+					if rels.Contains(key) {
 						continue
 					}
-					relMap[key] = &model.DependencyRelation{
+					rels.Put(key, &model.DependencyRelation{
 						Type:     model.Override,
 						Source:   m,
 						Target:   bm,
 						Location: m.Location,
-					}
+					})
 				}
 			}
 		}

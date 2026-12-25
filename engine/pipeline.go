@@ -8,13 +8,10 @@ import (
 )
 
 // Stage 表示流水线中的一个处理阶段。
-// 实现方需提供阶段名、是否支持文件级并行，以及执行逻辑。
+// 实现方需提供阶段名与执行逻辑；是否文件级并行由阶段实现内部自行决定。
 type Stage interface {
 	// Name 返回阶段名称（用于日志与调试）。
 	Name() string
-
-	// Concurrent 返回该阶段是否在文件级并行执行。
-	Concurrent() bool
 
 	// Execute 执行阶段逻辑。
 	Execute(ec *EngineContext) error
@@ -52,9 +49,4 @@ func (p *Pipeline) Run(ec *EngineContext) error {
 		}
 	}
 	return nil
-}
-
-// StageCount 返回已注册的阶段数。
-func (p *Pipeline) StageCount() int {
-	return len(p.stages)
 }

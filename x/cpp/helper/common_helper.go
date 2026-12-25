@@ -416,19 +416,8 @@ func lastIdentifier(s string) string {
 
 // NewExternalElement 构造 C/C++ 外部符号（IsFormExternal=true）。
 // NamespaceQN 按 :: 拆分取前缀；无 :: 归 <external>。
-// 不复用 model.NewExternalElement（其按点号拆分，C++ QN 会拆错）。
 func NewExternalElement(kind model.ElementKind, name, qualifiedName string) *model.CodeElement {
-	pkg := "<external>"
-	if i := strings.LastIndex(qualifiedName, QNSep); i > 0 {
-		pkg = qualifiedName[:i]
-	}
-	return &model.CodeElement{
-		Kind:           kind,
-		Name:           name,
-		QualifiedName:  qualifiedName,
-		NamespaceQN:    pkg,
-		IsFormExternal: true,
-	}
+	return model.NewExternalElementSep(kind, name, qualifiedName, QNSep)
 }
 
 // isExpressionTypeText 判断类型文本是否为无法静态解析的表达式型类型。

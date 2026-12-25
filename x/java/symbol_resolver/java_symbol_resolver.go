@@ -13,34 +13,23 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/constants"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/resolver"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/java/symbol_builder"
 )
 
 // SymbolResolver 实现 core.SymbolResolver。
-type SymbolResolver struct{}
+// 符号构建能力（QN 拼接/基本类型判定）复用 symbol_builder，避免两份同义实现。
+type SymbolResolver struct {
+	*symbol_builder.SymbolBuilder
+}
 
 // New 创建 Java SymbolResolver。
-func New() *SymbolResolver { return &SymbolResolver{} }
+func New() *SymbolResolver {
+	return &SymbolResolver{SymbolBuilder: symbol_builder.New()}
+}
 
 // =============================================================================
 // core.SymbolResolver 接口实现
 // =============================================================================
-
-// BuildQualifiedName 拼接父符号 QN 与子符号名称为完整 QN。
-func (r *SymbolResolver) BuildQualifiedName(parentQN, name string) string {
-	if parentQN == "" || parentQN == "." {
-		return name
-	}
-	return parentQN + "." + name
-}
-
-// IsPrimitive 判断类型名是否为 Java 基本类型。
-func (r *SymbolResolver) IsPrimitive(typeName string) bool {
-	switch typeName {
-	case "int", "long", "short", "byte", "char", "boolean", "float", "double":
-		return true
-	}
-	return false
-}
 
 // ResolveType 解析结构体符号，上下文未找到则返回指定 kind 的外部实体。
 // 分类处理：基本类型产 PRIMITIVE 元素；泛型类型变量/通配符不产外部（非类型依赖）；

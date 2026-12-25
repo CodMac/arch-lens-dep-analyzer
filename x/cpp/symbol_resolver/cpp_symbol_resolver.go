@@ -25,10 +25,14 @@ import (
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/constants"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/symbol_builder"
 )
 
 // SymbolResolver 实现 core.SymbolResolver。
+// QN 拼接复用 symbol_builder；基本类型判定因需要先剥模板/限定再判，保留本包实现。
 type SymbolResolver struct {
+	*symbol_builder.SymbolBuilder
+
 	// sortMu/sortGC/sortCache 缓存「全局短名 → 按 QN 排序的候选」。
 	// 同一短名的全局候选集在分析期间不变；未命中时反复排序会成为热路径
 	// （protobuf 上 sortedByQN 占总 CPU 约 11%）。缓存按全局上下文重置。
@@ -38,7 +42,9 @@ type SymbolResolver struct {
 }
 
 // New 创建 C/C++ SymbolResolver。
-func New() *SymbolResolver { return &SymbolResolver{} }
+func New() *SymbolResolver {
+	return &SymbolResolver{SymbolBuilder: symbol_builder.New()}
+}
 
 // sortedGlobalShortName 返回全局短名候选的 QN 排序副本（按全局上下文缓存）。
 // 定义集在收集阶段结束后不可变，故缓存安全；换上下文（新一次分析）时重建。
@@ -68,12 +74,8 @@ func (r *SymbolResolver) sortedGlobalShortName(gc core.GlobalContext, name strin
 // core.SymbolResolver 接口实现
 // =============================================================================
 
-// BuildQualifiedName 拼接父符号 QN 与子符号名称为完整 QN（:: 分隔）。
-func (r *SymbolResolver) BuildQualifiedName(parentQN, name string) string {
-	return helper.BuildQN(parentQN, name)
-}
-
 // IsPrimitive 判断类型名是否为 C/C++ 基本类型。
+// 覆盖 symbol_builder 的实现：需先剥离模板实参/限定前缀再判定。
 func (r *SymbolResolver) IsPrimitive(typeName string) bool {
 	return helper.IsPrimitive(helper.BaseTypeName(typeName))
 }

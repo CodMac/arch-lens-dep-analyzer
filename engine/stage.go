@@ -30,9 +30,6 @@ func NewCollectorStage(scheduler *Scheduler) *CollectorStage {
 // Name 返回阶段名。
 func (s *CollectorStage) Name() string { return "collector" }
 
-// Concurrent 返回 true（文件级并行）。
-func (s *CollectorStage) Concurrent() bool { return true }
-
 // Execute 并行收集。
 // 注意：解析/收集使用扫描得到的绝对路径，但 FileContext 内部统一以相对项目根的
 // 路径登记（与 Extractor 的查找键、Linker/Exporter 的展示一致）。
@@ -63,7 +60,7 @@ func (s *CollectorStage) Execute(ec *EngineContext) error {
 	// LPT 调度：大文件先解析，压缩文件级并行的尾延迟。注册顺序仍在全部完成后
 	// 按相对路径排序，故调度顺序不影响结果确定性。
 	err := s.scheduler.Run(OrderBySizeDesc(ec.Config.FilePaths), func(path string, p core.Parser) error {
-		relPath := relPathOf(absRoot, path)
+		relPath := RelPath(absRoot, path)
 		taskStart := time.Now()
 		queueWait := taskStart.Sub(stageStart)
 		tr := ec.Profiler.FileTrace(relPath)
@@ -186,8 +183,8 @@ type collectedFile struct {
 	fc      core.FileContext
 }
 
-// relPathOf 返回 path 相对项目根的 '/' 分隔路径；无法相对化时退回原路径。
-func relPathOf(absRoot, path string) string {
+// RelPath 返回 path 相对项目根的 '/' 分隔路径；无法相对化时退回原路径。
+func RelPath(absRoot, path string) string {
 	rel, err := filepath.Rel(absRoot, path)
 	if err != nil {
 		return filepath.ToSlash(path)
@@ -240,9 +237,6 @@ func NewBinderStage() *BinderStage { return &BinderStage{} }
 // Name 返回阶段名。
 func (s *BinderStage) Name() string { return "binder" }
 
-// Concurrent 返回 false（串行）。
-func (s *BinderStage) Concurrent() bool { return false }
-
 // Execute 执行符号绑定。
 func (s *BinderStage) Execute(ec *EngineContext) error {
 	return ec.Impl.Binder.BindSymbols(ec.GC)
@@ -265,9 +259,6 @@ func NewExtractorStage(scheduler *Scheduler) *ExtractorStage {
 // Name 返回阶段名。
 func (s *ExtractorStage) Name() string { return "extractor" }
 
-// Concurrent 返回 true（文件级并行）。
-func (s *ExtractorStage) Concurrent() bool { return true }
-
 // Execute 并行提取关系。
 func (s *ExtractorStage) Execute(ec *EngineContext) error {
 	absRoot, _ := filepath.Abs(ec.Config.RootPath)
@@ -276,7 +267,7 @@ func (s *ExtractorStage) Execute(ec *EngineContext) error {
 
 	// 同样按文件大小降序调度：关系顺序非契约，LPT 不改变产出集合。
 	err := s.scheduler.Run(OrderBySizeDesc(ec.Config.FilePaths), func(path string, p core.Parser) error {
-		relPath := relPathOf(absRoot, path)
+		relPath := RelPath(absRoot, path)
 		// 收集阶段失败的文件没有 FileContext，跳过以免二次报错。
 		if !ec.fileSucceeded(relPath) {
 			return nil
@@ -325,9 +316,6 @@ func NewLinkerStage() *LinkerStage { return &LinkerStage{} }
 // Name 返回阶段名。
 func (s *LinkerStage) Name() string { return "linker" }
 
-// Concurrent 返回 false（串行）。
-func (s *LinkerStage) Concurrent() bool { return false }
-
 // Execute 生成层级拓扑关系并追加到 Relations。
 func (s *LinkerStage) Execute(ec *EngineContext) error {
 	ec.Relations = append(ec.Relations, ec.Impl.Linker.LinkHierarchy(ec.GC)...)
@@ -346,9 +334,6 @@ func NewNoiseFilterStage() *NoiseFilterStage { return &NoiseFilterStage{} }
 
 // Name 返回阶段名。
 func (s *NoiseFilterStage) Name() string { return "noise_filter" }
-
-// Concurrent 返回 false（串行）。
-func (s *NoiseFilterStage) Concurrent() bool { return false }
 
 // Execute 执行降噪。
 func (s *NoiseFilterStage) Execute(ec *EngineContext) error {

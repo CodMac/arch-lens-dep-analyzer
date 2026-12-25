@@ -1,10 +1,10 @@
 package helper
 
 import (
-	"regexp"
 	"strings"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/metrics"
 )
 
 // =============================================================================
@@ -13,21 +13,7 @@ import (
 
 // CalculateLOC 计算有效代码行数（移除块注释、空行与单行注释）。
 func CalculateLOC(source []byte) int {
-	// 1. 移除块注释
-	reBlock := regexp.MustCompile(`(?s)/\*.*?\*/`)
-	content := reBlock.ReplaceAll(source, []byte(""))
-
-	// 2. 按行切分并统计
-	lines := strings.Split(string(content), "\n")
-	loc := 0
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		// 排除空行和单行注释
-		if trimmed != "" && !strings.HasPrefix(trimmed, "//") {
-			loc++
-		}
-	}
-	return loc
+	return metrics.CountEffectiveLines(source)
 }
 
 // CalculateRawLOC 计算原始行数。

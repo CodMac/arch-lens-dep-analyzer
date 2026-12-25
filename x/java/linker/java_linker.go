@@ -26,8 +26,8 @@ func New() *Linker {
 // 3. File -> TopLevelClass (例如 Main.java -> com.example.Main)
 // 注意：GlobalContext 内部自加锁，此处通过快照遍历，不持有任何锁。
 func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelation {
-	// 使用 map key 进行全局去重： "type:sourceQN->targetQN"
-	relMap := make(map[string]*model.DependencyRelation)
+	// 使用统一 CONTAIN 身份键（源/目标 Kind+QN）全局去重。
+	rels := model.NewRelationSet()
 
 	for _, fCtx := range gc.FileContexts() {
 		// --- 1. 处理 Package 层级 ---
@@ -37,7 +37,7 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 			pkgName = constants.DefaultPackageQN
 		}
 		// A. Package -> File
-		l.addRel(relMap, model.Package, pkgName, model.File, fCtx.FilePath())
+		l.addRel(rels, model.Package, pkgName, model.File, fCtx.FilePath())
 
 		// B. Package -> SubPackage (递归拆解包名)
 		// 如 "com.example.util" -> "com", "com.example", "com.example.util"
@@ -45,7 +45,7 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 		for i := len(parts) - 1; i > 0; i-- {
 			parentPkg := strings.Join(parts[:i], ".")
 			subPkg := strings.Join(parts[:i+1], ".")
-			l.addRel(relMap, model.Package, parentPkg, model.Package, subPkg)
+			l.addRel(rels, model.Package, parentPkg, model.Package, subPkg)
 		}
 
 		// --- 2. 处理 File -> TopLevelElements ---
@@ -62,26 +62,18 @@ func (l *Linker) LinkHierarchy(gc core.GlobalContext) []*model.DependencyRelatio
 			isTopLevel := entry.ParentQN == "" || entry.ParentQN == pkgName
 
 			if isTopLevel {
-				l.addRel(relMap, model.File, fCtx.FilePath(), entry.Element.Kind, entry.Element.QualifiedName)
+				l.addRel(rels, model.File, fCtx.FilePath(), entry.Element.Kind, entry.Element.QualifiedName)
 			}
 		}
 	}
 
-	// 转换为切片
-	result := make([]*model.DependencyRelation, 0, len(relMap))
-	for _, rel := range relMap {
-		result = append(result, rel)
-	}
-	return result
+	return rels.List()
 }
 
-// addRel 生成唯一 Key 并加入 Map（已存在则跳过）。
-func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.ElementKind, srcQN string, tgtKind model.ElementKind, tgtQN string) {
-	key := string(srcKind) + ":" + srcQN + "->" + tgtQN
-	if _, exists := m[key]; exists {
-		return
-	}
-	m[key] = &model.DependencyRelation{
+// addRel 生成 CONTAIN 关系并按统一身份键去重（已存在则跳过）。
+func (l *Linker) addRel(rels *model.RelationSet, srcKind model.ElementKind, srcQN string, tgtKind model.ElementKind, tgtQN string) {
+	key := model.ContainKey(srcKind, srcQN, tgtKind, tgtQN)
+	rels.Put(key, &model.DependencyRelation{
 		Type: model.Contain,
 		Source: &model.CodeElement{
 			Kind:          srcKind,
@@ -93,5 +85,5 @@ func (l *Linker) addRel(m map[string]*model.DependencyRelation, srcKind model.El
 			QualifiedName: tgtQN,
 			IsFormSource:  true,
 		},
-	}
+	})
 }
