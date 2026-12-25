@@ -639,21 +639,20 @@ func Entry(qn, name, path string, kind model.ElementKind, decl bool) *core.Defin
 }
 
 // ReadString 读取 testdata 下的文本文件（rel 相对 x/cpp/testdata）。
+// 换行统一归一化为 LF：分析器读取源码后同样归一化，测试期望值必须与之一致，
+// 否则 Windows(CRLF)/Linux(LF) 检出会在字符串比较处产生假失败。
 func ReadString(t *testing.T, rel string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(TestDataDir, filepath.FromSlash(rel)))
-	if err != nil {
-		t.Fatalf("read testdata %s: %v", rel, err)
-	}
-	return string(data)
+	return string(ReadBytes(t, rel))
 }
 
-// ReadBytes 读取 testdata 下的二进制/文本文件（rel 相对 x/cpp/testdata）。
+// ReadBytes 读取 testdata 下的文本文件（rel 相对 x/cpp/testdata），并归一化换行。
+// 当前用例均为文本（源码/JSON），CRLF→LF 不改变语义；二进制用例不在本 helper 范围。
 func ReadBytes(t *testing.T, rel string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(TestDataDir, filepath.FromSlash(rel)))
 	if err != nil {
 		t.Fatalf("read testdata %s: %v", rel, err)
 	}
-	return data
+	return core.NormalizeEOL(data)
 }

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
@@ -148,6 +149,9 @@ func BuildMacroIndex(root string, files []string) *MacroIndex {
 		if err != nil {
 			continue
 		}
+		// 与 Parser 读取源码时相同的换行归一化：宏体/MacroInfo 不随检出环境的
+		// CRLF/LF 变化，避免不同机器归一化结果与 e2e golden 出现差异。
+		content = core.NormalizeEOL(content)
 		events[f] = scanMacroEvents(f, content, fileSet, byBase)
 	}
 
