@@ -199,6 +199,24 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 				break
 			}
 			definedType := helper.CleanPreserveArray(params[i])
+			// 变长形参的适用性按 JLS 15.12.2 区分两种调用形态：
+			//   - 实参数 == 形参数且实参是数组：按固定元数调用，形参等价于 `组件类型[]`
+			//     （`CompositeAgent(Agent...)` 以 `Agent[]` 调用，精确匹配数组）；
+			//   - 其余情况每个实际实参按元素类型匹配，不再把 `...` 当作类型文本比较。
+			if isVarargs && i == definedCount-1 {
+				component := strings.TrimSuffix(definedType, "...")
+				fixedArray := component + "[]"
+				// 实参数 == 形参数时存在两种可能：数组整体按固定元数传入
+				// （`va(Agent...)` 以 Agent[] 调用）或数组作为单个元素传入
+				// （`va(String[]...)` 以 String[] 调用）。只有实参可赋值给
+				// 「组件类型[]」时才是数组整体传入，否则按元素类型匹配。
+				if argCount == definedCount && i < len(inferredTypes) &&
+					mr.isAssignable(fixedArray, inferredTypes[i]) {
+					definedType = fixedArray
+				} else {
+					definedType = component
+				}
+			}
 			inferred := inferredTypes[i]
 			if inferred == "unknown" || inferred == "null" {
 				currentScore += 10
@@ -211,7 +229,8 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 			if defDim != "" && defDim == infDim {
 				currentScore += 15
 			}
-			if definedType == inferred || strings.HasSuffix(definedType, "."+inferred) {
+			if definedType == inferred || strings.HasSuffix(definedType, "."+inferred) ||
+				qualifiedVsSimpleMatch(definedType, inferred) {
 				currentScore += 50
 				typeMatches++
 			} else if mr.isAssignable(definedType, inferred) {
@@ -240,6 +259,28 @@ func (mr *MemberResolver) pickBestOverload(entries []*core.DefinitionEntry, argC
 		return best
 	}
 	return entries[0].Element
+}
+
+// qualifiedVsSimpleMatch 判断两个类型文本是否为「一个全限定、一个简单名」的同一类型。
+// 方法形参 QN 可能保留 `Class`（外部类型未解析），而实参推断得到
+// `java.lang.Class`（标准库知识表），二者应视为精确匹配；仅当一侧带包名、
+// 另一侧不带包名时比较简单名，避免不同包的同名类型被误判相同。
+func qualifiedVsSimpleMatch(a, b string) bool {
+	ab, aSuffix := helper.SplitArraySuffix(a)
+	bb, bSuffix := helper.SplitArraySuffix(b)
+	// 数组维度参与类型身份：`Box` 与 `Box[]` 不是同一类型。
+	if aSuffix != bSuffix || ab == bb {
+		return false
+	}
+	aQualified := strings.Contains(ab, ".")
+	bQualified := strings.Contains(bb, ".")
+	if aQualified == bQualified {
+		return false
+	}
+	if aQualified {
+		return ab[strings.LastIndex(ab, ".")+1:] == bb
+	}
+	return bb[strings.LastIndex(bb, ".")+1:] == ab
 }
 
 // isAssignable 判断 inferred 是否为 defined 的子类/实现类。

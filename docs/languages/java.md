@@ -152,7 +152,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 
 ## 5. 已支持的语言特性（语义层面）
 
-- **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 装箱，多级打分选最佳。
+- **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 加宽 + 装箱，多级打分选最佳；变长形参按 JLS 区分「数组整体传入（形参等价 `组件类型[]`）」与「数组作为单元素传入」；参数类型 QN 与实参推断文本允许「全限定 vs 简单名」同类型匹配。实参来自外部 JDK 方法时，返回类型由最小知识表 `helper.KnownJdkReturnType`（包装拆箱、Object/Throwable/String/集合常用方法、静态 parse/valueOf）与 `Collection.toArray(T[])` 泛型契约兜底推断，避免 unknown 导致同元数重载按声明顺序误选。
 - **继承链回溯**：沿 `extends` / `implements` 向上递归查找目标符号。
 - **上下文感知解析**：按 receiver（`this`/`super`/变量实例）自动切换搜索容器。
 - **统一作用域类型解析**：声明侧（字段/参数/返回/throws/泛型实参及上界）与表达式侧（接收者、cast、new、instanceof、switch 选择器、点分嵌套）共用同一解析顺序——精确 QN → 基本类型 → 文件内短名 → 类型变量上界 → 词法外层类链 + 各层继承成员类型 → 点分嵌套 → 单类型导入（JLS §7.5.1 优先于同包）→ 同包/通配导入/静态导入/全局 QN（`helper.ResolveTypeNameAt` / `ResolveTypeNameScoped`）。因此实现类可直接以简单名引用父类/父接口的嵌套类型，`<T extends Base.Inner>` 的类型变量成员也能落到上界类型；调用实参的静态类型推断（`new X()` / `(X) o` / `new X[]`）同样走该入口，避免同名类型导致重载误选。
@@ -180,6 +180,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | 8 | 构造引用 `Type::new` | 与 `new Type(...)` 同路径消解为真实构造器元素（`OnlyArg::new` → `OnlyArg.OnlyArg(String)`）；tree-sitter 对 `::new` 无 `object`/`name` 字段，由 segmenter 手工取 `::` 前类型节点 |
 | 9 | 接口/注解匿名类实例化 | `new Iface(){}` 只产 CREATE，不产 CALL（接口无构造器，`resolveConstructor` 返回 nil），避免悬空 `Iface.Iface()` |
 | 10 | `var` 局部变量类型推断 | 未实现：`var x = ...` 的 `java.variable.raw_type` / `type_with_qn` 记录字面量 `"var"`，`receiverTypeUnknown` 将其视为类型不可知，因此 `x.method()` 的 CALL 不产出（USE 仍产出，`java.rel.use.receiver_type="var"`）。需要真实类型推断时显式声明类型 |
+| 11 | 外部方法返回类型 | 知识表之外的第三方/JDK 方法无返回类型 Mores，实参类型推断为 unknown；泛型元素方法（`List.get`/`Map.put`）无法从接收者文本稳定取元素类型。此时重载仍可能按声明顺序回退（不影响元素/关系格式），需要精确消歧时以显式类型声明或强转介入 |
 
 ### 6.2 外部符号兜底行为（2026-11-05 重评估）
 

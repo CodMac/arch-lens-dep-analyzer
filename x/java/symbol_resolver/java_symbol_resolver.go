@@ -745,6 +745,29 @@ func (r *SymbolResolver) inferTypeFromMethodCall(gc core.GlobalContext, fc core.
 		}
 	}
 	if retQN == "" || retQN == "void" {
+		// 外部方法（JDK 等）内部没有 MethodReturnType Mores，按下述顺序补推断，
+		// 避免实参类型退化为 unknown 后由声明顺序决胜（同元数重载易选到调用者自身）：
+		//   1. `Collection.toArray(T[])` 的返回类型 = 传入的数组实参类型（泛型契约）；
+		//   2. 标准库最小知识表（包装拆箱、Object/Throwable/String/集合常用方法）。
+		if name == "toArray" {
+			if args := node.ChildByFieldName("arguments"); args != nil && args.NamedChildCount() == 1 {
+				if t := r.inferArgType(gc, args.NamedChild(0), fc); strings.HasSuffix(t, "[]") {
+					return t
+				}
+			}
+		}
+		recvType := ""
+		if obj := node.ChildByFieldName("object"); obj != nil {
+			recvType = r.inferArgType(gc, obj, fc)
+			if recvType == "" || recvType == "unknown" {
+				// 静态调用 `Integer.parseInt(...)` 的 object 是类型名，按变量推断
+				// 得不到结果，退回源码类型文本交给标准库知识表。
+				recvType = helper.Clean(obj.Utf8Text(src))
+			}
+		}
+		if t, ok := helper.KnownJdkReturnType(recvType, name); ok {
+			return t
+		}
 		return ""
 	}
 	return helper.CleanPreserveArray(retQN)
