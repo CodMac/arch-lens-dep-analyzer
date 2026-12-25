@@ -458,6 +458,11 @@ tbox、OpenSiv3D 等代码大量使用「未包含系统头 + 平台宏」，这
 - **Windows SAL 标注宏**：`_In_`/`_In_opt_`/`_Out_`/`_Ret_` 等未包含 `sal.h` 时残留在形参中，会把 WinMain 等声明解析成变量序列或劈裂语法。`blankBuiltinAnnotations` 按内置 SAL 集合（对象式直接置空、函数式 `_In_reads_(n)`/`_Out_writes_(n)` 连同实参置空）处理；同时覆盖 `EMSCRIPTEN_KEEPALIVE` 等导出属性。
 - **Emscripten JS 内嵌宏**：`EM_JS(ret, name, (params), { js })` 展开为函数定义，未展开时整段连同 JS 体的 `(){};`/运算符被解析成大量 ERROR 与幻影变量。`normalizeEmscriptenMacros` 解析前三个实参改写为 `ret name (params) { }`（其余补空格、保留换行），并置空调用末尾 `;`（`void f(){};` 会被 tree-sitter 折叠成 declaration）；合成区间上报 `SyntheticIdent`，使 Collector 取到正确函数名与形参类型。`EM_ASM*` 整体替换为 `0`。
 - **编译器内建变参/类型实参宏**：`va_arg(ap, TYPE)` 第二实参是类型语法，tree-sitter-cpp 判为 ERROR——仅把类型实参替换为 `0`，保留第一实参的 USE；`__builtin_types_compatible_p(int, float)`、`__builtin_offsetof(struct S, x)` 整段实参是类型语法，整调用替换为 `0`。
+- **编译器/工具链内置限定符词表**：CUDA/OpenCL 的存储/地址空间限定符（`__global__`/`__device__`/`__host__`/`__shared__`/`__constant__`/`__managed__`/`__noinline__`/`__forceinline__`；OpenCL `__kernel`/`__global`/`__local`/`__private`/`__generic`/`__read_only` 等）、MSVC 指针限定符（`__w64`/`__ptr32`/`__ptr64`/`__sptr`/`__uptr`/`__unaligned`）、GNU 关键字别名（`__signed__`/`__volatile__`/`__const__`/`__restrict__` 等）都不是 C/C++ 关键字。未包含对应头文件时残留为标识符，会把声明劈裂成变量或直接 ERROR；`blankBuiltinAnnotations` 按内置词表逐 token 置空，保留其后的真实类型/声明名。
+- **CUDA kernel 启动语法**：`k<<<grid, block, shmem, stream>>>(args)` 不是 C++ 语法，tree-sitter-cpp 在三重尖括号处判 missing。`blankCudaKernelLaunch` 把 `<<<...>>>` 整段置空，退化为普通调用 `k(args)`；模板嵌套只用单个 `<` 起始，不会误命中。
+- **类型表达式 `typeof`/`__uuidof`**：GNU `typeof(x)`/`__typeof__(x)` 是类型说明符，MSVC `__uuidof(expr)` 是表达式。`replaceBuiltinTypeExpressions` 在前者位置等长写入 `int`、后者整段置空并写 `0`；跳过字符串/注释/预处理行。真实类型信息不在宏原文中，退化为 `int` 只为恢复声明结构。
+- **GNU case 范围标签**：`case A ... B:`（GCC range case）不被 tree-sitter-cpp 支持。`normalizeCaseRanges` 只置空 `... B`（保留 `case A:`），字符串/注释与括号内 `...` 不误伤。
+- **CUDA/MSVC 语句级宏**：`__launch_bounds__(...)`、`__pragma(...)` 既非关键字亦不在既有属性词表，登记为函数式内置标注整段置空（`__attribute__`/`__declspec`/`_Pragma` 已由属性规则处理，不重复登记）。
 
 **非空白改写区间必须回读改写文本**：绝大多数归一化只把 token 置为空格，Collector 按 AST 字节区间回原始 `content` 取文本仍能得到真实名字。但 `repairTypedefMacroOnly` 合成出的别名（`tb_pool_ref_t`）在原文中并不存在，原文该区间是 `__tb_typeref__(pool)`；若仍回原文取文本，声明符名会变成 `typeref__(poo`、底层类型变成 `__tb`。因此归一化把「非空白改写区间」上报为 `SyntheticIdent`（`NormalizeMacrosWithAnns`），Parser 在这些区间用归一化文本覆盖 `content` 后再交给 Collector/Enricher，区间外仍是原始源码。区间等长，Location 与字节坐标不变。
 
@@ -685,6 +690,7 @@ type expr struct {
 | P3 | Linker | **链接规范不参与签名** | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 | 已知边界 |
 | P3 | Extractor | **`$N` 元素增量** | 原始树补齐多分支同名符号时产生 `$N` 变体（实测 caffe +16、cpp-httplib +2，其余 0）；属真实多分支定义 | 已接受 |
 | P3 | Parser | **显式运算符调用** | `p.operator->()`、`this->operator++()` 等显式运算符语法不在 tree-sitter-cpp 的表达式语法内，调用所在文件会记 `tree-sitter ERROR` warning；该调用点不产 CALL/USE，但类内运算符声明/定义仍正常建模 | 已知边界 |
+| P3 | Parser | **Objective-C 语法** | `@interface`/`@end`/`- (void)foo;` 等 Objective-C 扩展不在 tree-sitter-cpp 语法内；且 `.mm`/`.m` 不在扫描扩展名列表中（仅 `.c/.h/.cc/.cpp/.cxx/.hpp/.hh/.hxx/.inl/.ipp/.tpp`），正常不会进入分析。仅在 `.h` 中混写 Objective-C 时记为边界 | 已知边界 |
 | P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；**函数指针字段** `ptr->fn(args)` 解析到同名方法槽（`Kind=METHOD`，带 `cpp.call.is_indirect=true`），不指向 FIELD；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影）；`(*f())()` 这类「调用结果指针解引用后调用」的间接调用不产 CALL，只保留内层 `f()` 的 CALL（不重复记为对 `f` 的调用） | 已知边界 |
 
 > 说明：表中「既定口径/已知边界」是**有意为之**的取舍，不是待办；「未实现/待修/路标」才是后续优化对象。审计时若发现实现与 §7.1 口径不一致，按缺陷处理；若与 §7.2 描述一致，按边界接受。
@@ -863,7 +869,7 @@ type expr struct {
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
   - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏含跨行实参、函数式宏作类型名、operator/尾随宏等）；`TestNormalizeMacroComments`（宏体内块注释等长置空、保留续行与行结构，宏外注释不受影响）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。
-  - `x/cpp/test/preproc/platform_fixups_test.go`：`TestPlatformSyntaxFixupsMatrix` 穷举平台/编译器扩展形态（命名可变参数、调用约定、内联汇编、语句前缀宏、类型实参宏、属性宏、token-paste 类型宏、前导逗号、Windows SAL 标注、Emscripten `EM_JS`/`EM_ASM*`、`va_arg`，含负例）并断言等长与零 ERROR；`TestTypedefTokenPasteSyntheticIdent` 断言合成别名区间上报。`x/cpp/test/collector/collector_regression_test.go` 的 `TestCollectorCppTypedefTokenPasteAliasName`、`TestCollectorCppSalAnnotationsWinMain`、`TestCollectorCppEmscriptenJsMacros` 端到端验证元素名、底层类型与幻影变量。
+  - `x/cpp/test/preproc/platform_fixups_test.go`：`TestPlatformSyntaxFixupsMatrix` 穷举平台/编译器扩展形态（命名可变参数、调用约定、内联汇编、语句前缀宏、类型实参宏、属性宏、token-paste 类型宏、前导逗号、Windows SAL 标注、Emscripten `EM_JS`/`EM_ASM*`、`va_arg`、CUDA/OpenCL 限定符与 kernel 启动、`__launch_bounds__`/`__pragma`、`typeof`/`__typeof__`/`__uuidof`、GNU case 范围、MSVC/GNU 限定符别名，含模板/移位/case/标识符子串等负例）并断言等长与零 ERROR；`TestTypedefTokenPasteSyntheticIdent` 断言合成别名区间上报。`x/cpp/test/collector/collector_regression_test.go` 的 `TestCollectorCppTypedefTokenPasteAliasName`、`TestCollectorCppSalAnnotationsWinMain`、`TestCollectorCppEmscriptenJsMacros`、`TestCollectorCppCudaSyntax`、`TestCollectorCppBuiltinTypeExpr` 端到端验证元素名、底层类型与幻影变量。
 
 ## 10. 测试命令
 

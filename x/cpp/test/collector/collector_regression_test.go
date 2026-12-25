@@ -131,6 +131,68 @@ func TestCollectorCppEmscriptenJsMacros(t *testing.T) {
 	}
 }
 
+// TestCollectorCppCudaSyntax 回归：CUDA 存储限定符（__global__/__shared__）、
+// __launch_bounds__ 与 kernel 启动 `<<<...>>>` 在未包含 CUDA 头文件时仍应
+// 解析为正常函数/变量，且 kernel 启动退化为普通调用而非 ERROR。
+func TestCollectorCppCudaSyntax(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/cuda_syntax")
+
+	assertNoParseError(t, sf)
+	for _, qn := range []string{"kernel(int*)", "kernel2()", "launch(int*)"} {
+		want := qn
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Function && def.Element.QualifiedName == want
+		}) == nil {
+			t.Errorf("FUNCTION %s not collected after CUDA normalization", qn)
+		}
+	}
+	if firstElement(fc, func(def *core.DefinitionEntry) bool {
+		return def.Element.Kind == model.Variable && def.Element.Name == "g_tile"
+	}) == nil {
+		t.Errorf("__shared__ g_tile not collected as VARIABLE")
+	}
+	for _, phantom := range []string{"__global__", "__shared__", "__launch_bounds__"} {
+		p := phantom
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.Name == p
+		}) != nil {
+			t.Errorf("CUDA qualifier leaked phantom VARIABLE %q", p)
+		}
+	}
+}
+
+// TestCollectorCppBuiltinTypeExpr 回归：typeof/__typeof__ 类型说明符、__uuidof
+// 表达式与 GNU case 范围在未展开时仍应解析出正确的函数与变量。
+func TestCollectorCppBuiltinTypeExpr(t *testing.T) {
+	fc, sf := collectFromSourceDir(t, "collector/cpp/builtin_type_expr")
+
+	assertNoParseError(t, sf)
+	for _, qn := range []string{"f()", "g()", "h(int)"} {
+		want := qn
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Function && def.Element.QualifiedName == want
+		}) == nil {
+			t.Errorf("FUNCTION %s not collected", qn)
+		}
+	}
+	for _, name := range []string{"a", "b", "id"} {
+		n := name
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.Name == n
+		}) == nil {
+			t.Errorf("VARIABLE %s not collected", n)
+		}
+	}
+	for _, phantom := range []string{"typeof", "__typeof__", "__uuidof"} {
+		p := phantom
+		if firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.Name == p
+		}) != nil {
+			t.Errorf("builtin type expression leaked phantom VARIABLE %q", p)
+		}
+	}
+}
+
 // collectFromSourceDir 从 x/cpp/testdata 下的用例目录读取（多）文件，构建跨文件
 // 宏表后解析 mainFile 并收集其定义，复刻引擎 Prepare → ParseFile → CollectDefinitions 路径。
 func collectFromSourceDir(t *testing.T, dir string) (core.FileContext, coreast.SourceFile) {

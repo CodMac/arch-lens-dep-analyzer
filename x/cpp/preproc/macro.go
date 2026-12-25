@@ -373,6 +373,11 @@ func (p *normalizePipeline) run() ([]byte, []MacroAnn) {
 	out = normalizeEmscriptenMacros(out, p.src, func(id SyntheticIdent) {
 		p.synthetic = append(p.synthetic, id)
 	})
+	// 类型表达式（typeof/__uuidof）与语句级内置语法（CUDA 启动、GNU case 范围）
+	// 不是宏但 tree-sitter-cpp 不识别；先于属性置空处理，避免被属性区间覆盖。
+	out = replaceBuiltinTypeExpressions(out, p.src)
+	out = blankCudaKernelLaunch(out, p.src)
+	out = normalizeCaseRanges(out, p.src)
 	out = blankBuiltinAnnotations(out)
 	out = blankDirectiveComments(out)
 	out = blankMacroDefineVariadicParams(out)

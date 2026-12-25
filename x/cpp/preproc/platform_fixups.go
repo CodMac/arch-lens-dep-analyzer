@@ -52,6 +52,20 @@ var builtinAnnotationMacros = map[string]bool{
 	"_Use_decl_annotations_": true, "_Unchanged_": true,
 	// Emscripten 导出属性
 	"EMSCRIPTEN_KEEPALIVE": true, "EMSCRIPTEN_KEEPALIVE_": true,
+	// CUDA / OpenCL 存储/地址空间限定符（未包含对应头文件时残留为标识符）
+	"__global__": true, "__device__": true, "__host__": true, "__shared__": true,
+	"__constant__": true, "__managed__": true, "__grid_constant__": true,
+	"__noinline__": true, "__forceinline__": true,
+	"__kernel": true, "__global": true, "__local": true, "__constant": true,
+	"__private": true, "__generic": true,
+	"__read_only": true, "__write_only": true, "__read_write": true,
+	// MSVC / GNU 类型与限定符别名（非关键字，需置空后保留后随真实类型）
+	"__w64": true, "__ptr32": true, "__ptr64": true, "__sptr": true, "__uptr": true,
+	"__unaligned": true,
+	"__signed__":  true, "__signed": true,
+	"__volatile__": true, "__volatile": true,
+	"__const__": true, "__const": true,
+	"__restrict__": true, "__restrict": true,
 }
 
 // builtinAnnotationFunctionMacros 是函数式标注宏（`_In_reads_(n)`、`_Out_writes_(n)`），
@@ -68,6 +82,11 @@ var builtinAnnotationFunctionMacros = map[string]bool{
 	"_At_": true, "_At_buffer_": true,
 	"_Pre_read_": true, "_Pre_notnull_": true, "_Post_notnull_": true,
 	"_Post_invalid_": true,
+	// CUDA `__launch_bounds__(...)` 与 MSVC `__pragma(...)`：既不是 C/C++ 关键字，
+	// 也不在 catalog 已有的属性宏表（__attribute__/__declspec/_Pragma 已由属性
+	// 规则处理，这里不重复登记以免叠加修补）。整段置空。
+	"__launch_bounds__": true, "__launch_bounds": true,
+	"__pragma": true,
 }
 
 // blankBuiltinAnnotations 置空内置属性/标注宏（非预处理行）。
@@ -114,6 +133,228 @@ func blankBuiltinAnnotations(src []byte) []byte {
 			}
 		}
 		pos = next
+	}
+	return out
+}
+
+// builtinTypeExprMacros 是「类型表达式」宏：`typeof(x)`/`__typeof__(x)` 出现在
+// 类型位置，语法上等价于一个类型说明符。分析器不知道其真实类型，等长改写为
+// `int` + 空格即可恢复声明结构（真实类型信息本就不在宏原文中）。
+var builtinTypeExprMacros = map[string]bool{
+	"typeof": true, "__typeof__": true, "__typeof": true,
+	"typeof_unqual": true, "__typeof_unqual__": true,
+}
+
+// replaceBuiltinTypeExpressions 处理 `typeof(...)`（类型说明符）与
+// `__uuidof(...)`（表达式）。前者改写为 `int`，后者改写为 `0`，均等长。
+func replaceBuiltinTypeExpressions(out, src []byte) []byte {
+	pos := 0
+	inDirective := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		line := src[pos:next]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = next
+			continue
+		}
+		i := pos
+		for i < next {
+			c := src[i]
+			if c == '"' || c == '\'' {
+				i = skipQuoted(src, i)
+				continue
+			}
+			if c == '/' && i+1 < len(src) {
+				if src[i+1] == '/' {
+					i = next
+					break
+				}
+				if src[i+1] == '*' {
+					i = skipBlockComment(src, i)
+					continue
+				}
+			}
+			if !isIdentStartByte(c) {
+				i++
+				continue
+			}
+			s := i
+			for i < next && isIdentChar(src[i]) {
+				i++
+			}
+			name := string(src[s:i])
+			if !builtinTypeExprMacros[name] && name != "__uuidof" {
+				continue
+			}
+			j := skipInlineSpaceComments(src, i)
+			if j >= len(src) || src[j] != '(' {
+				continue
+			}
+			close := matchParenStringAware(src, j)
+			if close < 0 {
+				continue
+			}
+			blankRange(out, s, close+1)
+			if name == "__uuidof" {
+				out[s] = '0'
+			} else {
+				copy(out[s:], "int")
+			}
+			i = close + 1
+		}
+		pos = next
+	}
+	return out
+}
+
+// skipBlockComment 返回从 i（`/*` 起点）起块注释之后的下标。
+func skipBlockComment(src []byte, i int) int {
+	i += 2
+	for i+1 < len(src) {
+		if src[i] == '*' && src[i+1] == '/' {
+			return i + 2
+		}
+		i++
+	}
+	return len(src)
+}
+
+// blankCudaKernelLaunch 置空 CUDA kernel 启动语法 `k<<<grid,block,shmem,stream>>>`：
+// tree-sitter-cpp 不认识三重尖括号，会判 missing。置空后 `k(...)` 是普通调用。
+func blankCudaKernelLaunch(out, src []byte) []byte {
+	i := 0
+	for i < len(src) {
+		c := src[i]
+		if c == '"' || c == '\'' {
+			i = skipQuoted(src, i)
+			continue
+		}
+		if c == '/' && i+1 < len(src) {
+			if src[i+1] == '/' {
+				e := bytes.IndexByte(src[i:], '\n')
+				if e < 0 {
+					break
+				}
+				i += e
+				continue
+			}
+			if src[i+1] == '*' {
+				i = skipBlockComment(src, i)
+				continue
+			}
+		}
+		if c != '<' || i+2 >= len(src) || src[i+1] != '<' || src[i+2] != '<' {
+			i++
+			continue
+		}
+		if inDirectiveAt(src, i) {
+			i++
+			continue
+		}
+		// 配平到字符串/注释外的 `>>>`。模板嵌套以单个 `<` 起始，不会出现 `<<<`；
+		// 跳过字符串可避免把日志文本里的 `<<<...>>>` 误当 kernel 启动。
+		j := i + 3
+		end := -1
+		for j < len(src) {
+			cc := src[j]
+			if cc == '"' || cc == '\'' {
+				j = skipQuoted(src, j)
+				continue
+			}
+			if cc == '/' && j+1 < len(src) {
+				if src[j+1] == '/' {
+					e := bytes.IndexByte(src[j:], '\n')
+					if e < 0 {
+						j = len(src)
+						break
+					}
+					j += e
+					continue
+				}
+				if src[j+1] == '*' {
+					j = skipBlockComment(src, j)
+					continue
+				}
+			}
+			if cc == '>' && j+2 < len(src) && src[j+1] == '>' && src[j+2] == '>' {
+				end = j + 3
+				break
+			}
+			j++
+		}
+		if end < 0 {
+			break
+		}
+		blankRange(out, i, end)
+		i = end
+	}
+	return out
+}
+
+// normalizeCaseRanges 处理 GNU case 范围 `case A ... B:`：置空 `... B`（保留
+// `case A:`），因为 tree-sitter-cpp 不支持范围标签。
+func normalizeCaseRanges(out, src []byte) []byte {
+	for i := 0; i+4 <= len(src); i++ {
+		if !hasWordAt(src, i, "case") {
+			continue
+		}
+		if inDirectiveAt(src, i) {
+			continue
+		}
+		k := i + 4
+		depth := 0
+		dots := -1
+		colon := -1
+		for k < len(src) {
+			c := src[k]
+			if c == '"' || c == '\'' {
+				k = skipQuoted(src, k)
+				continue
+			}
+			if c == '/' && k+1 < len(src) {
+				if src[k+1] == '/' {
+					e := bytes.IndexByte(src[k:], '\n')
+					if e < 0 {
+						break
+					}
+					k += e
+					continue
+				}
+				if src[k+1] == '*' {
+					k = skipBlockComment(src, k)
+					continue
+				}
+			}
+			switch c {
+			case '(', '[':
+				depth++
+			case ')', ']':
+				if depth > 0 {
+					depth--
+				}
+			case '.':
+				if depth == 0 && dots < 0 && k+2 < len(src) && src[k+1] == '.' && src[k+2] == '.' {
+					dots = k
+					k += 2
+				}
+			case ':':
+				if depth == 0 {
+					colon = k
+				}
+			}
+			if colon >= 0 {
+				break
+			}
+			k++
+		}
+		if dots >= 0 && colon > dots {
+			blankRange(out, dots, colon)
+		}
 	}
 	return out
 }

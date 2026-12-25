@@ -213,6 +213,144 @@ func TestPlatformSyntaxFixupsMatrix(t *testing.T) {
 			absent:  []string{"__builtin_offsetof"},
 			present: []string{"return 0"},
 		},
+		// CUDA / OpenCL：存储限定符与 kernel 启动语法不在 tree-sitter-cpp 中。
+		{
+			name:    "CUDA-__global__函数",
+			src:     "__global__ void k(void) { }\n",
+			absent:  []string{"__global__"},
+			present: []string{"void k(void) { }"},
+		},
+		{
+			name:    "CUDA-__device__函数",
+			src:     "__device__ int f(void) { return 1; }\n",
+			absent:  []string{"__device__"},
+			present: []string{"int f(void)"},
+		},
+		{
+			name:    "CUDA-__shared__变量",
+			src:     "__shared__ int x;\n",
+			absent:  []string{"__shared__"},
+			present: []string{"int x;"},
+		},
+		{
+			name:    "CUDA-kernel启动三重尖括号",
+			src:     "void f(void) { k<<<1,2>>>(); }\n",
+			absent:  []string{"<<<"},
+			present: []string{"k", "();"},
+		},
+		{
+			name:    "CUDA-__launch_bounds__与__global__组合",
+			src:     "__launch_bounds__(128) __global__ void k(void) { }\n",
+			absent:  []string{"__launch_bounds__", "__global__", "128"},
+			present: []string{"void k(void) { }"},
+		},
+		{
+			name:    "OpenCL-__kernel与__global",
+			src:     "__kernel void k(__global int* p) { }\n",
+			absent:  []string{"__kernel", "__global"},
+			present: []string{"void k(", "int* p) { }"},
+		},
+		// 类型表达式：typeof/__typeof__ 出现在类型说明符位置，__uuidof 出现在表达式位置。
+		{
+			name:    "typeof类型说明符",
+			src:     "typeof(x) y;\n",
+			absent:  []string{"typeof"},
+			present: []string{"int", " y;"},
+		},
+		{
+			name:    "typeof-dunder类型说明符",
+			src:     "__typeof__(x) y;\n",
+			absent:  []string{"__typeof__"},
+			present: []string{"int", " y;"},
+		},
+		{
+			name:    "MSVC-__uuidof表达式",
+			src:     "GUID g = __uuidof(S);\n",
+			absent:  []string{"__uuidof"},
+			present: []string{"GUID g = 0"},
+		},
+		// GNU case range：tree-sitter-cpp 不支持 `case A ... B:`。
+		{
+			name:    "GNU-case范围标签",
+			src:     "void f(int x) { switch (x) { case 1 ... 5: break; } }\n",
+			absent:  []string{"... 5"},
+			present: []string{"case 1", "break;"},
+		},
+		// MSVC / GNU 类型与限定符别名，未包含头文件时残留为标识符。
+		{
+			name:    "MSVC-__w64限定符",
+			src:     "__w64 int w;\n",
+			absent:  []string{"__w64"},
+			present: []string{"int w;"},
+		},
+		{
+			name:    "MSVC-__ptr64限定符",
+			src:     "__ptr64 int* p;\n",
+			absent:  []string{"__ptr64"},
+			present: []string{"int* p;"},
+		},
+		{
+			name:    "MSVC-__unaligned限定符",
+			src:     "__unaligned int* p;\n",
+			absent:  []string{"__unaligned"},
+			present: []string{"int* p;"},
+		},
+		{
+			name:    "GNU-__signed__别名",
+			src:     "__signed__ int s;\n",
+			absent:  []string{"__signed__"},
+			present: []string{"int s;"},
+		},
+		{
+			name:    "GNU-__volatile__别名",
+			src:     "__volatile__ int x;\n",
+			absent:  []string{"__volatile__"},
+			present: []string{"int x;"},
+		},
+		{
+			name:    "GNU-__const别名",
+			src:     "__const int x = 0;\n",
+			absent:  []string{"__const"},
+			present: []string{"int x = 0;"},
+		},
+		{
+			name:    "GNU-__restrict__别名",
+			src:     "__restrict__ int* p;\n",
+			absent:  []string{"__restrict__"},
+			present: []string{"int* p;"},
+		},
+		{
+			name:    "MSVC-__pragma前缀",
+			src:     "__pragma(warning(disable:4996)) int f(void);\n",
+			absent:  []string{"__pragma"},
+			present: []string{"int f(void);"},
+		},
+		// 负值：真实模板/移位/普通 case 不被新规则误伤。
+		{
+			name:    "负值-嵌套模板尖括号保留",
+			src:     "X<Y<Z<int>>> v;\n",
+			present: []string{"X<Y<Z<int>>> v;"},
+		},
+		{
+			name:    "负值-移位表达式保留",
+			src:     "int f(int a, int b) { return a << 3 << b; }\n",
+			present: []string{"a << 3 << b"},
+		},
+		{
+			name:    "负值-普通case标签保留",
+			src:     "void f(int x) { switch (x) { case 1: break; } }\n",
+			present: []string{"case 1:"},
+		},
+		{
+			name:    "负值-含typeof子串的标识符保留",
+			src:     "int f(void) { return mytypeof(x); }\n",
+			present: []string{"mytypeof(x)"},
+		},
+		{
+			name:    "负值-字符串内三重尖括号保留",
+			src:     "const char* s = \"a<<<b>>>c\";\n",
+			present: []string{"\"a<<<b>>>c\""},
+		},
 	}
 
 	for _, c := range cases {
