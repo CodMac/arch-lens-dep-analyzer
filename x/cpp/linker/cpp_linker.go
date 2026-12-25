@@ -135,7 +135,19 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 	// 实测：签名推导虽为纯 CPU 工作，但只占 linker 总耗时的小部分；按核分片会产生
 	// 多份索引 map 并在合并时放大内存与遍历成本，整阶段反而变慢（bde 516s→679s）。
 	// 因此保持单遍串行建索引，仅复用上层一次性取得的定义快照。
-	index := make(map[string]*sigInfo)
+	// 三层索引，配对优先级从高到低：
+	//   qn    —— 声明与定义 QN 完全一致（含源码拼写）；最可靠。
+	//   short —— QN 的函数名/参数类型剥掉命名空间限定后一致；覆盖
+	//            「声明写短名、定义写全限定名」（`event_args` vs `xtd::event_args`）。
+	//   sig   —— 参数类型经 typedef 展开后的规范化签名；仅在无歧义时兜底。
+	//
+	// 只按 sig 单一层做全组合配对会把「别名展开后同型」的不同重载（如
+	// `continue_with(xtd::action&&)` 与 `continue_with(xtd::func&&)`，两者
+	// 都展开为 `xtd::delegate`）交叉误链。分层后精确/短名先各自配对，sig 层
+	// 只处理真正无法区分拼写的孤立场景。
+	qnIndex := make(map[string]*sigInfo)
+	shortIndex := make(map[string]*sigInfo)
+	sigIndex := make(map[string]*sigInfo)
 	for _, def := range defs {
 		elem := def.Element
 		if !isFunctionKind(elem.Kind) {
@@ -146,15 +158,11 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 		if isStaticFreeFunc(elem) {
 			continue
 		}
-		sig := implSignature(elem)
-		if sig == "" {
-			continue
-		}
-		for _, key := range implLinkKeys(elem, sig) {
-			info := index[key]
+		insert := func(m map[string]*sigInfo, key string) {
+			info := m[key]
 			if info == nil {
 				info = &sigInfo{}
-				index[key] = info
+				m[key] = info
 			}
 			if isDeclKind(elem.Kind) {
 				info.decls = append(info.decls, elem)
@@ -162,44 +170,107 @@ func (l *Linker) linkImpl(gc core.GlobalContext, defs []*core.DefinitionEntry, r
 				info.defs = append(info.defs, elem)
 			}
 		}
+		if qn := implQNKey(elem); qn != "" {
+			insert(qnIndex, qn)
+		}
+		if short := implShortSignature(elem); short != "" {
+			insert(shortIndex, short)
+		}
+		if sig := implSignature(elem); sig != "" {
+			insert(sigIndex, sig)
+		}
 	}
 
 	closures := newIncludeClosureCache(gc)
-	for _, info := range index {
-		if len(info.defs) == 0 || len(info.decls) == 0 {
-			continue
-		}
-		// 同一函数可能在多个头文件重复声明，全部建链，避免只连第一个声明而丢失其余。
-		for _, def := range info.defs {
-			// 关系的签名属于定义端；声明端拼写可能与实现不同（QN 兜底键配对的
-			// 典型场景），不能复用索引项里先到元素的签名。
-			sig := implSignature(def)
+	emitted := make(map[*model.CodeElement]bool)
+	// emit 把 def 与同 TU 的每个 decl 建链。返回是否至少建了一条。
+	emit := func(def *model.CodeElement, decls []*model.CodeElement) bool {
+		// 关系的签名属于定义端；声明端拼写可能与实现不同（QN 兜底键配对的
+		// 典型场景），不能复用索引项里先到元素的签名。
+		sig := implSignature(def)
+		paired := false
+		for _, decl := range decls {
 			// 只与同一翻译单元内的声明配对，否则会把不同 TU 中同签名的独立函数
 			// （如各测试程序的 main）误配。两种合法形态：
 			//   1) 定义文件 include 声明文件（.cc → .hh）；
 			//   2) 声明文件 include 定义文件（`Foo.hh` 末尾 include `Foo-impl.hh`，
 			//      类外成员定义写在 impl 头中）——此时含 Foo.hh 的 TU 先看到声明、
 			//      再看到定义，属于同一 TU，必须视为可见。
-			for _, decl := range info.decls {
-				if !closures.sameTU(def.Path, decl.Path) {
-					continue
-				}
-				// 去重键必须含定义文件路径：同一 QN+签名的定义可能出现在多个文件
-				// （如条件编译下的桩类、合并副本），否则后到的定义会被误判为重复而丢失。
-				key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
-				if _, exists := relMap[key]; exists {
-					continue
-				}
-				relMap[key] = &model.DependencyRelation{
-					Type:     model.ImplLink,
-					Source:   def,
-					Target:   decl,
-					Location: def.Location,
-					Mores:    map[string]interface{}{constants.RelImplLinkSignature: sig},
-				}
+			if !closures.sameTU(def.Path, decl.Path) {
+				continue
+			}
+			// 去重键必须含定义文件路径：同一 QN+签名的定义可能出现在多个文件
+			// （如条件编译下的桩类、合并副本），否则后到的定义会被误判为重复而丢失。
+			key := string(model.ImplLink) + ":" + def.QualifiedName + "@" + def.Path + "->" + decl.QualifiedName + "@" + decl.Path
+			if _, exists := relMap[key]; exists {
+				paired = true
+				continue
+			}
+			relMap[key] = &model.DependencyRelation{
+				Type:     model.ImplLink,
+				Source:   def,
+				Target:   decl,
+				Location: def.Location,
+				Mores:    map[string]interface{}{constants.RelImplLinkSignature: sig},
+			}
+			paired = true
+		}
+		if paired {
+			emitted[def] = true
+		}
+		return paired
+	}
+	// 第一层：QN 完全一致。
+	for _, info := range qnIndex {
+		if len(info.defs) == 0 || len(info.decls) == 0 {
+			continue
+		}
+		for _, def := range info.defs {
+			emit(def, info.decls)
+		}
+	}
+	// 第二层：剥掉命名空间限定后的短签名一致。
+	for _, info := range shortIndex {
+		if len(info.defs) == 0 || len(info.decls) == 0 {
+			continue
+		}
+		for _, def := range info.defs {
+			emit(def, info.decls)
+		}
+	}
+	// 第三层：展开后的规范化签名一致，且该签名下只有一个未配对定义、声明端
+	// 也只有一种 QN 拼写。存在多个候选说明无法区分具体重载，跳过以免误链。
+	unpairedBySig := make(map[string][]*model.CodeElement)
+	for _, info := range sigIndex {
+		for _, def := range info.defs {
+			if !emitted[def] {
+				sig := implSignature(def)
+				unpairedBySig[sig] = append(unpairedBySig[sig], def)
 			}
 		}
 	}
+	for sig, unpairedDefs := range unpairedBySig {
+		if len(unpairedDefs) != 1 {
+			continue
+		}
+		info := sigIndex[sig]
+		if info == nil {
+			continue
+		}
+		declQNs := make(map[string]bool)
+		for _, decl := range info.decls {
+			declQNs[implQNKey(decl)] = true
+		}
+		if len(declQNs) != 1 {
+			continue
+		}
+		emit(unpairedDefs[0], info.decls)
+	}
+}
+
+// implQNKey 把函数 QN 的连续空白归一为单空格，作为精确配对键。
+func implQNKey(elem *model.CodeElement) string {
+	return strings.Join(strings.Fields(elem.QualifiedName), " ")
 }
 
 // linkImplVariables 配对全局变量的 extern 声明与定义，产出 ImplLink（定义 → 声明）。
@@ -505,19 +576,48 @@ func implSignature(elem *model.CodeElement) string {
 	return symbol_resolver.StripParamList(base) + "(" + strings.Join(types, ",") + ")" + qual
 }
 
-// implLinkKeys 返回一个函数的 ImplLink 索引键集合：
-//   - 基于参数类型展开的规范化签名（可跨 typedef 拼写差异配对）；
-//   - 基于 QN 的字面签名（同一函数的声明/定义 QN 本就相同，作为兜底）。
+// implShortSignature 构造「去掉命名空间限定」的配对签名：函数名 QN 保留完整
+// 作用域（用于区分不同类的同名方法），参数类型用源码拼写（不做 typedef 展开），
+// 再逐段剥掉类型名前的命名空间限定。
 //
-// QN 兜底用于「声明与定义对参数类型的 WithQN 展开不一致」的场景：
-// 如类模板成员在头文件用 key_type、在实现文件用模板参数名，展开结果不同，
-// 但两者 QN 完全一致，应视为同一函数。键加 "sig:"/"qn:" 前缀隔离两类。
-func implLinkKeys(elem *model.CodeElement, sig string) []string {
-	keys := []string{"sig:" + sig}
-	if qn := strings.Join(strings.Fields(elem.QualifiedName), " "); qn != "" {
-		keys = append(keys, "qn:"+qn)
+// 用于覆盖「声明写短名、定义写全限定名」的同一函数（`event_args` 与
+// `xtd::event_args`）。若改用展开后的 WithQN，`xtd::action` 与 `xtd::func`
+// 会被抹平成同一个 `xtd::delegate`，反而制造交叉误配。
+func implShortSignature(elem *model.CodeElement) string {
+	if elem.Extra == nil {
+		return ""
 	}
-	return keys
+	raw, _ := elem.Extra.Mores[constants.FunctionParameters].([]string)
+	types := make([]string, 0, len(raw))
+	for _, p := range raw {
+		t := symbol_resolver.CanonicalParamType(p, "")
+		types = append(types, stripTypeQualifiers(t))
+	}
+	base, qual := symbol_resolver.SplitTrailingQualifier(elem.QualifiedName)
+	return symbol_resolver.StripParamList(base) + "(" + strings.Join(types, ",") + ")" + qual
+}
+
+// stripTypeQualifiers 删除类型文本中各 `::` 链的限定前缀：`xtd::action` → `action`，
+// `const std::vector<int>&` → `const vector<int>&`。仅用于签名比较，不改变产出 QN。
+func stripTypeQualifiers(s string) string {
+	out := s
+	for {
+		idx := strings.Index(out, "::")
+		if idx < 0 {
+			return out
+		}
+		j := idx
+		for j > 0 {
+			c := out[j-1]
+			if c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+				j--
+				continue
+			}
+			break
+		}
+		// j 是 `::` 前标识符的起点；前导 `::`（j==idx）一并去掉，避免残留。
+		out = out[:j] + out[idx+2:]
+	}
 }
 
 // varLinkKeys 返回一个变量的 ImplLink 索引键集合：<QN>|<规范化类型>。

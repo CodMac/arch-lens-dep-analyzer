@@ -103,6 +103,50 @@ func TestMacroNormalizationScenarioMatrix(t *testing.T) {
 			contains:    []string{"operator&&", "MYINT f3();", "changed()"},
 			notContains: []string{"PUGIXML_FUNCTION", "emit changed"},
 		},
+		{
+			// 对象式宏展开为纯 lambda 捕获头：宏名等长改写为 `[&]`，
+			// 调用点后的 `{...}` 成为 lambda 体。
+			caseName:    "macro_lambda_introducer",
+			wantErrFree: true,
+			contains:    []string{"[&]", "sig +="},
+			notContains: []string{"CAPTURE {"},
+		},
+		{
+			// 类名占位函数宏：`class TEST_CLASS(name)` 保留类名、置空宏名与括号。
+			caseName:    "macro_type_keyword_placeholder",
+			wantErrFree: true,
+			contains:    []string{"assert_that_demo"},
+			notContains: []string{"TEST_CLASS(assert_that_demo)"},
+		},
+		{
+			// 控制流头宏后跟普通语句（非块）：整段置空，保留其后的语句。
+			caseName:    "macro_cf_header_only_for",
+			wantErrFree: true,
+			contains:    []string{"use(v);"},
+			notContains: []string{"SCOPE_("},
+		},
+		{
+			// 参数包 `...` 紧邻化 + 省略参数列表的 lambda 补 `()`。
+			caseName:    "macro_param_pack_lambda_mutable",
+			wantErrFree: true,
+			contains:    []string{"typename... args_t", "sprintf_like"},
+			notContains: []string{"typename ...args_t", "&& ... args"},
+		},
+		{
+			// 函数名占位宏：`auto TEST_METHOD_(foo) {` 改写为 `foo()`。
+			caseName:    "macro_function_name_placeholder",
+			wantErrFree: true,
+			contains:    []string{"with_continue()"},
+			notContains: []string{"TEST_METHOD_("},
+		},
+		{
+			// 类头尾部对象宏：基类子句宏（`: base`）与尾置返回宏（`-> ret`）。
+			// 置空宏名后恢复普通类声明/函数定义。
+			caseName:    "macro_class_head_suffix",
+			wantErrFree: true,
+			contains:    []string{"class console final", "auto make()", "class impl :", "public other"},
+			notContains: []string{"STATIC_", "ASYNC_", "INTERFACE_"},
+		},
 	}
 
 	parser := sitter.NewParser()

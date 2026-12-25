@@ -431,6 +431,58 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 					d.Blank(pos+s, pos+i)
 					continue
 				}
+				// 对象宏展开体恰为 lambda 捕获头（`#define delegate_ [&]`）：
+				// 使用点 `delegate_{...}` / `delegate_(args){...}` 应改写为等价
+				// `[&]{...}`。若仅置空宏名，`lhs += { ... }` 会被解析成复合字面量
+				// 并让块内 `;` 判为 ERROR。等长把宏名改写为捕获头（补空格），
+				// 其后的块/形参列表自然成为 lambda 体/形参。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					if lb := lambdaIntroducerBody(info.Body); lb != "" && len(lb) <= i-s &&
+						(nextNonSpaceIs(d.src, pos+i, '{') || nextNonSpaceIs(d.src, pos+i, '(')) {
+						d.Blank(pos+s, pos+i)
+						copy(d.out[pos+s:], lb)
+						continue
+					}
+				}
+				// 基类子句宏（`#define static_ : xtd::static_object`）：出现在类头
+				// 尾部（`class console final static_ {`）。未展开时 tree-sitter 把宏名
+				// 当成声明符而报 ERROR。等长无法写出完整基类名，置空宏名恢复
+				// `class console final {`（类元素保留；基类关系因宏不展开不建模）。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					if strings.HasPrefix(strings.TrimSpace(info.Body), ":") {
+						// 后面还有 `, public Base2` 时不能只置空宏名（会留下前导逗号）。
+						// 把宏名改写为 `:` 并置空紧随的逗号，使基类子句恢复为
+						// `class X : public Base2`（首个基类因宏不展开不建模）。
+						j := i
+						for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+							j++
+						}
+						if j < len(line) && line[j] == ',' {
+							d.Rewrite(pos+s, pos+s+1, ":")
+							d.Blank(pos+s+1, pos+i)
+							d.Blank(pos+j, pos+j+1)
+							i = j + 1
+						} else {
+							d.Blank(pos+s, pos+i)
+						}
+						continue
+					}
+				}
+				// 尾置返回宏（`#define async_ -> xtd::threading::tasks::task<>`）：
+				// 出现在 `auto f(...) async_ {` 的声明后缀。仅在前一非空白是 `)`
+				// 时置空宏名，避免误伤以 `->` 开头的表达式宏。
+				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
+					if strings.HasPrefix(strings.TrimSpace(info.Body), "->") {
+						p := s - 1
+						for p >= 0 && (line[p] == ' ' || line[p] == '\t') {
+							p--
+						}
+						if p >= 0 && line[p] == ')' {
+							d.Blank(pos+s, pos+i)
+							continue
+						}
+					}
+				}
 				// defer 宏（`#define AUI_DEFER ARaiiHelper name = [&]`）后接块：
 				// 置空宏名后块成为普通复合语句，语法保持完整。
 				if info, ok := cat.lookup(name); ok && info.Kind == MacroObject {
@@ -648,7 +700,16 @@ func blankAttributeObjectMacros(d *Document, cat *Catalog) {
 							p--
 						}
 						suffixAttr := attrCall && p >= 0 && line[p] == ')'
-						if end > 0 && ((attrCall && (!followBlock || suffixAttr)) || (cfCall && followBlock)) {
+						// 控制流宏分两类：
+						//   - 展开体自带语句/块（`do{}while(0)`、`if(x){...}`、`{...}`
+						//     块包装）是完整语句，仅在后面跟块（同名函数定义/块包装）
+						//     时置空；
+						//   - 仅提供控制流头、语句体由调用点提供（`block_scope_(init)
+						//     stmt;`/`using_(init) stmt;`）的宏，无论后面跟块还是普通
+						//     语句，整段调用都必须置空，否则残留宏调用被 tree-sitter
+						//     判为 ERROR。
+						cfNeedsStmt := cfCall && cat.controlFlowNeedsStatement(name)
+						if end > 0 && ((attrCall && (!followBlock || suffixAttr)) || (cfCall && (followBlock || cfNeedsStmt))) {
 							d.Blank(pos+s, pos+end)
 							i = end
 						} else if end < 0 && attrCall {
@@ -941,4 +1002,19 @@ func blankStandaloneMacros(d *Document, cat *Catalog) {
 	}
 }
 
-// writeToken 在 [pos, pos+width) 内写入等长 token（先置空，再复制，超出截断）。
+// lambdaIntroducerBody 返回对象宏展开体「恰为一个 lambda 捕获头」时的捕获头
+// （`[&]`/`[=]`/`[]`/`[&, this]`）。这类宏（如 xtd 的 `delegate_`）在调用点
+// 直接提供 lambda 的捕获列表，其后紧跟形参列表与函数体；未展开时会被解析成
+// 「标识符 + 复合字面量/块」，产生 ERROR。归一化把宏名等长改写为捕获头即可。
+func lambdaIntroducerBody(body string) string {
+	b := strings.TrimSpace(body)
+	if len(b) < 2 || b[0] != '[' || b[len(b)-1] != ']' {
+		return ""
+	}
+	// 捕获头内部不应出现块/括号/分号（排除 `[&] { ... }` 这类带体的展开）。
+	inner := b[1 : len(b)-1]
+	if strings.ContainsAny(inner, "{}();") {
+		return ""
+	}
+	return b
+}

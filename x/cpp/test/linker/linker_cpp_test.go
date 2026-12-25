@@ -1,6 +1,7 @@
 package linker_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
@@ -440,4 +441,61 @@ func TestLinkerCppRelationOrderDeterministic(t *testing.T) {
 			t.Fatalf("relation order differs at %d:\n  %s\n  %s", i, a[i], b[i])
 		}
 	}
+}
+
+// TestLinkerCppImplLinkAliasOverload 别名展开后参数签名相同的不同重载
+// （`action`/`func` 都展开为 `delegate`）必须按源码拼写各自配对，
+// 不得因展开签名相同而交叉误链；声明写短拼写、定义写全限定拼写的
+// 同一函数（`event_args` vs `task::event_args`）仍应配对。
+func TestLinkerCppImplLinkAliasOverload(t *testing.T) {
+	paths := testsupport.ResolvePaths(t, "linker/cpp/impl_alias_overload", "*.h", "*.cpp")
+	ec := testsupport.RunPipeline(t, "x/cpp/testdata", paths, core.LevelRaw)
+
+	var rels []*model.DependencyRelation
+	for _, r := range ec.Relations {
+		if r.Type == model.ImplLink && strings.Contains(r.Source.QualifiedName, "factory::continue_with") {
+			rels = append(rels, r)
+		}
+	}
+	if len(rels) != 2 {
+		t.Fatalf("want 2 impl links for factory::continue_with, got %d: %v", len(rels), relQNs(rels))
+	}
+	pairs := map[string]string{}
+	for _, r := range rels {
+		pairs[r.Source.QualifiedName] = r.Target.QualifiedName
+		if r.Source.Kind != model.Method || r.Target.Kind != model.MethodDecl {
+			t.Fatalf("unexpected impl link kinds: %s -> %s", r.Source.Kind, r.Target.Kind)
+		}
+	}
+	// 每个来源的 action/func 拼写都必须配到同名拼写的声明，不能交叉。
+	for src, tgt := range pairs {
+		switch {
+		case strings.Contains(src, "action&"):
+			if !strings.Contains(tgt, "action&") || strings.Contains(tgt, "func&") {
+				t.Fatalf("action overload cross-linked: %s -> %s", src, tgt)
+			}
+		case strings.Contains(src, "func&"):
+			if !strings.Contains(tgt, "func&") || strings.Contains(tgt, "action&") {
+				t.Fatalf("func overload cross-linked: %s -> %s", src, tgt)
+			}
+		default:
+			t.Fatalf("unexpected source signature: %s", src)
+		}
+	}
+
+	testsupport.FindRel(t, ec.Relations, func(r *model.DependencyRelation) bool {
+		return r.Type == model.ImplLink &&
+			strings.Contains(r.Source.QualifiedName, "factory::on_about") &&
+			strings.Contains(r.Source.QualifiedName, "task::event_args") &&
+			strings.Contains(r.Target.QualifiedName, "factory::on_about") &&
+			strings.Contains(r.Target.QualifiedName, "const event_args&")
+	})
+}
+
+func relQNs(rels []*model.DependencyRelation) []string {
+	out := make([]string, 0, len(rels))
+	for _, r := range rels {
+		out = append(out, r.Source.QualifiedName+" -> "+r.Target.QualifiedName)
+	}
+	return out
 }

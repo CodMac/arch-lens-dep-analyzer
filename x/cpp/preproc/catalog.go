@@ -135,6 +135,22 @@ var builtinAttributeMacros = map[string]bool{
 	"PRIX8": true, "PRIX16": true, "PRIX32": true, "PRIX64": true, "PRIXMAX": true,
 }
 
+// isImplementationSource 判断宏定义所在文件是否为「实现文件」（.c/.cc/.cpp/
+// .cxx/.m/.mm）。实现文件里的小写函数式宏通常是文件内局部辅助宏；头文件里
+// 的同形宏是跨 TU 公共宏，不应被项目级并集的去噪规则丢弃。
+func isImplementationSource(path string) bool {
+	if path == "" {
+		return false
+	}
+	p := strings.ToLower(path)
+	for _, ext := range []string{".c", ".cc", ".cpp", ".cxx", ".m", ".mm"} {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 func newCatalog(src []byte, macros, global map[string]MacroInfo) *Catalog {
 	t := &Catalog{
 		obj:      make(map[string]bool),
@@ -177,7 +193,11 @@ func newCatalog(src []byte, macros, global map[string]MacroInfo) *Catalog {
 			// 无下划线的全大写函数宏仍可能是跨文件的公共宏，应继续参与项目级
 			// 兜底；只有 `swap`/`min`/`move` 这类普通标识符形态的实现局部宏
 			// 才会与真实函数/方法同名。
-			if skipKeywords && info.Kind == MacroFunction && hasLowerLetter(name) {
+			// 判据进一步限定为「定义在实现文件里」：定义在头文件（.h/.hpp）
+			// 中的小写函数式宏是跨 TU 的公共宏（如 xtd 的 `using_`），
+			// 不能因名字小写而被项目级并集丢弃，否则其别名链（`block_scope_`
+			// → `using_` → `for`）在无关文件里断链，控制流归一化失效。
+			if skipKeywords && info.Kind == MacroFunction && hasLowerLetter(name) && isImplementationSource(info.DefFile) {
 				continue
 			}
 			if info.Kind == MacroFunction {
@@ -581,6 +601,114 @@ func (t *Catalog) isLambdaTailCall(name string) bool {
 		j--
 	}
 	return j >= 0 && b[j] == ']'
+}
+
+// controlFlowNeedsStatement 判断控制流宏的展开体是否「只提供控制流头、语句体
+// 由调用点提供」的形态（`for(...) for(...)`、`if(...)`）。这类宏调用必须整段
+// 置空，否则残留的宏调用与其后的语句无法组成合法语法。
+//
+// 展开体自带语句/块（`do { } while(0)`、`if(x){...}`、`{...}` 块包装）是完整
+// 语句，调用点按普通函数调用解析即可，置空反而会丢失后续语句/块结构。
+func (t *Catalog) controlFlowNeedsStatement(name string) bool {
+	info, ok := t.info[name]
+	if !ok {
+		return false
+	}
+	return t.controlFlowNeedsStatementBody(info.Body, make(map[string]bool))
+}
+
+func (t *Catalog) controlFlowNeedsStatementBody(body string, visiting map[string]bool) bool {
+	b := strings.TrimSpace(body)
+	for b != "" {
+		// 单一标识符：沿别名链递归（`block_scope_` → `using_`）。
+		if i := identPrefixLen(b); i == len(b) && i > 0 {
+			alias := b
+			if visiting[alias] {
+				return false
+			}
+			info, ok := t.info[alias]
+			if !ok {
+				return false
+			}
+			visiting[alias] = true
+			defer delete(visiting, alias)
+			return t.controlFlowNeedsStatementBody(info.Body, visiting)
+		}
+		w, rest := leadingIdent(b)
+		switch w {
+		case "for", "while", "if", "switch":
+		default:
+			// 展开体是另一个宏（`BLOCK_SCOPE_(init)` → `USING_(init)`）：
+			// 沿别名链递归到被调宏的展开体继续判定。
+			rest = strings.TrimSpace(rest)
+			if w != "" && (rest == "" || rest[0] == '(') && !visiting[w] {
+				if info, ok := t.info[w]; ok {
+					visiting[w] = true
+					defer delete(visiting, w)
+					return t.controlFlowNeedsStatementBody(info.Body, visiting)
+				}
+			}
+			return false
+		}
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			return true
+		}
+		if rest[0] != '(' {
+			return false
+		}
+		depth, close := 0, -1
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					close = i
+				}
+			}
+			if close >= 0 {
+				break
+			}
+		}
+		if close < 0 {
+			return false
+		}
+		b = strings.TrimSpace(rest[close+1:])
+		if b == "" {
+			return true
+		}
+		if !startsWithControlHeader(b) {
+			return false
+		}
+	}
+	return false
+}
+
+// identPrefixLen 返回字符串前导标识符长度。
+func identPrefixLen(s string) int {
+	i := 0
+	for i < len(s) && isIdentChar(s[i]) {
+		i++
+	}
+	return i
+}
+
+// leadingIdent 返回前导标识符及其余部分。
+func leadingIdent(s string) (string, string) {
+	n := identPrefixLen(s)
+	return s[:n], s[n:]
+}
+
+// startsWithControlHeader 判断字符串是否以控制流关键字开头。
+func startsWithControlHeader(s string) bool {
+	w, _ := leadingIdent(s)
+	switch w {
+	case "for", "while", "if", "switch":
+		return true
+	}
+	return false
 }
 
 // controlFlowWords 是展开体前导出现即说明其为控制流语句的关键字。

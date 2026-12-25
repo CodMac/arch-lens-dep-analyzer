@@ -119,6 +119,34 @@ func TestCollectorCppNestedInlineNamespace(t *testing.T) {
 	}
 }
 
+// TestCollectorCppFunctionNamePlaceholderMacro 回归：函数名占位宏
+// `auto TEST_METHOD_(with_continue) {` 归一化后把实参搬到宏名原位置（非空白
+// 改写）。若 Collector 仍按 AST 字节区间从「原始源码」取文本，会读到宏调用片段
+// （`TEST_METHOD_(with`）而非真实函数名。须借助合成区间覆盖原文，得到 `with_continue`。
+func TestCollectorCppFunctionNamePlaceholderMacro(t *testing.T) {
+	fc, _ := collectFromSourceDir(t, "preproc/macro_function_name_placeholder")
+
+	if findQN(fc, "demo::with_continue()", model.Method) == nil {
+		t.Errorf("METHOD demo::with_continue() missing (function-name placeholder misread from original source)")
+	}
+	if e := firstElement(fc, func(def *core.DefinitionEntry) bool {
+		// 宏定义本身产出的 MACRO 元素名为 `TEST_METHOD_`（合法）；缺陷表现为
+		// 引用点被读成 `TEST_METHOD_(...` 片段，故仅匹配带左括号的形态。
+		return def.Element.Kind != model.Macro && containsSubstr(def.Element.Name, "TEST_METHOD_(")
+	}); e != nil {
+		t.Errorf("element named from raw macro call fragment: %q (%s)", e.Name, e.QualifiedName)
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
+
 func containsSpace(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] == ' ' {

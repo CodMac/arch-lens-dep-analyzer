@@ -23,6 +23,7 @@ package preproc
 import (
 	"bytes"
 	"regexp"
+	"strings"
 )
 
 // 类型注解宏：位于 class/struct/enum/union 关键字与类型名之间（或类型名之后），
@@ -385,9 +386,12 @@ func (p *normalizePipeline) run() ([]byte, []MacroAnn) {
 	out = blankCallingConventionMacros(out, p.macros, p.global)
 	out = blankResolvedAttributeMacros(out, p.macros, p.global)
 	out = p.applyTypeMacros(out)
-	out = normalizeProtoMacros(out)
+	out = normalizeProtoMacros(out, p.macros, p.global)
 	out = normalizeCXKeywords(out)
-	out = normalizeTypeNameFunctionMacros(out)
+	out = normalizeTypeNameFunctionMacros(out, p.macros, p.global)
+	out = normalizeFunctionNamePlaceholderMacros(out, p.macros, p.global, func(id SyntheticIdent) {
+		p.synthetic = append(p.synthetic, id)
+	})
 	out = normalizeStatementMacros(out, p.macros, p.global)
 	out = blankStatementMacroPrefixes(out, p.macros, p.global)
 	out = blankAttributeMacroBeforeTypeKeyword(out, p.macros, p.global)
@@ -422,9 +426,26 @@ func (p *normalizePipeline) applyTypeMacros(out []byte) []byte {
 
 // typeNameFunctionMacroRe 匹配「函数式宏直接充当类型名」的声明：
 // `class GTEST_1_TUPLE_(T) {`。tree-sitter 会把 `GTEST_1_TUPLE_(T)` 解析成
-// 函数式调用，导致类型名丢失/类体失配。这里把实参 `(...)` 置空，保留宏名
-// 作为类型名（`class GTEST_1_TUPLE_    {`），语法恢复为正常类型声明。
-var typeNameFunctionMacroRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|union|enum)[ \t]+)([A-Z_][A-Z0-9_]*)\(`)
+// 函数式调用，导致类型名丢失/类体失配。
+//
+// 宏名允许小写：`class test_class_(foo)` 的类名由实参提供（展开体含
+// `class <参数>`），而 `class GTEST_1_TUPLE_(T)` 的宏名本身就是类名
+// （展开体不含类型关键字头），两者按展开体形态区分。
+var typeNameFunctionMacroRe = regexp.MustCompile(`(?m)^([ \t]*(?:class|struct|union|enum)[ \t]+)([A-Za-z_][A-Za-z0-9_]*)\(`)
+
+// functionPlaceholderRe 识别「展开体自带函数声明」的宏（`test_method_(name)`
+// 展开为属性定义 + `void name()`）。此类宏用在函数声明符位置时，宏名与实参
+// 一起承担真正的函数名，未展开会让 tree-sitter 把宏调用当成函数名而报 ERROR。
+var functionPlaceholderRe = regexp.MustCompile(`\bvoid[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\([^)]*\)`)
+
+// paramPackSpaceRe 匹配 `typename ...args` / `args_t&& ... args` 中
+// 类型与 `...` 之间的空白。tree-sitter-cpp 只接受紧邻形态（`typename...args`、
+// `args_t&&... args`），中间有空格会把整条声明判为 ERROR。
+var paramPackSpaceRe = regexp.MustCompile(`(?:typename|&&|\*|&)([ \t]+)(\.\.\.)`)
+
+// lambdaBareMutableRe 匹配省略参数列表的 lambda：`[x] mutable { ... }`。
+// tree-sitter-cpp 需要显式 `()`，改为 `[x] ()       { ... }`（等长，语义不变）。
+var lambdaBareMutableRe = regexp.MustCompile(`(\][ \t]+)(mutable)([ \t]*\{)`)
 
 // normalizeDefineComments 等长置空预处理 `#define` 行上的注释。
 // 宏体只含注释（`#define yyfreestack(data) /* nothing */`）时，tree-sitter
@@ -503,9 +524,10 @@ func normalizeDefineComments(src []byte) []byte {
 }
 
 // normalizeTypeNameFunctionMacros 置空「函数式宏作类型名」的实参。
-func normalizeTypeNameFunctionMacros(src []byte) []byte {
+func normalizeTypeNameFunctionMacros(src []byte, macros, global map[string]MacroInfo) []byte {
 	out := make([]byte, len(src))
 	copy(out, src)
+	cat := newCatalog(src, macros, global)
 	pos := 0
 	for pos < len(src) {
 		eol := bytes.IndexByte(src[pos:], '\n')
@@ -564,10 +586,165 @@ func normalizeTypeNameFunctionMacros(src []byte) []byte {
 			}
 			break
 		}
-		if k < len(src) && isIdentStartByte(src[k]) {
+		// 类名占位宏：`class TEST_CLASS(foo)` 的展开体含 `class <参数>`，
+		// 类名由实参提供。保留实参标识符、置空宏名与括号，恢复为 `class foo`。
+		// 与「宏名即类名」的 GTEST_1_TUPLE_（展开体无类型关键字头）区分。
+		macroName := string(src[nameStart:open])
+		arg := strings.TrimSpace(string(src[open+1 : end-1]))
+		if info, ok := cat.lookup(macroName); ok && info.Kind == MacroFunction &&
+			isSimpleIdentifier(arg) && bodyHasTypeKeywordPlaceholder(info.Body) {
+			blankRange(out, nameStart, open+1)
+			blankRange(out, end-1, end)
+		} else if k < len(src) && isIdentStartByte(src[k]) {
 			blankRange(out, nameStart, end)
 		} else {
 			blankRange(out, open, end)
+		}
+		pos = next
+	}
+	return out
+}
+
+// bodyHasTypeKeywordPlaceholder 判断宏展开体是否包含「类型关键字 + 标识符」
+// 的类头形态（`class class_name : public base_class`）。这是「类名占位宏」
+// 的特征；`GTEST_1_TUPLE_` 这类「宏名即类名」的展开体（`tuple<T##0>`）不含此形态。
+func bodyHasTypeKeywordPlaceholder(body string) bool {
+	b := body
+	for i := 0; i < len(b); i++ {
+		if !isIdentStartByte(b[i]) {
+			continue
+		}
+		s := i
+		for i < len(b) && isIdentChar(b[i]) {
+			i++
+		}
+		switch b[s:i] {
+		case "class", "struct", "enum", "union":
+			j := i
+			for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
+				j++
+			}
+			if j < len(b) && isIdentStartByte(b[j]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// normalizeParamPackSpacing 置空参数包 `...` 前的空白，使
+// `typename ...args_t` / `args_t&& ... args` 成为 tree-sitter-cpp 接受的紧邻形态。
+func normalizeParamPackSpacing(src []byte) []byte {
+	out := append([]byte(nil), src...)
+	for _, loc := range paramPackSpaceRe.FindAllSubmatchIndex(src, -1) {
+		// 等长把 ` ...` 左移为 `... `：tree-sitter 不接受类型与 `...` 之间的
+		// 空白，但接受 `...` 之后的空白。
+		blankRange(out, loc[2], loc[5])
+		copy(out[loc[2]:], "...")
+	}
+	return out
+}
+
+// normalizeBareMutableLambda 把省略参数列表的 lambda `[x] mutable {`
+// 等长改写为 `[x] ()        {`（补 `()`，`mutable` 置空）。
+func normalizeBareMutableLambda(src []byte) []byte {
+	out := append([]byte(nil), src...)
+	for _, loc := range lambdaBareMutableRe.FindAllSubmatchIndex(src, -1) {
+		if loc[4] < 0 {
+			continue
+		}
+		blankRange(out, loc[4], loc[5])
+		copy(out[loc[4]:], "()")
+	}
+	return out
+}
+
+// normalizeFunctionNamePlaceholderMacros 处理「函数声明符位置的宏名占位」：
+// `auto test_method_(foo) {` 的宏展开体自带 `void foo()`，宏调用整体是函数名。
+// 等长改写为 `foo()`（保留其前的返回类型），使函数体恢复为普通函数定义。
+// 仅接受「已索引函数宏 + 单简单标识符实参 + 调用后紧跟 `{`」。
+//
+// 该改写把实参搬到宏名原位置，属于「非空白改写」：AST 中函数名节点的字节区间
+// 在原文里对应宏调用片段（如 `test_method_(test`），Collector 按区间取文本会得到
+// 垃圾。故通过 onSynth 上报改写区间，由解析层用归一化文本覆盖原文对应区间。
+func normalizeFunctionNamePlaceholderMacros(src []byte, macros, global map[string]MacroInfo, onSynth func(SyntheticIdent)) []byte {
+	out := make([]byte, len(src))
+	copy(out, src)
+	cat := newCatalog(src, macros, global)
+	pos := 0
+	inDirective := false
+	for pos < len(src) {
+		eol := bytes.IndexByte(src[pos:], '\n')
+		next := len(src)
+		if eol >= 0 {
+			next = pos + eol + 1
+		}
+		line := src[pos:next]
+		if inDirective || bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) {
+			inDirective = endsWithBackslash(line)
+			pos = next
+			continue
+		}
+		i := 0
+		for i < len(line) {
+			if !isIdentStartByte(line[i]) {
+				i++
+				continue
+			}
+			s := i
+			for i < len(line) && isIdentChar(line[i]) {
+				i++
+			}
+			name := string(line[s:i])
+			info, ok := cat.lookup(name)
+			if !ok || info.Kind != MacroFunction || !functionPlaceholderRe.MatchString(info.Body) {
+				continue
+			}
+			j := i
+			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+				j++
+			}
+			if j >= len(line) || line[j] != '(' {
+				continue
+			}
+			depth, close := 0, -1
+			for t := j; t < len(line); t++ {
+				switch line[t] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+					if depth == 0 {
+						close = t
+					}
+				}
+				if close >= 0 {
+					break
+				}
+			}
+			if close < 0 {
+				continue
+			}
+			arg := strings.TrimSpace(string(line[j+1 : close]))
+			if !isSimpleIdentifier(arg) {
+				continue
+			}
+			k := close + 1
+			for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
+				k++
+			}
+			if k >= len(line) || line[k] != '{' {
+				continue
+			}
+			// 等长改写：[宏名( 实参 )] → [实参 ( )    ...]。
+			for t := pos + s; t < pos+close+1; t++ {
+				out[t] = ' '
+			}
+			copy(out[pos+s:], arg+"()")
+			if onSynth != nil {
+				onSynth(SyntheticIdent{Start: pos + s, End: pos + close + 1, Name: arg})
+			}
+			i = close + 1
 		}
 		pos = next
 	}
@@ -607,6 +784,8 @@ func normalizeStatementMacros(src []byte, macros, global map[string]MacroInfo) [
 	normalizeTypenameFunctionalCast(doc.out, doc.src)
 	normalizeClassRequiresClauses(doc.out, doc.src)
 	normalizeTemplateParamSyntax(doc.out, doc.src)
+	doc.out = normalizeParamPackSpacing(doc.out)
+	doc.out = normalizeBareMutableLambda(doc.out)
 
 	// 文件级规则：按注册顺序执行（属性宏 → 独立行宏）。
 	for _, r := range fileNormalizers {

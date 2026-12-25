@@ -815,10 +815,6 @@ func replaceTypeArgMacroCalls(src []byte, macros, global map[string]MacroInfo) [
 			i++
 		}
 		name := string(src[s:i])
-		m, ok := lookupMacro(macros, global, name)
-		if !ok || m.Kind != MacroFunction {
-			continue
-		}
 		j := skipInlineSpaceComments(src, i)
 		if j >= len(src) || src[j] != '(' {
 			continue
@@ -857,7 +853,7 @@ func replaceTypeArgMacroCalls(src []byte, macros, global map[string]MacroInfo) [
 			i = close + 1
 			continue
 		}
-		m, ok = lookupMacro(macros, global, name)
+		m, ok := lookupMacro(macros, global, name)
 		if !ok || m.Kind != MacroFunction {
 			continue
 		}

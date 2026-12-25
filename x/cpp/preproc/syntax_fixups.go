@@ -1156,15 +1156,21 @@ func blankSubmatch(m, part []byte) []byte {
 //
 // 改写后语法恢复为普通函数声明，Collector 可正常产出 FUNCTION_DECL。
 // 输出与输入等长，Location 无需映射。
-func normalizeProtoMacros(src []byte) []byte {
+func normalizeProtoMacros(src []byte, macros, global map[string]MacroInfo) []byte {
 	out := make([]byte, len(src))
 	copy(out, src)
+	cat := newCatalog(src, macros, global)
 	for _, idx := range findProtoMacroIndices(src) {
 		// idx: [fullStart, fullEnd, g1s,g1e, g2s,g2e, g3s,g3e, g4s,g4e, g5s,g5e]
 		if len(idx) < 12 {
 			continue
 		}
 		g2s, g3s, g3e := idx[4], idx[6], idx[7]
+		// 控制流头宏（`SCOPE_(init) stmt;`）的实参是语句体初始化而非返回类型；
+		// 按 proto 宏保留实参会残留 `int v = 42 use(v);` 这类非法语法。
+		if cat.controlFlowNeedsStatement(string(src[idx[4]:idx[5]])) {
+			continue
+		}
 		if g3e <= g3s {
 			continue
 		}
