@@ -168,6 +168,37 @@ func CountChildToken(decl coreast.Node, token string) int {
 	return n
 }
 
+// functionDeclaratorDeclaresType 判定 function_declarator 的声明符本身不是直接
+// 的函数名，而是 `(*f())` 这类括号包裹的指针/函数声明器——即该参数表属于
+// 「返回函数指针/函数类型」的内层函数类型，其形参名是类型的一部分。
+func functionDeclaratorDeclaresType(fd coreast.Node) bool {
+	d := fd.ChildByFieldName("declarator")
+	if d == nil {
+		return false
+	}
+	switch d.Kind() {
+	case "identifier", "field_identifier", "qualified_identifier",
+		"destructor_name", "operator_name", "template_function", "template_method":
+		return false
+	case "parenthesized_declarator":
+		inner := d.NamedChild(0)
+		if inner == nil {
+			return false
+		}
+		switch inner.Kind() {
+		case "pointer_declarator", "reference_declarator",
+			"abstract_pointer_declarator", "abstract_reference_declarator",
+			"function_declarator", "abstract_function_declarator":
+			return true
+		}
+		return false
+	default:
+		// 声明符是指针/引用等包装：函数名在其内部（或无名字），参数表属于
+		// 返回的函数类型。
+		return true
+	}
+}
+
 // IsFunctionPointerParameter 判定参数节点是否属于「函数指针类型」的形参列表，
 // 而非被声明函数自身的形参。
 //
@@ -187,6 +218,12 @@ func IsFunctionPointerParameter(node coreast.Node) bool {
 	if fd == nil {
 		return false
 	}
+	// 该函数声明器的声明符不是直接的函数名（而是 `(*f())` 之类的括号指针），
+	// 说明这个参数表属于「返回函数指针/函数类型的函数」的内层函数类型
+	// （`void (*f())(int n)` 的 n），是类型的一部分。
+	if functionDeclaratorDeclaresType(fd) {
+		return true
+	}
 	cur := fd
 	for {
 		p := cur.Parent()
@@ -197,8 +234,7 @@ func IsFunctionPointerParameter(node coreast.Node) bool {
 		case "pointer_declarator", "reference_declarator", "parenthesized_declarator",
 			"attributed_declarator", "init_declarator", "array_declarator",
 			"abstract_pointer_declarator", "abstract_reference_declarator",
-			// 函数类型嵌在类型表达式内部：模板实参、限定名、类型描述符、
-			// 以及返回函数类型的函数声明器等，都是「类型的一部分」，继续上溯。
+			// 函数类型嵌在类型表达式内部：模板实参、限定名、类型描述符。
 			"function_declarator", "abstract_function_declarator",
 			"template_type", "template_argument_list", "qualified_identifier",
 			"type_descriptor", "sized_type_specifier":
@@ -210,7 +246,11 @@ func IsFunctionPointerParameter(node coreast.Node) bool {
 			// 类型别名（`using X = std::function<void(int n)>` /
 			// `typedef void (*F)(int n)`）里的函数类型形参名是类型的一部分，
 			// 不是可引用变量。
-			"type_definition", "alias_declaration", "using_declaration":
+			"type_definition", "alias_declaration", "using_declaration",
+			// 表达式中的类型构造（强制转换 / sizeof / decltype / new）里函数类型的
+			// 形参名同样是类型的一部分。
+			"cast_expression", "sizeof_expression", "alignof_expression",
+			"decltype", "typeof_expression", "new_expression":
 			return true
 		default:
 			return false

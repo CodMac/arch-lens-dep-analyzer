@@ -156,6 +156,26 @@ func TestMacroNormalizationScenarioMatrix(t *testing.T) {
 			contains:    []string{"void speak(", "void static_speak(", " sc()"},
 			notContains: []string{"DEFINE_METHOD(", "DECLARE_METHOD("},
 		},
+		{
+			// 声明宏调用点高维形态：声明符后缀（const/&/noexcept/override/final/
+			// =0/=default/=delete/尾置返回/函数 try 块）、元组后置属性实参、
+			// 元组后的返回类型实参、operator/析构/模板方法名、template 前缀、
+			// 函数体内同形表达式语句宏（不得改写）。
+			caseName:    "macro_declaration_defs_matrix",
+			wantErrFree: true,
+			contains: []string{
+				"void get(int i)", "void ref(int i)", "void nx(int i)",
+				"void ov(int i)", "void fnl(int i)",
+				"void pure(int i)", "void defd(int i)", "void deld(int i)",
+				"auto tr(int i)", "auto trdef(int i)", "void ftry(int i)",
+				"const;", "noexcept;", "override;", "final;",
+				"= 0", "= default", "= delete", "-> int", " try {",
+				"void with_attr(int a)", "void f(int a)",
+				"void operator==", "~ops()", "void get<int>(int i)",
+				"template <class T> void tmpl_method(T v)",
+			},
+			notContains: []string{"DEFINE_METHOD(", "DECLARE_METHOD(", "void x(y)"},
+		},
 	}
 
 	parser := sitter.NewParser()

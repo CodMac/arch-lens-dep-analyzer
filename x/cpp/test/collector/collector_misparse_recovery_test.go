@@ -204,6 +204,24 @@ func TestCollectorCppFunctionTypeAliasParams(t *testing.T) {
 	}
 }
 
+// TestCollectorCppFunctionTypeExprContexts 回归：函数类型出现在强制转换目标、
+// sizeof 类型、返回函数指针的函数内层类型时，其形参名是类型的一部分，不得产出
+// 变量元素；真实函数形参仍须产出变量。
+func TestCollectorCppFunctionTypeExprContexts(t *testing.T) {
+	fc, _ := collectFromSourceDir(t, "collector/cpp/function_type_expr_contexts")
+
+	if findQN(fc, "demo::real(int)::real_n", model.Variable) == nil {
+		t.Errorf("VARIABLE demo::real(int)::real_n missing (real parameter should be collected)")
+	}
+	for _, bad := range []string{"cast_n", "sizeof_n", "ret_n"} {
+		if e := firstElement(fc, func(def *core.DefinitionEntry) bool {
+			return def.Element.Kind == model.Variable && def.Element.Name == bad
+		}); e != nil {
+			t.Errorf("phantom VARIABLE %q from function-type parameter (%s)", bad, e.QualifiedName)
+		}
+	}
+}
+
 func containsSubstr(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {
