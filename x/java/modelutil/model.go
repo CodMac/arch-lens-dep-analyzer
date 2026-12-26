@@ -3,9 +3,8 @@
 package modelutil
 
 import (
-	"strings"
-
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/textutil"
 )
 
 // PackageNameOf 返回文件上下文声明的包名；非 Java 上下文（未提供
@@ -21,10 +20,7 @@ func PackageNameOf(fc core.FileContext) string {
 // PkgOf 从全限定 QN 提取包前缀（最后一段点号之前部分）。
 // 无点号或异常时返回 <external>，确保外部符号总能归入一个包。
 func PkgOf(qn string) string {
-	if i := strings.LastIndex(qn, "."); i > 0 {
-		return qn[:i]
-	}
-	return "<external>"
+	return textutil.PackagePrefix(qn, ".", "<external>")
 }
 
 // MethodParamsQN 从方法元素的 Mores 中读取参数类型 QN 列表。

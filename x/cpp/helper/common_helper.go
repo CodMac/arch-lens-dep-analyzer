@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/astutil"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/textutil"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 )
 
@@ -34,25 +36,13 @@ func NormalizePathSeparators(p string) string {
 
 // GetNodeContent 返回节点覆盖的源码文本。
 func GetNodeContent(n coreast.Node, src []byte) string {
-	if n == nil {
-		return ""
-	}
-	return strings.TrimSpace(n.Utf8Text(src))
+	// C/C++ 口径：去除首尾空白。
+	return astutil.NodeText(n, src, true)
 }
 
-// ExtractLocation 从节点提取 Location。
+// ExtractLocation 从节点提取 Location（列号 1 基）。
 func ExtractLocation(node coreast.Node, path string) *model.Location {
-	if node == nil {
-		return nil
-	}
-	sp, ep := node.StartPoint(), node.EndPoint()
-	return &model.Location{
-		FilePath:    path,
-		StartLine:   int(sp.Row) + 1,
-		EndLine:     int(ep.Row) + 1,
-		StartColumn: int(sp.Column) + 1,
-		EndColumn:   int(ep.Column) + 1,
-	}
+	return astutil.ExtractLocation(node, path, true)
 }
 
 // primitiveTokens 是算术类型关键字的全集，用于识别多词基本类型
@@ -313,10 +303,8 @@ func AtLineStart(src []byte, i int) bool {
 // PkgOf 返回 QN 的命名空间前缀（按 :: 切分，去掉最后一段）。
 // 全局符号（无 ::）返回空。
 func PkgOf(qn string) string {
-	if i := strings.LastIndex(qn, QNSep); i > 0 {
-		return qn[:i]
-	}
-	return ""
+	// C/C++ 无命名空间时返回空串（与 Java 的 <external> 哨兵不同）。
+	return textutil.PackagePrefix(qn, QNSep, "")
 }
 
 // IsTypeVariable 判断类型名是否为模板类型变量（单大写字母，如 T/E/S/K/V/U）。

@@ -7,15 +7,13 @@ import (
 	"strings"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/astutil"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 )
 
-// GetNodeContent 返回 AST 节点的源码文本（nil 安全）。
+// GetNodeContent 返回 AST 节点的源码文本（nil 安全）。Java 口径不 Trim。
 func GetNodeContent(n coreast.Node, src []byte) string {
-	if n == nil {
-		return ""
-	}
-	return n.Utf8Text(src)
+	return astutil.NodeText(n, src, false)
 }
 
 // IsCommentKind 判断节点是否为注释（line_comment / block_comment）。

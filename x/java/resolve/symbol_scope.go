@@ -7,6 +7,7 @@ import (
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/astutil"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/constants"
 )
@@ -244,18 +245,8 @@ func GetOutermostClassQN(qn string) string {
 
 // ExtractLocation 从 AST 节点提取位置信息。
 func ExtractLocation(node coreast.Node, path string) *model.Location {
-	if node == nil {
-		return nil
-	}
-	sp := node.StartPoint()
-	ep := node.EndPoint()
-	return &model.Location{
-		FilePath:    path,
-		StartLine:   sp.Row + 1,
-		EndLine:     ep.Row + 1,
-		StartColumn: sp.Column,
-		EndColumn:   ep.Column,
-	}
+	// Java 列号为 0 基（与既有 QN/Location 契约一致）。
+	return astutil.ExtractLocation(node, path, false)
 }
 
 // FindNamedChildOfType 在具名子节点中查找指定类型。
