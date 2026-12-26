@@ -1,5 +1,7 @@
 package cpp
 
+import "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
+
 // 本文件消除 tree-sitter-cpp 的一类结构性误解析：
 //
 //	<裸宏调用/@指令行>
@@ -107,7 +109,7 @@ func normalizeDeclarationDecorators(src []byte) []byte {
 		if j >= n {
 			break
 		}
-		if atLineStart(src, j) {
+		if helper.AtLineStart(src, j) {
 			if start, end, next, ok := decoratorSpan(src, j); ok {
 				pending = append(pending, [2]int{start, end})
 				i = next
@@ -196,7 +198,7 @@ func skipTrivia(src []byte, pos int) int {
 			i = skipLine(src, i)
 		case c == '/' && i+1 < n && src[i+1] == '*':
 			i = skipBlockComment(src, i)
-		case c == '#' && atLineStart(src, i):
+		case c == '#' && helper.AtLineStart(src, i):
 			// 预处理指令（含 #define 的续行体）整体跳过，避免把宏体误当装饰行。
 			i = skipLine(src, i)
 		default:

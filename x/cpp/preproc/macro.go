@@ -24,6 +24,8 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
 // 类型注解宏：位于 class/struct/enum/union 关键字与类型名之间（或类型名之后），
@@ -418,7 +420,7 @@ func (p *normalizePipeline) applyTypeMacros(out []byte) []byte {
 		// `enum class E {` / `enum struct COLOR {` 会被该正则误判为
 		// 「类型名 + 宏」：group2 是 `class`/`struct` 关键字，group4 才是枚举名。
 		// 关键字不是类型名，枚举名也不是宏，必须跳过，否则全大写枚举名被置空。
-		if isTypeKeyword(string(sub[2])) {
+		if helper.IsTypeKeyword(string(sub[2])) {
 			return m
 		}
 		p.anns = append(p.anns, MacroAnn{Macro: string(sub[4]), Type: string(sub[2])})

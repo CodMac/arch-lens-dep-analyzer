@@ -180,7 +180,7 @@ func stripFunctionPointerParamName(p string) string {
 	if start > 0 && start < end {
 		cand := p[start:end]
 		prev := p[start-1]
-		if (prev == ' ' || prev == '\t' || prev == '*' || prev == '&') && !isTypeKeyword(cand) {
+		if (prev == ' ' || prev == '\t' || prev == '*' || prev == '&') && !IsTypeKeyword(cand) {
 			return StripTemplateArgsKeepSuffix(NormalizeTypeText(p[:start]))
 		}
 	}

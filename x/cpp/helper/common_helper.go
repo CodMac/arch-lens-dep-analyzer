@@ -294,6 +294,22 @@ func (d *bracketDepth) topLevel() bool {
 	return d.angle <= 0 && d.paren <= 0 && d.bracket <= 0 && d.brace <= 0
 }
 
+// AtLineStart 判断 src[i] 是否位于逻辑行首（其前仅有空白或位于文件/换行之后）。
+// 行首判定在解析器与预处理规则中多处使用，'\r' 视为空白以兼容 CRLF。
+func AtLineStart(src []byte, i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		switch src[j] {
+		case '\n':
+			return true
+		case ' ', '\t', '\r':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // PkgOf 返回 QN 的命名空间前缀（按 :: 切分，去掉最后一段）。
 // 全局符号（无 ::）返回空。
 func PkgOf(qn string) string {
@@ -542,7 +558,7 @@ func SplitParam(p string) (typePart, namePart string) {
 	}
 	// struct/union/class/enum + 单个标签名（如无名形参 `struct S`）：
 	// 标签是类型的一部分，不是参数名。
-	if f := strings.Fields(p); len(f) == 2 && isTypeKeyword(f[0]) && isIdentifier(f[1]) {
+	if f := strings.Fields(p); len(f) == 2 && IsTypeKeyword(f[0]) && isIdentifier(f[1]) {
 		return p, ""
 	}
 	idx := strings.LastIndexAny(p, " \t")
@@ -556,8 +572,8 @@ func SplitParam(p string) (typePart, namePart string) {
 	return strings.TrimSpace(p[:idx]), candidate
 }
 
-// isTypeKeyword 判断是否为 C/C++ 类型关键字。
-func isTypeKeyword(s string) bool {
+// IsTypeKeyword 判断是否为 C/C++ 类型关键字。
+func IsTypeKeyword(s string) bool {
 	switch s {
 	case "struct", "union", "class", "enum":
 		return true

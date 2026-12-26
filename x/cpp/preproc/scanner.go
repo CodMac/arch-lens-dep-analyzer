@@ -231,14 +231,6 @@ func blankRange(b []byte, from, to int) {
 
 // isMacroLikeName 判定标识符是否形如宏名：全大写/数字/下划线，且含至少一个下划线。
 // 用于识别定义在其它头文件、本文件看不到 #define 的注解宏。
-// isTypeKeyword 判断是否为类型声明关键字（enum class / enum struct 的中间关键字）。
-func isTypeKeyword(s string) bool {
-	switch s {
-	case "class", "struct", "union", "enum":
-		return true
-	}
-	return false
-}
 
 // isAllCapsName 判定是否全大写标识符（允许无下划线，如 HEAD/API）。
 // 用于「声明位置的类型宏」等上下文：这些名字几乎只可能是宏。

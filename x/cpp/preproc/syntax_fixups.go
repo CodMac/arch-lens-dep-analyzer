@@ -3,6 +3,8 @@ package preproc
 import (
 	"bytes"
 	"regexp"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
 var anonEnumBaseRe = regexp.MustCompile(`\benum[ \t\r\n]*:[ \t\r\n]*([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)`)
@@ -333,7 +335,7 @@ func skipNonCode(src []byte, i int) int {
 		}
 		return len(src)
 	case '#':
-		if atLineStart(src, i) {
+		if helper.AtLineStart(src, i) {
 			j := i
 			for j < len(src) {
 				eol := bytes.IndexByte(src[j:], '\n')
@@ -759,21 +761,6 @@ func matchTypenameCast(src []byte, from int) (int, bool) {
 		return k + 1, true
 	}
 	return 0, false
-}
-
-// atLineStart 判断 i 是否位于逻辑行首（其前仅有空白或位于文件/换行之后）。
-func atLineStart(src []byte, i int) bool {
-	for j := i - 1; j >= 0; j-- {
-		switch src[j] {
-		case '\n':
-			return true
-		case ' ', '\t', '\r':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // skipTypeAtom 解析限定名的一段：标识符 + 可选模板实参，返回段尾下标。

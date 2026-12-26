@@ -15,6 +15,7 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	cppast "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	treeSitterC "github.com/tree-sitter/tree-sitter-c/bindings/go"
@@ -553,7 +554,7 @@ func normalizeShiftCalls(src []byte) []byte {
 			continue
 		}
 		// 预处理指令行（#include/#define…）不参与归一化。
-		if c == '#' && atLineStart(src, i) {
+		if c == '#' && helper.AtLineStart(src, i) {
 			i = skipLine(src, i)
 			continue
 		}
@@ -645,7 +646,7 @@ func normalizeDestructorTemplateArgs(src []byte) []byte {
 			i = skipQuoted(src, i, c)
 			continue
 		}
-		if c == '#' && atLineStart(src, i) {
+		if c == '#' && helper.AtLineStart(src, i) {
 			i = skipLine(src, i)
 			continue
 		}
@@ -756,21 +757,6 @@ func isIdentStart(c byte) bool {
 
 func isIdentPart(c byte) bool {
 	return isIdentStart(c) || (c >= '0' && c <= '9')
-}
-
-// atLineStart 判断 i 是否是行首（仅前面有空白）。
-func atLineStart(src []byte, i int) bool {
-	for j := i - 1; j >= 0; j-- {
-		switch src[j] {
-		case '\n':
-			return true
-		case ' ', '\t':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // isDigitSeparator 判断 i 处的单引号是否是数字分隔符（C++14 `1'000`），

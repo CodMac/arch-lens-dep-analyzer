@@ -3,6 +3,8 @@ package preproc
 import (
 	"bytes"
 	"strings"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
 // stringLiteralKind 判断展开体是否只由一个或多个字符串字面量组成
@@ -1055,7 +1057,7 @@ func scanBraceScopes(src []byte) []braceScope {
 			blankBytes(code, start, i)
 			continue
 		}
-		if c == '#' && atLineStart(src, i) {
+		if c == '#' && helper.AtLineStart(src, i) {
 			start := i
 			for i < len(src) && src[i] != '\n' {
 				if src[i] == '\\' && i+1 < len(src) && src[i+1] == '\n' {

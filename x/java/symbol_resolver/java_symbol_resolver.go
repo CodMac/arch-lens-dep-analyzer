@@ -446,18 +446,9 @@ func (r *SymbolResolver) resolveFromInheritance(gc core.GlobalContext, fc core.F
 // resolveFromInheritanceGuarded 是继承链回溯的实现。
 // 用类型 QN 作为身份，环重入或超过深度预算时停止（避免循环继承无限递归）。
 func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc core.FileContext, elem *model.CodeElement, symbol string, isStatic bool, source *model.CodeElement, guard *resolver.VisitGuard) *model.CodeElement {
-	if elem == nil || elem.Extra == nil {
-		return nil
-	}
-	if !guard.Enter(elem.QualifiedName) {
-		return nil
-	}
-	defer guard.Leave(elem.QualifiedName)
-
-	// 统一读取父类/class.implements/interface(枚举).interfaces；Clean 剥离泛型实参与注解。
-	for _, rawSuper := range helper.InheritanceSupertypes(elem) {
-		if parents := helper.ResolveInheritanceParent(gc, fc, elem, helper.Clean(rawSuper)); len(parents) > 0 {
-			parent := parents[0].Element
+	q := &resolver.InheritedMemberQuery{
+		GC: gc, FC: fc, Symbol: symbol, IsStatic: isStatic,
+		LookupOnParent: func(parent *model.CodeElement) *core.DefinitionEntry {
 			targetQN := r.BuildQualifiedName(parent.QualifiedName, symbol)
 			entry, ok := core.FindByQualifiedNameScoped(gc, fc, targetQN)
 			if !ok || !isValueMember(entry.Element.Kind) {
@@ -468,19 +459,16 @@ func (r *SymbolResolver) resolveFromInheritanceGuarded(gc core.GlobalContext, fc
 					ok = entry != nil
 				}
 			}
-			if ok {
-				if r.checkVisibility(gc, fc, source, entry) {
-					if !isStatic || slices.Contains(entry.Element.Extra.Modifiers, "static") {
-						return entry.Element
-					}
-				}
+			if !ok {
+				return nil
 			}
-			if found := r.resolveFromInheritanceGuarded(gc, fc, parent, symbol, isStatic, source, guard); found != nil {
-				return found
-			}
-		}
+			return entry
+		},
+		Visible: func(_ *model.CodeElement, entry *core.DefinitionEntry) bool {
+			return r.checkVisibility(gc, fc, source, entry)
+		},
 	}
-	return nil
+	return q.FindGuarded(elem, guard)
 }
 
 // isValueMember 判断元素是否属于「值命名空间」（变量/字段/枚举常量）。
@@ -492,35 +480,7 @@ func isValueMember(k model.ElementKind) bool {
 
 // checkVisibility 可见性检查。
 func (r *SymbolResolver) checkVisibility(gc core.GlobalContext, fc core.FileContext, container *model.CodeElement, target *core.DefinitionEntry) bool {
-	if target.Element.Kind == model.Variable {
-		return true
-	}
-
-	containerOuter := helper.GetOutermostClassQN(container.QualifiedName)
-	targetOuter := helper.GetOutermostClassQN(target.Element.QualifiedName)
-	if containerOuter != "" && containerOuter == targetOuter {
-		return true
-	}
-
-	if target.Element.Extra == nil || target.Element.Extra.Modifiers == nil {
-		return false
-	}
-	mods := target.Element.Extra.Modifiers
-	if slices.Contains(mods, "public") {
-		return true
-	}
-
-	targetPkg := helper.GetRealPackage(gc, target.Element)
-	if targetPkg == helper.PackageNameOf(fc) {
-		return true
-	}
-
-	if slices.Contains(mods, "protected") {
-		sourceClass := helper.GetOwnerClassQNScoped(gc, fc, container)
-		return helper.IsSubClassOf(gc, fc, sourceClass, target.ParentQN)
-	}
-
-	return false
+	return resolver.IsMemberVisible(gc, fc, container, target)
 }
 
 // isStaticContext 判定代码位置是否处于静态上下文。

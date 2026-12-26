@@ -122,37 +122,25 @@ func (mr *MemberResolver) resolveFromInheritance(elem *model.CodeElement, symbol
 
 // resolveFromInheritanceGuarded 是字段继承回溯的实现；环重入或超深时停止。
 func (mr *MemberResolver) resolveFromInheritanceGuarded(elem *model.CodeElement, symbol string, isStatic bool, guard *VisitGuard) *model.CodeElement {
-	if elem == nil || elem.Extra == nil {
-		return nil
-	}
-	if !guard.Enter(elem.QualifiedName) {
-		return nil
-	}
-	defer guard.Leave(elem.QualifiedName)
-
-	// 统一的父类型集合（父类 + 两个接口键）；Clean 负责剥离泛型实参与 type-use 注解。
-	for _, rawSuper := range helper.InheritanceSupertypes(elem) {
-		if parents := helper.ResolveInheritanceParent(mr.gc, mr.fc, elem, helper.Clean(rawSuper)); len(parents) > 0 {
-			parent := parents[0].Element
+	q := &InheritedMemberQuery{
+		GC: mr.gc, FC: mr.fc, Symbol: symbol, IsStatic: isStatic,
+		LookupOnParent: func(parent *model.CodeElement) *core.DefinitionEntry {
 			targetQN := mr.gc.BuildQualifiedName(parent.QualifiedName, symbol)
 			entry, ok := core.FindByQualifiedNameScoped(mr.gc, mr.fc, targetQN)
 			if valueEntry := helper.FindMemberByDisplayName(mr.gc, mr.fc, parent.QualifiedName, symbol,
 				model.Field, model.EnumConstant); valueEntry != nil {
 				entry, ok = valueEntry, true
 			}
-			if ok {
-				if mr.checkVisibility(elem, entry) {
-					if !isStatic || slices.Contains(entry.Element.Extra.Modifiers, "static") {
-						return entry.Element
-					}
-				}
+			if !ok {
+				return nil
 			}
-			if found := mr.resolveFromInheritanceGuarded(parent, symbol, isStatic, guard); found != nil {
-				return found
-			}
-		}
+			return entry
+		},
+		Visible: func(current *model.CodeElement, entry *core.DefinitionEntry) bool {
+			return mr.checkVisibility(current, entry)
+		},
 	}
-	return nil
+	return q.FindGuarded(elem, guard)
 }
 
 // isImplicitEnumMethod 判断是否为编译器为枚举生成的隐式方法（values/valueOf）。
@@ -467,37 +455,5 @@ func (mr *MemberResolver) isBoxingMatch(definedType, inferred string) bool {
 
 // checkVisibility 可见性检查（同顶层类 / public / 同包 / protected 子类）。
 func (mr *MemberResolver) checkVisibility(container *model.CodeElement, target *core.DefinitionEntry) bool {
-	// 局部变量/形参无限制。
-	if target.Element.Kind == model.Variable {
-		return true
-	}
-
-	// 同顶层类。
-	containerOuter := helper.GetOutermostClassQN(container.QualifiedName)
-	targetOuter := helper.GetOutermostClassQN(target.Element.QualifiedName)
-	if containerOuter != "" && containerOuter == targetOuter {
-		return true
-	}
-
-	if target.Element.Extra == nil {
-		return false
-	}
-	mods := target.Element.Extra.Modifiers
-	if slices.Contains(mods, "public") {
-		return true
-	}
-
-	// 同包。
-	targetPkg := helper.GetRealPackage(mr.gc, target.Element)
-	if targetPkg == helper.PackageNameOf(mr.fc) {
-		return true
-	}
-
-	// protected 子类。
-	if slices.Contains(mods, "protected") {
-		sourceClass := helper.GetOwnerClassQNScoped(mr.gc, mr.fc, container)
-		return helper.IsSubClassOf(mr.gc, mr.fc, sourceClass, target.ParentQN)
-	}
-
-	return false
+	return IsMemberVisible(mr.gc, mr.fc, container, target)
 }
