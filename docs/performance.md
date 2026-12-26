@@ -78,6 +78,7 @@ L3 File     bytes / lines / code_lines / read / parse / collect / extract / queu
 | `profile/io.go` | `ReadFile` 包装与 IO 计数 |
 | `profile/cpu_*.go` | 跨平台进程 CPU 时间（Windows `GetProcessTimes`，Unix `getrusage`） |
 | `engine/pipeline.go` | 阶段 wall + CPU |
-| `engine/stage.go` | 文件级 parse/collect/extract、prepare/normalize/register、queue wait |
+| `engine/collector_stage.go` | 文件级 parse/collect、prepare/normalize/register、queue wait |
+| `engine/extractor_stage.go` | 文件级 extract 与临时字段清理 |
 | `core/trace.go` | 语言可选 Traced 接口 |
 | `x/cpp/*` | C++ parser/collector/extractor 子步骤埋点 |

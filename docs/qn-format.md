@@ -52,7 +52,7 @@ com.example.base.ScopeTest.test().lambda$1.a
 
 ### 2.2 File（文件）
 
-**格式**：相对项目根的路径，**正斜杠 `/` 分隔**（跨平台一致，由 `engine/stage.go` 的 `normalizeFilePath` 统一 `filepath.ToSlash`）。
+**格式**：相对项目根的路径，**正斜杠 `/` 分隔**（跨平台一致，由 `engine/stage_util.go` 的 `normalizeFilePath` 统一 `filepath.ToSlash`）。
 
 | 场景 | 示例 |
 |---|---|
@@ -224,7 +224,7 @@ Builder 链式 setter 的参数类型同样**剥泛型实参、保留 `[]`/`...`
 
 ### 3.1 Source QN
 
-动作关系的 Source 由 `determinePreciseSource` 向上定位（`java_extractor.go:306`）：
+动作关系的 Source 由 `determinePreciseSource` 向上定位（`x/java/extractor/action_mapper.go` 的 `determinePreciseSource`）：
 
 | 定位到的容器 kind | Source QN 形态 |
 |---|---|
@@ -273,7 +273,7 @@ Builder 链式 setter 的参数类型同样**剥泛型实参、保留 `[]`/`...`
 
 ## 4. 消歧：`$N` 序号后缀
 
-`applyUniqueQN`（`java_collector.go`）负责同容器内同名元素的 QN 消歧：
+`applyUniqueQN`（`x/java/collector/element_recognizer.go`）负责同容器内同名元素的 QN 消歧：
 
 ### 4.1 强制序号（匿名/作用域类元素）
 

@@ -87,7 +87,7 @@ new ArrayList<User>().add(u)
 
 **目标**：从 Head 开始，逐段沿链在全局符号库中查找到目标 `*CodeElement`，同时维护「当前类型」（currType）供下一段解析。
 
-**核心逻辑**（x/java/resolver/chain_resolver.go）：
+**核心逻辑**（x/java/resolver/chain_resolver.go；泛型具体化见 generic_specialization.go，接收者类型解析见 receiver_type.go）：
 
 ```go
 func (cr *ChainResolver) ResolveChain(chain *ExpressionChain) *model.CodeElement {

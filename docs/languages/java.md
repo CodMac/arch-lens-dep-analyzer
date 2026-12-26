@@ -176,9 +176,9 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | 1 | 显式 `super()`/`this()` | 解析为接收者名，Target QN 为 `super`/`this`（外部 Method 符号），不指向具体构造器 |
 | 2 | 重名普通元素 `$N` 消歧 | 同容器重名普通元素（字段/变量/类）追加 `$N` 的规则**代码支持但未被 e2e 基线触发**（属未验证盲区，待补测试） |
 | 3 | 泛型在 QN 中 | 参数类型列表剥离泛型实参只保留原始类型，**保留其后 `[]`/`...`**（`Class<?>[]` → `Class[]`、`Class<?>...` → `Class...`，见 `helper.StripGenericArgs`）；泛型实参经 TYPE_ARG 关系递归提取 |
-| 4 | 文件路径分隔符 | 文件元素 QN/Path 统一为**正斜杠** `/` 相对项目根（`engine/stage.go` 的 `normalizeFilePath` 负责相对化 + `filepath.ToSlash`），跨平台一致；仅 CLI 扫描输入路径可用平台分隔符 |
+| 4 | 文件路径分隔符 | 文件元素 QN/Path 统一为**正斜杠** `/` 相对项目根（`engine/stage_util.go` 的 `normalizeFilePath` 负责相对化 + `filepath.ToSlash`），跨平台一致；仅 CLI 扫描输入路径可用平台分隔符 |
 | 5 | 外部符号兜底 | 未命中源码符号库时由 `SymbolResolver` 兜底：基本类型产 PRIMITIVE 元素；泛型类型变量（单大写字母）/通配符 `?` 不产外部；其余按 import 表升级完整 QN 并分配包归属（无 import 归 `<external>`）。不补 `java.lang.*` 前缀，隐式 java.lang 符号 QN 保留裸名。详见 6.2 |
-| 6 | 模式匹配/sealed 边界 | `instanceof` 与 switch 类型/record 模式变量已建模；`sealed` mods 已记录、`permits` 仅通过 IMPLEMENT 表达（无独立关系）；嵌套 switch 内极端同名模式变量按最近 `switch_rule` 行区间解析。泛型通配符推断仍未覆盖；record 的 `equals/hashCode/toString` 合成**已实现**（`desugar.go:195-230`） |
+| 6 | 模式匹配/sealed 边界 | `instanceof` 与 switch 类型/record 模式变量已建模；`sealed` mods 已记录、`permits` 仅通过 IMPLEMENT 表达（无独立关系）；嵌套 switch 内极端同名模式变量按最近 `switch_rule` 行区间解析。泛型通配符推断仍未覆盖；record 的 `equals/hashCode/toString` 合成**已实现**（`collector/desugar/desugar.go` 的 `DesugarRecordMembers`） |
 | 7 | 注解处理器 | 不执行编译期注解处理器；仅按源码注解文本识别 Lombok 等 |
 | 8 | 构造引用 `Type::new` | 与 `new Type(...)` 同路径消解为真实构造器元素（`OnlyArg::new` → `OnlyArg.OnlyArg(String)`）；tree-sitter 对 `::new` 无 `object`/`name` 字段，由 segmenter 手工取 `::` 前类型节点 |
 | 9 | 接口/注解匿名类实例化 | `new Iface(){}` 只产 CREATE，不产 CALL（接口无构造器，`resolveConstructor` 返回 nil），避免悬空 `Iface.Iface()` |
@@ -188,7 +188,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 
 ### 6.2 外部符号兜底行为（2026-11-05 重评估）
 
-外部符号兜底由 `SymbolResolver`（`java_symbol_resolver.go:63-93` `ResolveType`、`649-702` `generateContextualFallback`）统一处理，行为分四类：
+外部符号兜底由 `SymbolResolver`（`java_symbol_resolver.go` 的 `ResolveType` / `generateContextualFallback`）统一处理，行为分四类：
 
 1. **基本类型** → 产 `PRIMITIVE` 元素（`int`/`long`/`boolean`/…），QN 保留原名。
 2. **泛型类型变量**（单大写字母 `T`/`E`/`S`/`K`/`V`）与**通配符 `?`** → 不产外部元素（非真实类型依赖）。

@@ -56,9 +56,11 @@ type LanguageImpl struct {
 | `Extractor` | `Extract(relPath string, ctx GlobalContext) ([]*model.DependencyRelation, error)` | 提取关系 |
 | `Linker` | `LinkHierarchy(ctx GlobalContext) []*model.DependencyRelation` | 层级拓扑 |
 | `NoiseFilter` | `SetLevel(FilterLevel)` + `IsNoise(rel) bool` | 降噪 |
-| `SymbolResolver` | `BuildQualifiedName` + `IsPrimitive` + `ResolveType` + `ResolveFunc` + `ResolveVar` + `ResolveAction` | 符号解析 |
+| `SymbolResolver` | 内嵌 `SymbolBuilder` + `ResolveType` + `ResolveFunc` + `ResolveVar` + `ResolveAction` | 符号解析 |
 | `SymbolBuilder` | `BuildQualifiedName(parentQN, name) string` + `IsPrimitive(typeName) bool` | QN 构建 |
 
+> `SymbolResolver` 内嵌 `SymbolBuilder`：`BuildQualifiedName` / `IsPrimitive` 只在 `SymbolBuilder` 声明一次，语言实现通常内嵌同一个 `symbol_builder` 实例复用。
+>
 > **上下文分层（2026-11-06 接口化 / 2026-11-09 语言实现下沉）**：`FileContext` / `GlobalContext` 均为**接口**，SPI 签名只使用接口类型。通用索引/锁由 `core.BaseFileContext` / `core.BaseGlobalContext` 提供；**语言专属语义（包/命名空间注册、重载索引 kind、命名空间列表）由 `x/{lang}/context` 实现**，core 不含语言硬编码。详见 [architecture.md](architecture.md) §3.3.1。
 
 ### 3.1 新语言必须提供的上下文
@@ -77,7 +79,7 @@ func (gc *GlobalContext) RegisterFileContext(fc core.FileContext)   // 先注册
 ```
 
 - 语言专属能力用**可选能力接口**表达（`javactx.PackageAwareFileContext` / `cppctx.NamespaceAware`），接口归语言包所有，core 接口不含语言概念。
-- 全局索引（主键/声明-定义替换/重载 kind）由语言包提供 `core.DefinitionIndex` 实现，构造 `BaseGlobalContext` 时注入。
+- 全局索引骨架由 `core.BaseDefinitionIndex` 提供（全量键/主索引/重载索引/短名索引），语言包只需实现 `core.DefinitionIndexPolicy`（主条目优先、声明-定义替换、定义判定、重载 kind）并在构造 `BaseGlobalContext` 时注入。
 - 语言专属导入属性写入 `ImportInfo.Attrs`（key 带语言前缀）。
 - 在 `LanguageImpl.NewGlobalContext` 中挂载工厂；引擎经该字段创建上下文。
 
@@ -229,7 +231,7 @@ type DefinitionIndex interface {
 
 | # | 优先级 | Gap | 说明 |
 |---|---|---|---|
-| G-1 | ~~P0~~ 已修复 | 注册顺序不确定 → 解析结果随机 | Collector 并行调用 `RegisterFileContext`（`engine/stage.go`），`primaryIndex` 先到先得。实测：`a.cpp`/`b.cpp` 各定义 `struct Dup`，`c.cpp` 的 `new Dup()` 连续 6 次命中 `a,b,a,b,a,a`。**修复**：并行收集结果暂存，按相对路径排序后串行注册（回归测试 `engine/determinism_test.go`） |
+| G-1 | ~~P0~~ 已修复 | 注册顺序不确定 → 解析结果随机 | Collector 并行调用 `RegisterFileContext`（`engine/collector_stage.go`），`primaryIndex` 先到先得。实测：`a.cpp`/`b.cpp` 各定义 `struct Dup`，`c.cpp` 的 `new Dup()` 连续 6 次命中 `a,b,a,b,a,a`。**修复**：并行收集结果暂存，按相对路径排序后串行注册（回归测试 `engine/determinism_test.go`） |
 | G-2 | ~~P1~~ 已修复 | 全局查找 Kind 盲 | `FindByQualifiedName` 只按 QN。**修复**：新增 `FindAllByQualifiedName(qn)` 返回同 QN 全部条目（定义优先），调用方按 Kind 挑选；C++ Resolver 的类型/成员/变量查找已改用 |
 | G-3 | ~~P1~~ 已修复 | 无全局短名/按 Kind 索引 | 语言侧只能 `Definitions()` 全量扫描（O(defs)）。**修复**：`DefinitionIndex` 维护 `shortNameIndex`，新增 `FindByShortName(name)`；C++ Resolver 三处全局短名回退已改用它 |
 | G-4 | ~~P2~~ 已修复 | `RegisterFileContext` 非模板方法 | **修复**：新增 `RegisterFileContextWith(fc, before)`，在同一把写锁内先执行语言钩子再登记定义；Java 包注册改走该模板方法 |
