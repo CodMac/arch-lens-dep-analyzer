@@ -27,6 +27,25 @@ func IsScopeContainer(k model.ElementKind) bool {
 // PreciseResolve 根据 symbol 查找符号定义（4 级检索）。
 // v2 中 GlobalContext 内部自加锁，此处不再持锁（避免嵌套锁死锁）。
 func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) []*core.DefinitionEntry {
+	return preciseResolve(gc, fc, symbol, make(map[string][]*core.DefinitionEntry))
+}
+
+// preciseResolve 带记忆化：点分嵌套解析会对同一符号的所有前缀反复求值，
+// 长点分名（几十段）下退化为指数级；memo 将每个符号的求值次数降为一次。
+func preciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string,
+	memo map[string][]*core.DefinitionEntry) []*core.DefinitionEntry {
+	if res, ok := memo[symbol]; ok {
+		return res
+	}
+	// 先占位，防止异常自引用导致的环。
+	memo[symbol] = nil
+	res := preciseResolveUncached(gc, fc, symbol, memo)
+	memo[symbol] = res
+	return res
+}
+
+func preciseResolveUncached(gc core.GlobalContext, fc core.FileContext, symbol string,
+	memo map[string][]*core.DefinitionEntry) []*core.DefinitionEntry {
 	// 短符号，文件内查找
 	if defs, ok := fc.FindByShortName(symbol); ok {
 		return defs
@@ -86,7 +105,7 @@ func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) [
 	// import 键是外层短名（CodecConfigurer），整串查 import 必然 miss；
 	// 拆外层逐级解析：先按标准检索解析外层，再在解析 QN 下拼后缀查全局定义。
 	if strings.Contains(symbol, ".") && isDottedIdentifierName(symbol) {
-		if def := resolveDottedNested(gc, fc, symbol); def != nil {
+		if def := resolveDottedNested(gc, fc, symbol, memo); def != nil {
 			return []*core.DefinitionEntry{def}
 		}
 	}
@@ -100,6 +119,23 @@ func PreciseResolve(gc core.GlobalContext, fc core.FileContext, symbol string) [
 // 或字段名与类型名同为 JApiCmpXmlRoot）。此时不得返回该非类型，须继续按
 // import / 同包 / 通配符 / 全局 QN 检索真正的类型。
 func PreciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol string) []*core.DefinitionEntry {
+	return preciseResolveType(gc, fc, symbol, make(map[string][]*core.DefinitionEntry))
+}
+
+// preciseResolveType 带记忆化，避免长点分名在嵌套前缀解析上指数级递归。
+func preciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol string,
+	memo map[string][]*core.DefinitionEntry) []*core.DefinitionEntry {
+	if res, ok := memo[symbol]; ok {
+		return res
+	}
+	memo[symbol] = nil
+	res := preciseResolveTypeUncached(gc, fc, symbol, memo)
+	memo[symbol] = res
+	return res
+}
+
+func preciseResolveTypeUncached(gc core.GlobalContext, fc core.FileContext, symbol string,
+	memo map[string][]*core.DefinitionEntry) []*core.DefinitionEntry {
 	// 短符号，文件内查找（仅类型）。
 	if defs, ok := fc.FindByShortName(symbol); ok {
 		if only := filterTypeDefs(defs); len(only) > 0 {
@@ -149,7 +185,7 @@ func PreciseResolveType(gc core.GlobalContext, fc core.FileContext, symbol strin
 
 	// 点分嵌套类型名。
 	if strings.Contains(symbol, ".") && isDottedIdentifierName(symbol) {
-		if def := resolveDottedNestedType(gc, fc, symbol); def != nil {
+		if def := resolveDottedNestedType(gc, fc, symbol, memo); def != nil {
 			return []*core.DefinitionEntry{def}
 		}
 	}
@@ -169,14 +205,15 @@ func filterTypeDefs(defs []*core.DefinitionEntry) []*core.DefinitionEntry {
 }
 
 // resolveDottedNestedType 与 resolveDottedNested 一致，但外层与结果都必须是类型。
-func resolveDottedNestedType(gc core.GlobalContext, fc core.FileContext, symbol string) *core.DefinitionEntry {
+func resolveDottedNestedType(gc core.GlobalContext, fc core.FileContext, symbol string,
+	memo map[string][]*core.DefinitionEntry) *core.DefinitionEntry {
 	for i := len(symbol) - 1; i > 0; i-- {
 		if symbol[i] != '.' {
 			continue
 		}
 		outer := symbol[:i]
 		suffix := symbol[i+1:]
-		outerDefs := PreciseResolveType(gc, fc, outer)
+		outerDefs := preciseResolveType(gc, fc, outer, memo)
 		if len(outerDefs) == 0 {
 			continue
 		}
