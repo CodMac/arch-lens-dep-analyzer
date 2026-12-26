@@ -464,6 +464,7 @@
 {"QN":"Holder","Kind":"STRUCT","Path":"collector/cpp/lambda/lam.cpp","IsSource":true}
 {"QN":"Holder","Kind":"STRUCT","Path":"collector/cpp/template/tpl.cpp","IsSource":true}
 {"QN":"Holder","Kind":"STRUCT","Path":"collector/cpp/variable/var.cpp","IsSource":true}
+{"QN":"Holder","Kind":"STRUCT","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
 {"QN":"Holder","Kind":"STRUCT","Path":"resolver/cpp/chain.cpp","IsSource":true}
 {"QN":"Holder::Holder(T*)","Kind":"METHOD_DECL","Path":"collector/cpp/variable/var.cpp","IsSource":true}
 {"QN":"Holder::fn_field","Kind":"FIELD","Path":"collector/cpp/lambda/lam.cpp","IsSource":true}
@@ -474,6 +475,8 @@
 {"QN":"Holder::lambda$1::x","Kind":"VARIABLE","Path":"collector/cpp/lambda/lam.cpp","IsSource":true}
 {"QN":"Holder::tag","Kind":"FIELD","Path":"resolver/cpp/chain.cpp","IsSource":true}
 {"QN":"Holder::v","Kind":"FIELD","Path":"binder/cpp/alias_scope/nested.cpp","IsSource":true}
+{"QN":"Holder::value() const","Kind":"METHOD","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"Holder::value_long() const","Kind":"METHOD","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
 {"QN":"Hook","Kind":"STRUCT","Path":"resolver/cpp/boundary/boundary.cpp","IsSource":true}
 {"QN":"Hook::fn","Kind":"FIELD","Path":"resolver/cpp/boundary/boundary.cpp","IsSource":true}
 {"QN":"Hook::fn(int)","Kind":"METHOD","Path":"resolver/cpp/boundary/boundary.cpp","IsSource":true}
@@ -785,6 +788,7 @@
 {"QN":"ProtDerived::q","Kind":"FIELD","Path":"collector/cpp/inherit/inh.cpp","IsSource":true}
 {"QN":"Q","Kind":"STRUCT","Path":"preproc/macro_leading_attrs/input.cpp","IsSource":true}
 {"QN":"Q::~Q()","Kind":"METHOD_DECL","Path":"preproc/macro_leading_attrs/input.cpp","IsSource":true}
+{"QN":"QUALIFIER_ORDER_A_HPP","Kind":"MACRO","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
 {"QN":"Qt_","Kind":"NAMESPACE","Path":"collector/cpp/nested_inline_namespace/main.cpp","IsSource":true}
 {"QN":"Qt_::A","Kind":"NAMESPACE","Path":"collector/cpp/nested_inline_namespace/main.cpp","IsSource":true}
 {"QN":"Qt_::A::B","Kind":"NAMESPACE","Path":"collector/cpp/nested_inline_namespace/main.cpp","IsSource":true}
@@ -2195,6 +2199,7 @@
 {"QN":"extractor/extractor_cpp_parenthesized_macro_call_use/pm.cpp","Kind":"FILE","Path":"extractor/extractor_cpp_parenthesized_macro_call_use/pm.cpp","IsSource":true}
 {"QN":"extractor/extractor_cpp_type_arg_non_type_target/tk.cpp","Kind":"FILE","Path":"extractor/extractor_cpp_type_arg_non_type_target/tk.cpp","IsSource":true}
 {"QN":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Kind":"FILE","Path":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","IsSource":true}
+{"QN":"extractor/return_type_specifier/input.cpp","Kind":"FILE","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
 {"QN":"f","Kind":"VARIABLE","Path":"preproc/normalize_syntax_keywords_predefined_preserves_length_and_newlines/input.cpp","IsSource":true}
 {"QN":"f","Kind":"VARIABLE","Path":"preproc/normalize_syntax_keywords_predefined_skip_literal_and_comment/input.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"collector/cpp/builtin_type_expr/use.cpp","IsSource":true}
@@ -2739,6 +2744,8 @@
 {"QN":"linker/cpp/impl_nested_include/app/sub/win.cpp","Kind":"FILE","Path":"linker/cpp/impl_nested_include/app/sub/win.cpp","IsSource":true}
 {"QN":"linker/cpp/impl_nested_include/other/helper.cpp","Kind":"FILE","Path":"linker/cpp/impl_nested_include/other/helper.cpp","IsSource":true}
 {"QN":"linker/cpp/impl_nested_include/other/helper.h","Kind":"FILE","Path":"linker/cpp/impl_nested_include/other/helper.h","IsSource":true}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Kind":"FILE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Kind":"FILE","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
 {"QN":"linker/cpp/impl_sibling_headers/use.cc","Kind":"FILE","Path":"linker/cpp/impl_sibling_headers/use.cc","IsSource":true}
 {"QN":"linker/cpp/impl_sig_determinism/def.cc","Kind":"FILE","Path":"linker/cpp/impl_sig_determinism/def.cc","IsSource":true}
 {"QN":"linker/cpp/impl_signature/sig.cpp","Kind":"FILE","Path":"linker/cpp/impl_signature/sig.cpp","IsSource":true}
@@ -3396,6 +3403,33 @@
 {"QN":"qi","Kind":"NAMESPACE","Path":"collector/cpp/class/cls.cpp","IsSource":true}
 {"QN":"qi::E","Kind":"ENUM","Path":"collector/cpp/class/cls.cpp","IsSource":true}
 {"QN":"qi::E::V","Kind":"ENUM_CONSTANT","Path":"collector/cpp/class/cls.cpp","IsSource":true}
+{"QN":"qo","Kind":"NAMESPACE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo","Kind":"NAMESPACE","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::S","Kind":"STRUCT","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::S::m(const int*) const","Kind":"METHOD","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::S::m(const int*) const","Kind":"METHOD_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::S::m(const int*) const::p","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::east_const(const unsigned)","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::east_const(const unsigned)","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::east_const(const unsigned)::v","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::g_global","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::g_global","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::multi(const volatile unsigned)","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::multi(const volatile unsigned)","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::multi(const volatile unsigned)::v","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::ptr_east(const char*)","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::ptr_east(const char*)","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::ptr_east(const char*)::p","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::ret_ptr()","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::ret_ptr()","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::spec_order(unsigned long)","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::spec_order(unsigned long)","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::spec_order(unsigned long)::v","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::spec_ret()","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::spec_ret()","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::spec_short(unsigned short)","Kind":"FUNCTION","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
+{"QN":"qo::spec_short(unsigned short)","Kind":"FUNCTION_DECL","Path":"linker/cpp/impl_qualifier_order/a.hpp","IsSource":true}
+{"QN":"qo::spec_short(unsigned short)::v","Kind":"VARIABLE","Path":"linker/cpp/impl_qualifier_order/a.cpp","IsSource":true}
 {"QN":"qs","Kind":"NAMESPACE","Path":"resolver/cpp/qual_shadow/qual_shadow.cpp","IsSource":true}
 {"QN":"qs::use_qualified(int,int)","Kind":"FUNCTION","Path":"resolver/cpp/qual_shadow/qual_shadow.cpp","IsSource":true}
 {"QN":"qs::use_qualified(int,int)::a","Kind":"VARIABLE","Path":"resolver/cpp/qual_shadow/qual_shadow.cpp","IsSource":true}
@@ -3515,7 +3549,16 @@
 {"QN":"ret::makeSvc()","Kind":"FUNCTION_DECL","Path":"resolver/cpp/ret_external/ret.cpp","IsSource":true}
 {"QN":"ret::useExternalChain()","Kind":"FUNCTION","Path":"resolver/cpp/ret_external/ret.cpp","IsSource":true}
 {"QN":"ret::useSourceChain()","Kind":"FUNCTION","Path":"resolver/cpp/ret_external/ret.cpp","IsSource":true}
+{"QN":"ret_constexpr_prefix()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_inline_constexpr_prefix()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_long_trail()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
 {"QN":"ret_of","Kind":"MACRO","Path":"preproc/macro_type_macros/input.cpp","IsSource":true}
+{"QN":"ret_short_trail()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_signed_trail()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_static_inline()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_ull_trail()","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_unsigned_trail(const char)","Kind":"FUNCTION","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
+{"QN":"ret_unsigned_trail(const char)::c","Kind":"VARIABLE","Path":"extractor/return_type_specifier/input.cpp","IsSource":true}
 {"QN":"rf","Kind":"NAMESPACE","Path":"resolver/cpp/range_for_auto/a.cpp","IsSource":true}
 {"QN":"rf::Item","Kind":"STRUCT","Path":"resolver/cpp/range_for_auto/a.cpp","IsSource":true}
 {"QN":"rf::Item::content","Kind":"FIELD","Path":"resolver/cpp/range_for_auto/a.cpp","IsSource":true}
@@ -4408,6 +4451,8 @@
 {"QN":"Holder","Type":"CONTAIN","Path":"collector/cpp/lambda/lam.cpp","Source":"Holder","Target":"Holder::lambda$1","Mores":"null","IsSource":false}
 {"QN":"Holder","Type":"CONTAIN","Path":"collector/cpp/template/tpl.cpp","Source":"Holder","Target":"Holder::inner","Mores":"null","IsSource":false}
 {"QN":"Holder","Type":"CONTAIN","Path":"collector/cpp/variable/var.cpp","Source":"Holder","Target":"Holder::Holder(T*)","Mores":"null","IsSource":false}
+{"QN":"Holder","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"Holder","Target":"Holder::value() const","Mores":"null","IsSource":false}
+{"QN":"Holder","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"Holder","Target":"Holder::value_long() const","Mores":"null","IsSource":false}
 {"QN":"Holder","Type":"CONTAIN","Path":"resolver/cpp/chain.cpp","Source":"Holder","Target":"Holder::l1","Mores":"null","IsSource":false}
 {"QN":"Holder","Type":"CONTAIN","Path":"resolver/cpp/chain.cpp","Source":"Holder","Target":"Holder::tag","Mores":"null","IsSource":false}
 {"QN":"Holder::inner","Type":"TYPE_ARG","Path":"collector/cpp/template/tpl.cpp","Source":"Holder::inner","Target":"Box","Mores":"{\"cpp.rel.raw_text\":\"Box\\u003cint\\u003e\"}","IsSource":false}
@@ -7400,6 +7445,15 @@
 {"QN":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Type":"CONTAIN","Path":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Source":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Target":"EASTL_MOVE","Mores":"null","IsSource":false}
 {"QN":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Type":"CONTAIN","Path":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Source":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Target":"T","Mores":"null","IsSource":false}
 {"QN":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Type":"CONTAIN","Path":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Source":"extractor/extractor_cpp_vexing_init_macro_use/vexmacro.cpp","Target":"f(void*)","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"Holder","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_constexpr_prefix()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_inline_constexpr_prefix()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_long_trail()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_short_trail()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_signed_trail()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_static_inline()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_ull_trail()","Mores":"null","IsSource":false}
+{"QN":"extractor/return_type_specifier/input.cpp","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"extractor/return_type_specifier/input.cpp","Target":"ret_unsigned_trail(const char)","Mores":"null","IsSource":false}
 {"QN":"f()","Type":"ASSIGN","Path":"collector/cpp/builtin_type_expr/use.cpp","Source":"f()","Target":"f()::a","Location":"collector/cpp/builtin_type_expr/use.cpp:4","Mores":"{\"cpp.rel.assign.is_initializer\":true,\"cpp.rel.ast_kind\":\"init_declarator\",\"cpp.rel.raw_text\":\"a\"}","IsSource":false}
 {"QN":"f()","Type":"ASSIGN","Path":"collector/cpp/builtin_type_expr/use.cpp","Source":"f()","Target":"f()::b","Location":"collector/cpp/builtin_type_expr/use.cpp:5","Mores":"{\"cpp.rel.assign.is_initializer\":true,\"cpp.rel.ast_kind\":\"init_declarator\",\"cpp.rel.raw_text\":\"b\"}","IsSource":false}
 {"QN":"f()","Type":"CONTAIN","Path":"collector/cpp/builtin_type_expr/use.cpp","Source":"f()","Target":"f()::a","Mores":"null","IsSource":false}
@@ -8148,6 +8202,28 @@
 {"QN":"linker/cpp/impl_nested_include/other/helper.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_nested_include/other/helper.cpp","Source":"linker/cpp/impl_nested_include/other/helper.cpp","Target":"Helper::go()","Mores":"null","IsSource":false}
 {"QN":"linker/cpp/impl_nested_include/other/helper.cpp","Type":"IMPORT","Path":"linker/cpp/impl_nested_include/other/helper.cpp","Source":"linker/cpp/impl_nested_include/other/helper.cpp","Target":"helper.h","Location":"linker/cpp/impl_nested_include/other/helper.cpp:1","Mores":"{\"cpp.rel.include.is_system\":true,\"cpp.rel.raw_text\":\"helper.h\"}","IsSource":false}
 {"QN":"linker/cpp/impl_nested_include/other/helper.h","Type":"CONTAIN","Path":"linker/cpp/impl_nested_include/other/helper.h","Source":"linker/cpp/impl_nested_include/other/helper.h","Target":"Helper","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::S::m(const int*) const","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::east_const(const unsigned)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::g_global","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::multi(const volatile unsigned)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::ptr_east(const char*)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::ret_ptr()","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::spec_order(unsigned long)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::spec_ret()","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"qo::spec_short(unsigned short)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.cpp","Type":"IMPORT","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"linker/cpp/impl_qualifier_order/a.cpp","Target":"linker/cpp/impl_qualifier_order/a.hpp","Location":"linker/cpp/impl_qualifier_order/a.cpp:1","Mores":"{\"cpp.rel.include.is_system\":false,\"cpp.rel.raw_text\":\"a.hpp\"}","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"QUALIFIER_ORDER_A_HPP","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::S","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::east_const(const unsigned)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::g_global","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::multi(const volatile unsigned)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::ptr_east(const char*)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::ret_ptr()","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::spec_order(unsigned long)","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::spec_ret()","Mores":"null","IsSource":false}
+{"QN":"linker/cpp/impl_qualifier_order/a.hpp","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"linker/cpp/impl_qualifier_order/a.hpp","Target":"qo::spec_short(unsigned short)","Mores":"null","IsSource":false}
 {"QN":"linker/cpp/impl_sibling_headers/use.cc","Type":"CONTAIN","Path":"linker/cpp/impl_sibling_headers/use.cc","Source":"linker/cpp/impl_sibling_headers/use.cc","Target":"use_svc()","Mores":"null","IsSource":false}
 {"QN":"linker/cpp/impl_sibling_headers/use.cc","Type":"IMPORT","Path":"linker/cpp/impl_sibling_headers/use.cc","Source":"linker/cpp/impl_sibling_headers/use.cc","Target":"facade.hh","Location":"linker/cpp/impl_sibling_headers/use.cc:1","Mores":"{\"cpp.rel.include.is_system\":false,\"cpp.rel.raw_text\":\"facade.hh\"}","IsSource":false}
 {"QN":"linker/cpp/impl_sig_determinism/def.cc","Type":"CONTAIN","Path":"linker/cpp/impl_sig_determinism/def.cc","Source":"linker/cpp/impl_sig_determinism/def.cc","Target":"sd","Mores":"null","IsSource":false}
@@ -9303,6 +9379,47 @@
 {"QN":"qi","Type":"CONTAIN","Path":"collector/cpp/class/cls.cpp","Source":"qi","Target":"collector/cpp/class/cls.cpp","Mores":"null","IsSource":false}
 {"QN":"qi","Type":"CONTAIN","Path":"collector/cpp/class/cls.cpp","Source":"qi","Target":"qi::E","Mores":"null","IsSource":false}
 {"QN":"qi::E","Type":"CONTAIN","Path":"collector/cpp/class/cls.cpp","Source":"qi::E","Target":"qi::E::V","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"linker/cpp/impl_qualifier_order/a.cpp","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::east_const(const unsigned)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::g_global","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::multi(const volatile unsigned)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::ptr_east(const char*)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::ret_ptr()","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::spec_order(unsigned long)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::spec_ret()","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo","Target":"qo::spec_short(unsigned short)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"linker/cpp/impl_qualifier_order/a.hpp","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::S","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::east_const(const unsigned)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::g_global","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::multi(const volatile unsigned)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::ptr_east(const char*)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::ret_ptr()","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::spec_order(unsigned long)","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::spec_ret()","Mores":"null","IsSource":false}
+{"QN":"qo","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo","Target":"qo::spec_short(unsigned short)","Mores":"null","IsSource":false}
+{"QN":"qo::S","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.hpp","Source":"qo::S","Target":"qo::S::m(const int*) const","Mores":"null","IsSource":false}
+{"QN":"qo::S::m(const int*) const","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::S::m(const int*) const","Target":"qo::S::m(const int*) const::p","Mores":"null","IsSource":false}
+{"QN":"qo::S::m(const int*) const","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::S::m(const int*) const","Target":"qo::S::m(const int*) const","Location":"linker/cpp/impl_qualifier_order/a.cpp:13","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::S::m(const int*) const\"}","IsSource":false}
+{"QN":"qo::S::m(const int*) const","Type":"USE","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::S::m(const int*) const","Target":"qo::S::m(const int*) const::p","Location":"linker/cpp/impl_qualifier_order/a.cpp:13","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"p\"}","IsSource":false}
+{"QN":"qo::east_const(const unsigned)","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::east_const(const unsigned)","Target":"qo::east_const(const unsigned)::v","Mores":"null","IsSource":false}
+{"QN":"qo::east_const(const unsigned)","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::east_const(const unsigned)","Target":"qo::east_const(const unsigned)","Location":"linker/cpp/impl_qualifier_order/a.cpp:6","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::east_const(const unsigned int)\"}","IsSource":false}
+{"QN":"qo::east_const(const unsigned)","Type":"USE","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::east_const(const unsigned)","Target":"qo::east_const(const unsigned)::v","Location":"linker/cpp/impl_qualifier_order/a.cpp:6","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"v\"}","IsSource":false}
+{"QN":"qo::g_global","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::g_global","Target":"qo::g_global","Location":"linker/cpp/impl_qualifier_order/a.cpp:14","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::g_global|unsigned int\"}","IsSource":false}
+{"QN":"qo::multi(const volatile unsigned)","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::multi(const volatile unsigned)","Target":"qo::multi(const volatile unsigned)::v","Mores":"null","IsSource":false}
+{"QN":"qo::multi(const volatile unsigned)","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::multi(const volatile unsigned)","Target":"qo::multi(const volatile unsigned)","Location":"linker/cpp/impl_qualifier_order/a.cpp:7","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::multi(const unsigned int volatile)\"}","IsSource":false}
+{"QN":"qo::multi(const volatile unsigned)","Type":"USE","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::multi(const volatile unsigned)","Target":"qo::multi(const volatile unsigned)::v","Location":"linker/cpp/impl_qualifier_order/a.cpp:7","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"v\"}","IsSource":false}
+{"QN":"qo::ptr_east(const char*)","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::ptr_east(const char*)","Target":"qo::ptr_east(const char*)::p","Mores":"null","IsSource":false}
+{"QN":"qo::ptr_east(const char*)","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::ptr_east(const char*)","Target":"qo::ptr_east(const char*)","Location":"linker/cpp/impl_qualifier_order/a.cpp:8","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::ptr_east(const char*)\"}","IsSource":false}
+{"QN":"qo::ptr_east(const char*)","Type":"USE","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::ptr_east(const char*)","Target":"qo::ptr_east(const char*)::p","Location":"linker/cpp/impl_qualifier_order/a.cpp:8","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"p\"}","IsSource":false}
+{"QN":"qo::ret_ptr()","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::ret_ptr()","Target":"qo::ret_ptr()","Location":"linker/cpp/impl_qualifier_order/a.cpp:9","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::ret_ptr()\"}","IsSource":false}
+{"QN":"qo::spec_order(unsigned long)","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_order(unsigned long)","Target":"qo::spec_order(unsigned long)::v","Mores":"null","IsSource":false}
+{"QN":"qo::spec_order(unsigned long)","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_order(unsigned long)","Target":"qo::spec_order(unsigned long)","Location":"linker/cpp/impl_qualifier_order/a.cpp:10","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::spec_order(unsigned long)\"}","IsSource":false}
+{"QN":"qo::spec_order(unsigned long)","Type":"USE","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_order(unsigned long)","Target":"qo::spec_order(unsigned long)::v","Location":"linker/cpp/impl_qualifier_order/a.cpp:10","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"v\"}","IsSource":false}
+{"QN":"qo::spec_ret()","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_ret()","Target":"qo::spec_ret()","Location":"linker/cpp/impl_qualifier_order/a.cpp:12","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::spec_ret()\"}","IsSource":false}
+{"QN":"qo::spec_short(unsigned short)","Type":"CONTAIN","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_short(unsigned short)","Target":"qo::spec_short(unsigned short)::v","Mores":"null","IsSource":false}
+{"QN":"qo::spec_short(unsigned short)","Type":"IMPL_LINK","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_short(unsigned short)","Target":"qo::spec_short(unsigned short)","Location":"linker/cpp/impl_qualifier_order/a.cpp:11","Mores":"{\"cpp.rel.impl_link.signature\":\"qo::spec_short(unsigned short)\"}","IsSource":false}
+{"QN":"qo::spec_short(unsigned short)","Type":"USE","Path":"linker/cpp/impl_qualifier_order/a.cpp","Source":"qo::spec_short(unsigned short)","Target":"qo::spec_short(unsigned short)::v","Location":"linker/cpp/impl_qualifier_order/a.cpp:11","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"v\"}","IsSource":false}
 {"QN":"qs","Type":"CONTAIN","Path":"resolver/cpp/qual_shadow/qual_shadow.cpp","Source":"qs","Target":"qs::use_qualified(int,int)","Mores":"null","IsSource":false}
 {"QN":"qs","Type":"CONTAIN","Path":"resolver/cpp/qual_shadow/qual_shadow.cpp","Source":"qs","Target":"resolver/cpp/qual_shadow/qual_shadow.cpp","Mores":"null","IsSource":false}
 {"QN":"qs::use_qualified(int,int)","Type":"ASSIGN","Path":"resolver/cpp/qual_shadow/qual_shadow.cpp","Source":"qs::use_qualified(int,int)","Target":"qs::use_qualified(int,int)::a","Location":"resolver/cpp/qual_shadow/qual_shadow.cpp:7","Mores":"{\"cpp.rel.assign.is_initializer\":true,\"cpp.rel.ast_kind\":\"init_declarator\",\"cpp.rel.raw_text\":\"a\"}","IsSource":false}
@@ -9841,6 +9958,7 @@
 {"QN":"ret::useExternalChain()","Type":"CALL","Path":"resolver/cpp/ret_external/ret.cpp","Source":"ret::useExternalChain()","Target":"ret::makeName()","Location":"resolver/cpp/ret_external/ret.cpp:10","Mores":"{\"cpp.rel.ast_kind\":\"call_expression\",\"cpp.rel.raw_text\":\"makeName\"}","IsSource":false}
 {"QN":"ret::useSourceChain()","Type":"CALL","Path":"resolver/cpp/ret_external/ret.cpp","Source":"ret::useSourceChain()","Target":"ret::Svc::run() const","Location":"resolver/cpp/ret_external/ret.cpp:21","Mores":"{\"cpp.rel.ast_kind\":\"call_expression\",\"cpp.rel.raw_text\":\"makeSvc().run\"}","IsSource":false}
 {"QN":"ret::useSourceChain()","Type":"CALL","Path":"resolver/cpp/ret_external/ret.cpp","Source":"ret::useSourceChain()","Target":"ret::makeSvc()","Location":"resolver/cpp/ret_external/ret.cpp:21","Mores":"{\"cpp.rel.ast_kind\":\"call_expression\",\"cpp.rel.raw_text\":\"makeSvc\"}","IsSource":false}
+{"QN":"ret_unsigned_trail(const char)","Type":"CONTAIN","Path":"extractor/return_type_specifier/input.cpp","Source":"ret_unsigned_trail(const char)","Target":"ret_unsigned_trail(const char)::c","Mores":"null","IsSource":false}
 {"QN":"rf","Type":"CONTAIN","Path":"resolver/cpp/range_for_auto/a.cpp","Source":"rf","Target":"resolver/cpp/range_for_auto/a.cpp","Mores":"null","IsSource":false}
 {"QN":"rf","Type":"CONTAIN","Path":"resolver/cpp/range_for_auto/a.cpp","Source":"rf","Target":"rf::Item","Mores":"null","IsSource":false}
 {"QN":"rf","Type":"CONTAIN","Path":"resolver/cpp/range_for_auto/a.cpp","Source":"rf","Target":"rf::use(const std::vector\u0026)","Mores":"null","IsSource":false}
