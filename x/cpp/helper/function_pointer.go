@@ -1,6 +1,10 @@
 package helper
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/scan"
+)
 
 // IsFunctionPointerDeclType 判断完整声明类型是否为函数指针形态。
 // 覆盖 `void (*)(int)`、带调用约定的 `void (CJSON_CDECL *)(size_t)`、
@@ -188,7 +192,7 @@ func stripFunctionPointerParamName(p string) string {
 }
 
 func isIdentChar(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return scan.IsIdentChar(c)
 }
 
 // splitTopLevelParams 按顶层逗号切分参数列表（忽略括号/尖括号内的逗号）。

@@ -1,6 +1,9 @@
 package cpp
 
-import "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
+import (
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/scan"
+)
 
 // 本文件消除 tree-sitter-cpp 的一类结构性误解析：
 //
@@ -223,10 +226,7 @@ func readWord(src []byte, p int) string {
 
 // lineEnd 返回 p 所在行的行尾位置（不含 '\n'）。
 func lineEnd(src []byte, p int) int {
-	for p < len(src) && src[p] != '\n' {
-		p++
-	}
-	return p
+	return scan.LineEnd(src, p, false)
 }
 
 // nextLineStart 返回 p 所在行之后的行首位置。

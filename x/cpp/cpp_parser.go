@@ -17,6 +17,7 @@ import (
 	cppast "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/scan"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	treeSitterC "github.com/tree-sitter/tree-sitter-c/bindings/go"
 	treeSitterCpp "github.com/tree-sitter/tree-sitter-cpp/bindings/go"
@@ -793,19 +794,9 @@ func skipBlockComment(src []byte, i int) int {
 }
 
 // skipQuoted 跳过字符串/字符字面量（含转义），返回结束引号之后的位置。
+// 解析器不因换行截断；宏展开体按行的口径见 preproc。
 func skipQuoted(src []byte, i int, quote byte) int {
-	i++
-	for i < len(src) {
-		if src[i] == '\\' && i+1 < len(src) {
-			i += 2
-			continue
-		}
-		if src[i] == quote {
-			return i + 1
-		}
-		i++
-	}
-	return len(src)
+	return scan.SkipQuoted(src, i, quote, false)
 }
 
 // matchParen 从 '(' 起匹配到对应的 ')'，跳过字符串/字符/注释；返回 ')' 下标。

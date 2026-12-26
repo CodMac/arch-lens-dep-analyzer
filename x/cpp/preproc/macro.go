@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/scan"
 )
 
 // 类型注解宏：位于 class/struct/enum/union 关键字与类型名之间（或类型名之后），
@@ -231,23 +232,9 @@ func blankMacroComments(out, src []byte, start int) int {
 }
 
 // skipQuoted 跳过从 i 起的字符串/字符字面量（含转义），返回字面量之后的下标。
+// 宏展开体按行处理，遇未闭合的换行即返回换行下标。
 func skipQuoted(src []byte, i int) int {
-	quote := src[i]
-	i++
-	for i < len(src) {
-		if src[i] == '\\' {
-			i += 2
-			continue
-		}
-		if src[i] == quote {
-			return i + 1
-		}
-		if src[i] == '\n' {
-			return i
-		}
-		i++
-	}
-	return i
+	return scan.SkipQuoted(src, i, src[i], true)
 }
 
 // NormalizeMacros 仅做类型注解宏归一化（不投影条件分支），返回等长新切片。
@@ -303,13 +290,7 @@ func typeKeywordLine(line []byte) bool {
 
 // lineEnd 返回从 pos 开始的那一行结束后的位置（含换行符）。
 func lineEnd(src []byte, pos int) int {
-	if pos >= len(src) {
-		return len(src)
-	}
-	if e := bytes.IndexByte(src[pos:], '\n'); e >= 0 {
-		return pos + e + 1
-	}
-	return len(src)
+	return scan.LineEnd(src, pos, true)
 }
 
 // replaceTypeMacroLines 逐行扫描 src，仅对行首为类型关键字的候选行运行锚定正则 re，

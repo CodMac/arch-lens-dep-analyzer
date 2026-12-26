@@ -3,6 +3,8 @@ package preproc
 import (
 	"bytes"
 	"strings"
+
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/scan"
 )
 
 func firstNonSpace(line []byte) int {
@@ -300,7 +302,7 @@ func isVisibilityMacro(s string) bool {
 }
 
 func isIdentChar(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return scan.IsIdentChar(c)
 }
 
 // isIdentStartByte 判断 c 能否作为标识符首字符。
