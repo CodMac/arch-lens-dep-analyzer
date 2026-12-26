@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、**统一口径**、**能力边界总表**与**路标规划**。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5628 行 = 2053 元素 + 3575 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；行数/元素/关系计数以该快照为准）锚定。
 >
 > 本文档是后续优化的**基线与方向参考**：§7.1 固定语义口径，§7.2 是唯一的 Gap 清单（按影响排优先级），§7.3 是路标。修改实现后须同步本文件与 golden。
 
@@ -435,7 +435,7 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 
 表达式位置的依赖类型初始化（`typename X<...>(...)`、`typename X::Y{...}`）由 `normalizeTypenameFunctionalCast` 在整缓冲区上统一处理并置空 `typename`：tree-sitter-cpp 不接受 `typename` 出现在函数实参/初始化器位置，跨行形态（`priv(other, typename conjunction<...>())`）会把**整个调用表达式**判成 ERROR，使该函数体内全部 CALL/USE 静默丢失。匹配要求 `typename` 后是「限定名（每段可带模板实参，支持 `::template`，允许前导 `::`）紧跟 `(` 或 `{`」，并跳过注释、字符串与预处理指令行；声明/基类/`using`/返回类型/模板形参中的 `typename` 原样保留。该规则取代原先逐行、只识别单行 `{`/`(` 的处理，单行与跨行形态口径一致。
 
-实现上按「对象 + 规则」组织（`x/cpp/preproc/`）：`Catalog`（catalog.go）统一回答宏名/种类与展开体角色（`MacroRole` 位掩码：属性/类型/声明/守卫/控制流/拼接/默认值），规则只按「位置 + 角色」决策；`Document`（document.go）持有只读 `src` 与等长 `out`，所有写入经 `Blank/Rewrite`；`normalizePipeline`（macro.go）登记顶层阶段顺序；行内规则以 `lineNormalizers` 注册表（rules_line.go）按顺序执行，文件级规则为 `fileNormalizers`（按规则族拆在 rules_attr.go / rules_decl.go / rules_testmacro.go，共享词法辅助在 rules_file.go）；词法/括号辅助在 scanner.go，非宏语言形态在 syntax_fixups.go。`Document.Claim` 记录 token 归属，表达规则优先级：高优先级规则改写后，低优先级规则跳过同一 token（例如守卫宏改写为 `if` 后，声明类型宏规则不再把其条件实参当类型宏实参置空；守卫宏自身是否继续整段置空由 `blankLeadingMacros` 按展开体形态一次决定）；文件级规则同样需让出守卫宏等由行级改写的 token。行首三条互斥规则（限定符返回类型宏 → 守卫宏 → 独立语句宏）已合并为 `blankLeadingMacros`，一次读取首 token 后按优先级分派，避免重复扫描与顺序覆写。新增宏形态时优先扩角色或在注册表登记规则，避免在多个 pass 里追加位置守卫。
+实现上按「对象 + 规则」组织（`x/cpp/preproc/`）：`Catalog`（catalog.go）统一回答宏名/种类与展开体角色（`MacroRole` 位掩码：属性/类型/声明/守卫/控制流/拼接/默认值），规则只按「位置 + 角色」决策；`Document`（document.go）持有只读 `src` 与等长 `out`，所有写入经 `Blank/Rewrite`；`normalizePipeline`（macro.go）登记顶层阶段顺序；行内规则以 `lineNormalizers` 注册表（rules_line.go）按顺序执行，文件级规则为 `fileNormalizers`（按规则族拆在 rules_attr.go / rules_decl.go / rules_testmacro.go，共享词法辅助在 rules_file.go）；词法/括号辅助在 scanner.go，非宏语言形态在 syntax_fixups.go；跨 parser/preproc/helper 共用的字节级原语（`skipQuoted` / `lineEnd` / `isIdentChar`）统一在 `x/cpp/scan`，换行截断/是否含换行等口径由参数显式表达。`Document.Claim` 记录 token 归属，表达规则优先级：高优先级规则改写后，低优先级规则跳过同一 token（例如守卫宏改写为 `if` 后，声明类型宏规则不再把其条件实参当类型宏实参置空；守卫宏自身是否继续整段置空由 `blankLeadingMacros` 按展开体形态一次决定）；文件级规则同样需让出守卫宏等由行级改写的 token。行首三条互斥规则（限定符返回类型宏 → 守卫宏 → 独立语句宏）已合并为 `blankLeadingMacros`，一次读取首 token 后按优先级分派，避免重复扫描与顺序覆写。新增宏形态时优先扩角色或在注册表登记规则，避免在多个 pass 里追加位置守卫。
 
 Qt/AUI 惯用法的若干等长归一化：`typeMacroBeforeRe` 允许类名后跟 `final`/`sealed`；`attributeObject` 支持多 token 属性组合（`GLM_FUNC_QUALIFIER` → `GLM_CUDA_FUNC_DEF GLM_INLINE`）；可见性/导出/调用约定宏（`API_*`、`*_EXPORT`、`*_IMPORT`、`ZEXPORT`、`JNICALL` 等）在任意位置置空；`emit`/`Q_EMIT` 置空；展开体为 `public`/`private`/`protected` 的访问说明符宏（`signals:` → `public:`）等长改写为展开体；展开体以 `[&]`/`[=]` 结尾的 defer 宏（`AUI_DEFER { ... };`）后接块时置空宏名；展开体以 `:` 开头的**基类子句宏**（`#define static_ : xtd::static_object`，用于 `class console final static_ {`）与以 `->` 开头、前一 token 为 `)` 的**尾置返回宏**（`#define async_ -> task<>`）置空宏名，恢复为 `class console final {` / `auto f() {`（基类/返回类型因宏不展开不建模）；展开体**恰为纯 lambda 捕获头**（`#define delegate_ [&]`）的对象宏，调用点后接 `{`/`(` 时把宏名等长改写为捕获头（`[&]`），使 `x += delegate_{...}` 成为 lambda 表达式而非复合字面量（后者块内 `;` 会被判 ERROR）；展开体直接以 `{` 开头的块包装宏（BDE 的 `BSLMA_TESTALLOCATOR_EXCEPTION_TEST_BEGIN(alloc) { ... }`）后接块时整段置空（宏名 + 实参），使用户块成为普通复合语句，避免被解析成无返回类型的伪函数并污染内部块 QN；此判定不校验宏种类，因为项目级宏并集可能取到同名宏在另一文件的另一种形态；本文件不可见的全大写语句宏后跟「标识符 + `.`/`->`」（`ASSERT_OK obj->f()`）置空宏名。两点保守处理：`operator` 紧邻前的对象式宏仅在其为属性宏时置空（项目级宏并集可能含真实类型宏，如 sqlite3.c 的 `#define float sqlite_int64`，置空会抹掉 `float operator()(...)` 的返回类型）；行首未知全大写宏后立即是 `A::B(`（类外定义且无额外类型 token）时保留，避免把 `ULONG_PTR Cls::method()` 误判为构造器定义并丢失返回类型。空展开的函数式宏后紧跟块时也不置空：它可能是同名函数定义，而对应 `#define` 位于另一条件分支（sqlite3 的占位宏 `#define setBinaryMode(X,Y)`），置空会让函数名与参数丢失、只剩无体名函数。
 
@@ -735,7 +735,7 @@ type expr struct {
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2053 元素 + 3575 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；计数以快照为准）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
 - 元素覆盖（基线实测）：FILE 140 / NAMESPACE 106 / CLASS 34 / STRUCT 180 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 244 / FUNCTION 203 / FUNCTION_DECL 86 / METHOD 91 / METHOD_DECL 112 / VARIABLE 571 / SCOPE_BLOCK 39 / LAMBDA 28。
 - 关系覆盖（基线实测）：CONTAIN 2282 / USE 411 / ASSIGN 237 / TYPE_ARG 161 / CALL 116 / IMPL_LINK 93 / PARAMETER 88 / IMPORT 50 / RETURN 48 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 9 / THROW 7 / OVERRIDE 3 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。

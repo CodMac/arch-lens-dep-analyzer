@@ -6,7 +6,7 @@
 
 ## 1. 总体状态
 
-Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp.md)）。全部 9 个 SPI（Parser / Collector / Binder / Extractor / Linker / NoiseFilter / SymbolResolver / SymbolBuilder / ParserFactory）均已实现并经 `x/java/init.go` 注册。行为契约由 `x/java/testdata/e2e/baseline.golden.jsonl`（4716 行 = 1619 元素 + 3097 关系，LevelBalanced）锚定。
+Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp.md)）。全部 9 个 SPI（Parser / Collector / Binder / Extractor / Linker / NoiseFilter / SymbolResolver / SymbolBuilder / ParserFactory）均已实现并经 `x/java/init.go` 注册。行为契约由 `x/java/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；行数/元素/关系计数以该快照为准）锚定。
 
 > **上下文接口化影响（2026-11-06）**：`FileContext`/`GlobalContext` 改为接口后，Java 全量实现做了机械适配（字段访问 → 方法调用），**语义不变**，e2e 基线内容不变（仅换行符噪声）。
 >
@@ -307,10 +307,23 @@ uriBuilder.append(this.userInfo).append('@');
 
 > SPI 签名中的上下文类型为接口（`core.FileContext` / `core.GlobalContext`），通用索引与锁由 `core.Base*` 提供，Java 专属语义在 `x/java/context` 中实现。
 
+解析工具按职责拆分为独立包，`helper` 保留 AST/位置辅助并经 `compat.go` 转发以维持既有 `helper.X` 调用：
+
+| 包 | 职责 |
+|---|---|
+| `x/java/types` | 类型/符号文本清洗（`Clean` / `StripGenericArgs` / 数组后缀等） |
+| `x/java/modelutil` | 包归属（`PackageNameOf`）、QN 前缀（`PkgOf`）、`Mores` 安全读取 |
+| `x/java/jdk` | JDK 标准库最小返回类型知识（`KnownJdkReturnType`） |
+| `x/java/metrics` | LOC / 圈复杂度 |
+| `x/java/resolve` | 类型/符号/继承解析（`resolve_helper` / `type_resolution` / `symbol_scope`） |
+| `x/java/helper` | AST/位置辅助 + 成员查找 + 兼容转发 |
+
+`SymbolResolver` 内嵌独立的 `TypeInferencer`（`symbol_resolver/infer.go`）承担实参与表达式类型推断；`ChainResolver` 的构造器消解独立在 `resolver/constructor_resolver.go`。
+
 ## 8. 测试现状
 
 - 三层单测 + e2e 黄金回归集（见 [testing.md](../testing.md)）。
-- e2e 基线：`x/java/testdata/e2e/baseline.golden.jsonl`（1619 元素 + 3097 关系，LevelBalanced）。
+- e2e 基线：`x/java/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；元素/关系计数以该快照为准，不在此处写死）。
 - 覆盖关系类型：Call/Create/Assign/Cast/Use/Extend/Implement/Parameter/Return/Throw/Annotation/TypeArg/Capture 共 13 类。
 - 展示层三字段测试：
   | 测试 | 覆盖 |

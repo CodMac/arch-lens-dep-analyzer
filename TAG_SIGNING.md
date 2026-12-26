@@ -2,7 +2,7 @@
 
 > 适用环境：Windows 11 + Git Bash　GnuPG 2.4.5　Git 2.x
 > 本机现状（已检查）：`gpg` 与 `ssh-keygen` 可用；`user.signingkey`、`gpg.format`、`tag.gpgsign` 均未配置；已有认证用 SSH 密钥 `~/.ssh/id_rsa.pub`。
-> 配套文档：[RELEASE_TODO.md](RELEASE_TODO.md)、[RELEASING.md](RELEASING.md)
+> 配套文档：[RELEASING.md](RELEASING.md)
 
 签名 tag 的作用：让 GitHub 对 tag 显示 **Verified**，并让下游可以 `git tag -v` 校验发布来源。GPG 与 SSH 两种方式任选其一，**推荐 GPG**（验证链路最通用）。
 
@@ -150,6 +150,22 @@ git push origin v0.1.0
 ```
 
 推送后 `release` 工作流自动执行；在 GitHub 的 **Tags** 页面确认 `v0.1.0` 显示 **Verified**。
+
+### 3.1 重新签名已存在 Tag（重发，如 `v0.1.0`）
+
+若 tag 已存在、需随「重新发布」指向新提交，先按 [RELEASING.md](RELEASING.md) §5.1 判断是否已被消费：
+
+- **未被消费**（未推送，或已推送但未被 Go module proxy 缓存 / 无下游引用）：
+  ```bash
+  git tag -d v0.1.0
+  git push origin :refs/tags/v0.1.0   # 仅在确认未被消费时执行
+  git tag -s v0.1.0 -m "analyzer v0.1.0"
+  git tag -v v0.1.0                   # 本地验签
+  git push origin v0.1.0
+  ```
+- **已被消费**：**不要移动 tag**，改发新的 PATCH 版本（如 `v0.1.2`）并签名。
+
+重签后到 GitHub **Tags** 页面确认新 tag 重新显示 **Verified**；旧签名随旧提交失效属预期。
 
 ---
 
