@@ -87,9 +87,6 @@ func macroMatchParen(b []byte, open int) int {
 	return -1
 }
 
-// testMacroNames 是「宏调用后紧跟函数体 `{`」的测试框架宏。
-// 未展开时 `TEST(a,b) { ... }` 的 body 会成为文件级 compound_statement，
-// 内部 lambda/局部变量失去容器（QN 退化为裸 lambda$N / block$N）。
 func writeToken(out []byte, pos, width int, tok string) {
 	blankRange(out, pos, pos+width)
 	if len(tok) > width {
@@ -358,10 +355,3 @@ func standaloneMacroName(line []byte) string {
 	}
 	return string(t)
 }
-
-// normalizeCXKeywords 等长置空 C++/CX 扩展关键字前缀（ref/value/interface class|struct）
-// 与类名后的 sealed，使 tree-sitter-cpp 按标准 class/struct 解析。
-
-// isMacroLikeName 判定标识符是否形如宏名：全大写/数字/下划线，且含至少一个下划线。
-// 用于识别定义在其它头文件、本文件看不到 #define 的注解宏。
-// isTypeKeyword 判断是否为类型声明关键字（enum class / enum struct 的中间关键字）。
