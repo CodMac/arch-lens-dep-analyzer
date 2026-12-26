@@ -216,7 +216,7 @@ func PrintRelations(t *testing.T, rels []*model.DependencyRelation)
 **目标**：输入完整的 testdata 源码树，断言引擎完整输出（JSONL 确定性快照）。
 
 ```go
-// x/java/test/e2e_test.go、x/cpp/test/e2e_test.go
+// x/java/test/e2e_test.go、x/cpp/test/e2e/e2e_test.go
 func TestE2EGolden(t *testing.T) {
     // 1. 收集全部 testdata 下的源文件（Java: *.java；C/C++: *.c/*.h/*.cpp/*.hpp/*.cc/*.cxx）
     // 2. 跑完整五阶段流水线（LevelBalanced）
@@ -231,7 +231,14 @@ func TestE2EGolden(t *testing.T) {
 
 **C/C++ 快照的额外确定性规则**：元素去重键为 `QN + "|" + Kind`（声明/定义同 QN 共存），排序键在 QN 之后追加 `Kind`，保证 `FUNCTION_DECL` 与 `FUNCTION` 的输出顺序稳定。
 
-**换行归一化**：解析器读入源码后统一把 CRLF 归一化为 LF（`core.NormalizeEOL`），AST 文本与 Mores 中的源码原文（`raw_text` / `value_expression` 等）不再随检出环境的换行风格变化，同一份代码在 Windows/Linux 下产出相同快照。
+**换行归一化（跨机器确定性）**：CRLF/LF 差异必须在校验链路的**每个入口**消除，否则不同机器刷新 golden 或跑宏归一化会产生假失败。统一用 `core.NormalizeEOL`（仅把 `\r\n` 换成 `\n`）在以下位置归一化：
+
+1. **源码读取（解析）**：`CppParser.ParseFile`、`JavaParser.ParseFile` 读入后先 `NormalizeEOL` 再解析，AST 文本与 Mores 中的源码原文（`raw_text` / `value_expression` 等）不随检出换行风格变化。
+2. **宏预扫**：`preproc.BuildMacroIndex` 读取每个文件后同样归一化，保证 `MacroInfo.Body`/形状判定不受 CRLF 影响（否则归一化结果可能因机器而异）。
+3. **测试期望值**：`x/cpp/test.ReadString`/`ReadBytes` 读取 testdata 时归一化，避免「分析器产出 LF、期望值 CRLF」的字符串比较假失败（也修正了「对已是 CRLF 的输入再做 `\n→\r\n`」产生 `\r\r\n` 的隐患）。
+4. **golden 读写**：两套 e2e 测试在 `-update` 写盘与比对前都对快照/基线做 `NormalizeEOL`，即使 golden 在 CRLF 检出下读入也不会误判回归。
+
+配套：仓库 `.gitattributes` 为 `* text=auto eol=lf`，testdata 与 golden 入库/检出统一 LF。**不要**在断言里直接比较含 `\r` 的原文；确需验证 CRLF 行为时用临时文件显式写入 CRLF，而不是依赖检出风格。
 
 **关系层去重**：元素按 `QN|Kind|Path` 去重；关系在渲染快照时去除**序列化后完全相同**的行。同一 QN 的声明/定义会产生 Source/Target 相同、无 Location 的结构关系（如类内声明 + 类外定义各一条 CONTAIN），去重后只保留一条；动作关系因 `Location` 不同不会被误删，多位置使用/赋值仍逐处保留。
 
@@ -251,7 +258,7 @@ go test ./x/cpp/test/...
 
 # 更新 e2e 黄金快照
 go test ./x/java/test -run TestE2EGolden -update
-go test ./x/cpp/test  -run TestE2EGolden -update
+go test ./x/cpp/test/e2e -run TestE2EGolden -update
 
 # 覆盖率
 # go test ./... -coverprofile=cover.out && go tool cover -html=cover.out

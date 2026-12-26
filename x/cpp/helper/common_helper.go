@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/astutil"
+	"github.com/CodMac/arch-lens-dep-analyzer/core/textutil"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
 )
 
@@ -25,27 +27,22 @@ func SplitQN(qn string) []string {
 	return strings.Split(qn, QNSep)
 }
 
-// GetNodeContent 返回节点覆盖的源码文本。
-func GetNodeContent(n coreast.Node, src []byte) string {
-	if n == nil {
-		return ""
-	}
-	return strings.TrimSpace(n.Utf8Text(src))
+// NormalizePathSeparators 无条件把 Windows 反斜杠替换为 '/'。
+// 与 filepath.ToSlash 不同，它在所有平台都把 `\` 视为分隔符，保证
+// Windows 风格 include（`..\ofApp.h`）在非 Windows 上也按同一规范解析。
+func NormalizePathSeparators(p string) string {
+	return strings.ReplaceAll(p, "\\", "/")
 }
 
-// ExtractLocation 从节点提取 Location。
+// GetNodeContent 返回节点覆盖的源码文本。
+func GetNodeContent(n coreast.Node, src []byte) string {
+	// C/C++ 口径：去除首尾空白。
+	return astutil.NodeText(n, src, true)
+}
+
+// ExtractLocation 从节点提取 Location（列号 1 基）。
 func ExtractLocation(node coreast.Node, path string) *model.Location {
-	if node == nil {
-		return nil
-	}
-	sp, ep := node.StartPoint(), node.EndPoint()
-	return &model.Location{
-		FilePath:    path,
-		StartLine:   int(sp.Row) + 1,
-		EndLine:     int(ep.Row) + 1,
-		StartColumn: int(sp.Column) + 1,
-		EndColumn:   int(ep.Column) + 1,
-	}
+	return astutil.ExtractLocation(node, path, true)
 }
 
 // primitiveTokens 是算术类型关键字的全集，用于识别多词基本类型
@@ -287,13 +284,27 @@ func (d *bracketDepth) topLevel() bool {
 	return d.angle <= 0 && d.paren <= 0 && d.bracket <= 0 && d.brace <= 0
 }
 
+// AtLineStart 判断 src[i] 是否位于逻辑行首（其前仅有空白或位于文件/换行之后）。
+// 行首判定在解析器与预处理规则中多处使用，'\r' 视为空白以兼容 CRLF。
+func AtLineStart(src []byte, i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		switch src[j] {
+		case '\n':
+			return true
+		case ' ', '\t', '\r':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // PkgOf 返回 QN 的命名空间前缀（按 :: 切分，去掉最后一段）。
 // 全局符号（无 ::）返回空。
 func PkgOf(qn string) string {
-	if i := strings.LastIndex(qn, QNSep); i > 0 {
-		return qn[:i]
-	}
-	return ""
+	// C/C++ 无命名空间时返回空串（与 Java 的 <external> 哨兵不同）。
+	return textutil.PackagePrefix(qn, QNSep, "")
 }
 
 // IsTypeVariable 判断类型名是否为模板类型变量（单大写字母，如 T/E/S/K/V/U）。
@@ -409,19 +420,8 @@ func lastIdentifier(s string) string {
 
 // NewExternalElement 构造 C/C++ 外部符号（IsFormExternal=true）。
 // NamespaceQN 按 :: 拆分取前缀；无 :: 归 <external>。
-// 不复用 model.NewExternalElement（其按点号拆分，C++ QN 会拆错）。
 func NewExternalElement(kind model.ElementKind, name, qualifiedName string) *model.CodeElement {
-	pkg := "<external>"
-	if i := strings.LastIndex(qualifiedName, QNSep); i > 0 {
-		pkg = qualifiedName[:i]
-	}
-	return &model.CodeElement{
-		Kind:           kind,
-		Name:           name,
-		QualifiedName:  qualifiedName,
-		NamespaceQN:    pkg,
-		IsFormExternal: true,
-	}
+	return model.NewExternalElementSep(kind, name, qualifiedName, QNSep)
 }
 
 // isExpressionTypeText 判断类型文本是否为无法静态解析的表达式型类型。
@@ -546,7 +546,7 @@ func SplitParam(p string) (typePart, namePart string) {
 	}
 	// struct/union/class/enum + 单个标签名（如无名形参 `struct S`）：
 	// 标签是类型的一部分，不是参数名。
-	if f := strings.Fields(p); len(f) == 2 && isTypeKeyword(f[0]) && isIdentifier(f[1]) {
+	if f := strings.Fields(p); len(f) == 2 && IsTypeKeyword(f[0]) && isIdentifier(f[1]) {
 		return p, ""
 	}
 	idx := strings.LastIndexAny(p, " \t")
@@ -560,8 +560,8 @@ func SplitParam(p string) (typePart, namePart string) {
 	return strings.TrimSpace(p[:idx]), candidate
 }
 
-// isTypeKeyword 判断是否为 C/C++ 类型关键字。
-func isTypeKeyword(s string) bool {
+// IsTypeKeyword 判断是否为 C/C++ 类型关键字。
+func IsTypeKeyword(s string) bool {
 	switch s {
 	case "struct", "union", "class", "enum":
 		return true

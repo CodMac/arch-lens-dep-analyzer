@@ -1,0 +1,5 @@
+#ifdef A
+{
+#else
+}
+#endif

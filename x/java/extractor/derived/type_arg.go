@@ -149,10 +149,10 @@ func (e *TypeArgExtractor) collectAllTypeArgs(rt string, source *model.CodeEleme
 	args := e.parseTypeArgs(rt)
 	for i, arg := range args {
 		// 类型参数（如 <ACCESS extends ...> 的 ACCESS）不是真实类型依赖。
-		if helper.IsDeclaredTypeParameter(ctx.GC, source.QualifiedName, helper.Clean(arg)) {
+		if helper.IsDeclaredTypeParameter(ctx.GC, ctx.FC, source.QualifiedName, helper.Clean(arg)) {
 			continue
 		}
-		target := helper.ResolveTypeStrict(ctx.GC, ctx.FC, arg)
+		target := helper.ResolveTypeNameScoped(ctx.GC, ctx.FC, source.QualifiedName, arg)
 		// 泛型变量（T/E/S）、通配符（?）解析为 nil，不产关系（非真实类型依赖）。
 		if target == nil {
 			continue
@@ -183,7 +183,7 @@ func (e *TypeArgExtractor) collectTypeParameterBounds(typeParams string, source 
 			if bound == "" || bound == "?" {
 				continue
 			}
-			target := helper.ResolveTypeStrict(ctx.GC, ctx.FC, bound)
+			target := helper.ResolveTypeNameScoped(ctx.GC, ctx.FC, source.QualifiedName, bound)
 			if target == nil {
 				continue
 			}

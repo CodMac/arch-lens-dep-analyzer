@@ -3,7 +3,7 @@
 > 适用范围：`x/cpp/` · 与 [qn-format.md](../qn-format.md)（QN 契约）、[language-extension.md](../language-extension.md)（SPI 契约）互为补充
 >
 > 本文档回答「C/C++ 支持到什么程度」：元素/关系覆盖清单、声明-实现配对模型、条件编译策略、**统一口径**、**能力边界总表**与**路标规划**。
-> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（5628 行 = 2053 元素 + 3575 关系，LevelBalanced）锚定。
+> 行为契约由 `x/cpp/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；行数/元素/关系计数以该快照为准）锚定。
 >
 > 本文档是后续优化的**基线与方向参考**：§7.1 固定语义口径，§7.2 是唯一的 Gap 清单（按影响排优先级），§7.3 是路标。修改实现后须同步本文件与 golden。
 
@@ -29,12 +29,25 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 | 阶段 | 入口 | 职责 | 详见 |
 |---|---|---|---|
 | Parser | `x/cpp/cpp_parser.go` + `x/cpp/preproc` | 条件编译双树（投影树 + 原始树）、宏归一化（等长置空）、分支回补、死区标注 | §5 |
-| Collector | `x/cpp/collector` | Step 0–6：文件元素 → include/模块导入 → 递归定义（QN 分配 / 匿名承载 / 条件标注 / 控制流声明作用域 / friend）→ 原始树补元素 → 分支回补 → 元数据增强（含 concept / linkage / inline namespace）→ namespace 汇总 → 展示字段 → 动作树根；注册前经 `core.PostCollectNormalizer` 做跨文件 Kind 归正（namespace 限定自由函数） | §2、§5.2–5.3 |
+| Collector | `x/cpp/collector` | Step 0–6：文件元素 → include/模块导入 → 递归定义（QN 分配 / 匿名承载 / 条件标注 / 控制流声明作用域 / friend）→ 原始树补元素 → 分支回补 → 元素元数据增强（`x/cpp/enricher/ele`）→ namespace 汇总 → 展示字段 → 动作树根；注册前经 `core.PostCollectNormalizer` 做跨文件 Kind 归正（namespace 限定自由函数） | §2、§5.2–5.3 |
 | Binder | `x/cpp/binder` | raw 类型文本 → QN；typedef/using 别名链按 owner 作用域/文件优先递归展开；多词基本类型归一化 | §6.3 |
-| Extractor | `x/cpp/extractor` | 结构关系 + 动作关系 + Capture 派生；多树按字节区间去重 | §3、§5.5 |
-| Linker | `x/cpp/linker` | Contain 拓扑 + ImplLink 签名配对 | §4 |
-| SymbolResolver | `x/cpp/symbol_resolver` | 两段式：归一化为 `expr` → 作用域链/继承链查找 + 链式类型传播 | §6.2 |
+| Extractor | `x/cpp/extractor` | 结构关系 + 动作关系 + 派生关系（`extractor/derived`）；关系元数据由 `x/cpp/enricher/rel` 填充；多树按字节区间去重 | §3、§5.5 |
+| Linker | `x/cpp/linker` | Contain 拓扑 + ImplLink 签名配对 + OVERRIDE | §4 |
+| SymbolResolver | `x/cpp/symbol_resolver` | 两段式：归一化为 `expr` → 作用域链/继承链查找 + 链式类型传播；承载类型文本解析、签名归一、基类解析与符号查找 | §6.2 |
 | NoiseFilter | `x/cpp/noise_filter` | 复用 `core.DefaultNoiseFilter` 三态；ImplLink 恒保留 | §8 |
+
+### 1.3 实现包结构
+
+C/C++ 支持按「纯语法 / 元数据增强 / 横向解析 / 阶段实现」分层，避免单文件膨胀：
+
+| 包 | 职责 |
+|---|---|
+| `x/cpp/declarator` | 纯语法声明器链模型：指针/引用/数组/函数指针/嵌套括号/限定名、参数与返回类型文本归一化。不依赖 `FileContext`，供 collector/binder/extractor/linker 共用 |
+| `x/cpp/enricher/ele` | 元素元数据富化：按 `ElementKind` 分文件填充 `Mores`（函数/变量/字段/类型/Lambda/存储/展示字段） |
+| `x/cpp/enricher/rel` | 关系元数据富化：Extractor 只产关系骨架，这里按 `DependencyType` 写 `raw_text`/`ast_kind` 与类型专有键，并清理临时字段 |
+| `x/cpp/symbol_resolver` | 横向解析服务：类型文本→QN、别名展开、动作表达式归一化、作用域/类型链查找、重载选择、签名归一、基类解析 |
+| `x/cpp/collector` | 门面 + 同包分文件：`collect`（编排）/`includes`（include 与模块）/`basic`（递归定义）/`identify`（元素识别）/`qn`（QN 计算）/`conditional`（条件编译栈）/`scopes`（控制流作用域）/`spanned`（分支回补）/`template_meta` |
+| `x/cpp/extractor` | 门面 + 同包分文件：`hierarchy`（结构层级）/`structural`（结构关系）/`actions*`（动作关系，按调用/新建转型/赋值初始化/using/use 细分）/`derived`（CAPTURE 推导） |
 
 ## 2. 元素覆盖（CodeElement）
 
@@ -70,6 +83,7 @@ C 与 C++ **共用同一套实现**（`x/cpp/`），仅 Parser 层按扩展名�
 - 模板实参**从 QN 中剥离**（`Box<int>::run` → `Box::run`），模板参数原文记 `cpp.template.params`。
 - 模板实例化/特化元数据（不拆元素）：变量/字段声明类型中的实参记 `cpp.template.args`（`Box<int> b` → `["int"]`）；主模板元素聚合全部特化声明原文 `cpp.template.specializations`（`Box` → `["Box<int>", "Box<T*>"]`）；特化声明及其成员记 `cpp.template.is_specialization=true`，成员另记所属特化实参 `cpp.template.specialization_args`（`Box<int>` 的成员 → `["int"]`）。
 - **显式实例化不是新定义**：`template void f<int>(...);` / `template struct Box<double>;`（tree-sitter `template_instantiation`）整节点消费，不下钻形参列表，避免把形参注册成命名空间级幽灵 Variable。
+- **函数类型里的形参名不是变量**：类型别名/字段类型/形参类型以及强制转换目标、`sizeof`/`decltype`/`new` 中的函数类型形参名（`using F = void(*)(int n)`、`(void(*)(int n))p`、`sizeof(void(*)(int n))`）是类型的一部分；「返回函数指针的函数」内层函数类型的形参名（`void (*f())(int n)`）同样不是被定义函数的形参。`declarator.IsFunctionPointerParameter` 上溯穿过模板实参/限定名/类型描述符，并以「函数声明器自身的声明符是否为直接函数名」判定返回函数类型，均不产出 `VARIABLE`。
 
 ### 2.2 匿名 struct / union 的承载规则
 
@@ -172,6 +186,9 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - **类外嵌套类定义保留嵌套名后缀**：`template <typename T> class Outer<T>::Inner {...}` 归一化时只剥离外层模板实参、保留 `::Inner` 后缀，QN 为 `Outer::Inner`（不是 `Outer`），其成员挂在内层类下。若按首个 `<` 截断，会把 `Outer<T>::Inner` 误归为 `Outer`，导致内层类元素丢失、成员被错误挂到外层类。限定名允许跨行书写（`Outer<T>::\n    Inner` / `Outer<T>::\n    subrange::\n    iterator`），归一化先去除换行/缩进再拼 QN，避免空白进入 QN 段并传染成员。
 - **using-directive 类外定义前缀补全**：`using namespace muduo::net;` 之后定义 `const int Buffer::kSize`，首段 `Buffer` 是裸名、不是已知 namespace/类型、且全局存在唯一同名类型 `muduo::net::Buffer` 时，QN 补全为 `muduo::net::Buffer::kSize`，并同步整棵子树（嵌套类型/成员/函数）与展示层三字段；同名类型有歧义则保持原 QN。
 - **匿名 namespace**（`$anon`）与具名 namespace 同等对待，可作为 `NamespaceQN`。
+- **嵌套 inline namespace**：`namespace A::inline B` 中 `inline` 是修饰关键字而非名字段，QN 取 `A::B`（不保留 `inline B`）。
+- **裸宏调用/@指令 + 声明/说明符/声明器误解析还原**：裸宏调用/@指令行紧跟 `namespace/class/struct/union/enum/template/using/typedef/extern…` 等声明、类体访问说明符 `public:/private:/protected:`、或析构/运算符声明器（`~D()` / `operator bool()`）时，tree-sitter 会把关键字/说明符当成元素名、真实名塞进 `ERROR`、甚至丢失析构函数。由解析层 §5.10 `normalizeDeclarationDecorators` 等长置空装饰行后语法正确解析（不产以关键字/说明符命名的幻影元素），Collector 不再做逐关键字补丁。
+- **类型位置排除命名空间**：`new Foo` / 转换 / `throw T(...)` 的类型目标不接受与真实类型同名的 NAMESPACE；`throw Exception(...)` 中 `Exception` 是模板形参时不产依赖。
 
 已知边界：
 
@@ -184,9 +201,10 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | E5 | 同 QN 跨 Kind 的 TypeQN 查找 | `typedef struct X {...} X;` 的字段 `X::f` 的 `TypeQN=X`，但裸 QN 主索引可能返回 TYPE 而非 STRUCT；消费方判定「是否具名类型」时须按 QN 汇总全部 Kind（展示层不变量测试即如此） |
 | E6 | 基类型 vs 完整声明类型 | `cpp.variable.raw_type` / `cpp.field.raw_type` 是**基类型**（保留模板实参，剥离 cv/`*`/`&`/数组/函数指针），供 Binder/Resolver/Extractor 解析依赖；完整声明类型另存 `cpp.variable.decl_type` / `cpp.field.decl_type`（如 `int*`、`const Foo&`、`int[4]`、`void (*)(int)`），供展示层使用。类外定义 `T S::x = ...` 的限定作用域 `S::` 不属于类型，`decl_type` 只保留 `T` 及声明器中的指针/数组限定符（`int* S::p` → `int*`）；成员指针 `int (Svc::*pm)(void)` 的 `Svc::` 属于类型，保留。两者并存，不要用 `decl_type` 做类型解析 |
 | E7 | `cpp.namespace` 语义 | 与展示层 `NamespaceQN` **同源**：最近外层 namespace 全 QN，无则空。类/函数内的成员（如 `CStruct::a`、`c_func()::local`）其值仍为空，**不是**直接父容器 QN。跨 TU 可见性判定用 `EnclosingQN==""`（真正全局作用域），不能用 `cpp.namespace==""`（否则类/函数成员会被误判为全局可见） |
-| E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。尾置返回类型 `auto f() -> T` 两者均取 `T`（非占位符 `auto`）。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩） |
+| E8 | 返回类型：基类型 vs 完整声明类型 | `cpp.function.return_type` 取自声明的 `type` 字段，是**基类型**（不含声明器中的 `*`/`&`/cv，如 `Operated& operator+=` 记 `"Operated"`、`const char* f()` 记 `"char"`），供依赖解析（配 `return_type_with_qn`）；完整返回类型另存 `cpp.function.return_decl_type`（`"Operated&"`、`"const char*"`、`"S&&"`），供展示层使用。尾置返回类型 `auto f() -> T` 两者均取 `T`（非占位符 `auto`）。转换运算符的完整目标类型同时进入 QN（`operator S&()` / `operator S*()` 不再坍缩）。非类型声明说明符 `constexpr`/`consteval`/`constinit`（tree-sitter 会把「类型在前、说明符在后」如 `unsigned constexpr` 并入单个 `sized_type_specifier` 的文本）在 `declarator.NormalizeTypeText` 统一剥离，不进入 `return_type`/`return_decl_type`，否则类型解析失败导致 `return_type_with_qn` 为空、RETURN 丢失。同一入口还把**基类型区**的 `const`/`volatile`/`_Atomic` 规范为「限定符前置 + 固定序」（`unsigned const`→`const unsigned`、`unsigned const volatile`→`const volatile unsigned`），使声明侧与定义侧的等价 cv 拼写得到相同签名 QN；仅作用于首个 `*`/`&`/`[` 之前，`T* const`（指针自身限定）不前置，含 `<`/`(` 的模板实参与函数类型整串不动 |
 | E9 | 函数指针字段：字段 + 方法槽 | `void (*fn)(int);` 同时产 `FIELD Owner::fn`（数据成员，承载 `cpp.field.decl_type`/`raw_type`/`type_with_qn`）与 `METHOD Owner::fn(int)`（可调用槽，`cpp.method.is_function_pointer_slot=true`）。字段新增 `cpp.field.is_function_pointer=true`、`cpp.field.signature`（如 `void(int)`）；`Owner::fn(...)` 的 CALL 目标为方法槽（`Target.Kind=METHOD`），带 `cpp.call.is_indirect=true`。赋值/比较仍指向 FIELD。字段类型为 typedef 别名时，`cpp.field.type_with_qn` 保留展开类型，另存 `cpp.field.type_alias`（如 `cJSON_bool`） |
 | E10 | 作用域块种类 | `SCOPE_BLOCK` 带 `cpp.block.kind`（`if`/`else`/`for`/`while`/`do`/`switch`/`case`/`try`/`catch`/`compound`）。函数体不单独建 SCOPE_BLOCK（避免局部变量 QN 多一层 `block$N`），由 `FUNCTION`/`METHOD` 元素带 `cpp.block.kind=function_body` 与 `cpp.block.is_function_body=true` 表示 |
+| E11 | 函数式转换后跟 `<` | `if (unsigned(x) < unsigned(y))` 这类「类型(表达式) < 类型(表达式)」被 tree-sitter-cpp 当作模板实参起始误判产生 `ERROR`，其后的 `}` 可能被吞入 `ERROR` 致作用域塌陷（函数跨度异常增大、后续顶层 namespace 被并入函数）。属 grammar 歧义，未做等长归一化（难以在不改变语义的前提下消除），列为已知边界 |
 
 ## 3. 关系覆盖（DependencyRelation）
 
@@ -256,7 +274,11 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 | `static` 成员函数（类内声明 + 类外定义） | **参与配对**（外部链接） |
 | 同一函数在多个头文件声明 | 定义与**全部**声明分别建链 |
 | 同一 QN+签名在多个文件各有定义（条件编译桩类、合并副本、inline 分支） | **每份定义各自建链**：去重键含定义文件路径，避免后到定义被误判为重复而丢失 |
-| 声明所在头文件不在定义文件的 include 闭包内 | **不配对**：C++ 定义必须能看到其声明，否则会把不同翻译单元中同签名的独立函数（如各测试程序的 `main`）误配 |
+| 声明所在头文件与定义文件不在同一翻译单元 | **不配对**：C++ 定义必须能看到其声明，否则会把不同翻译单元中同签名的独立函数（如各测试程序的 `main`）误配。“同一翻译单元”判定：二者互为（传递）include 闭包，或存在同时（传递）包含二者的共同头（见下条） |
+| 声明头末尾 `#include` 实现头（`iostream.hh` → `iostream-impl.hh`，类外成员定义写在 impl 头中） | **配对**：`iostream.hh` 的 include 闭包含实现头；含 `iostream.hh` 的 TU 先见声明、再见定义，属同一 TU |
+| 声明头与实现头由第三个头共同包含（`rpc.hh` 同时 `#include` `rpc_types.hh` 与 `rpc_impl.hh`） | **配对**：二者存在共同（传递）包含者；Linker 用反向 importers 索引求祖先集合交集判定同一 TU |
+| 多个目录存在同名头文件（各示例工程各有 `ofApp.h`） | include 解析按「包含文件同目录 → 根相对精确 → 路径后缀择近（公共目录前缀最长，同分取字典序最小）」只解析出**一个**目标；否则全部同名头文件互相可见，声明-定义交叉配对会呈乘积级膨胀 |
+| Windows 反斜杠 include（`#include "..\ofApp.h"`、`<sub\foo.h>`） | Collector 存储前统一把 `\` 归一为 `/`；Linker/上下文解析与 Extractor 查找再做一次防御性归一，跨平台行为一致 |
 | 只声明无定义（`extern int extFunc()`） | 声明照常产出，**不建 ImplLink** |
 | 全局变量 `extern` 声明 + 定义（`extern int g;` ↔ `int g = 0;`） | 按 `QN + 原始类型` 配对，建 ImplLink（`cpp.is_declaration=true` 端为声明） |
 | `extern int g = 0;`（带初始化器的 extern） | 是**定义**，不标声明，不作为 ImplLink 声明端 |
@@ -272,9 +294,15 @@ Collector 末尾（Step 5，全部定义注册与 namespace 汇总之后）统�
 - 函数名 QN 含 namespace / 类前缀，可区分重载与同名；尾部参数列表先剥离，避免与参数列表重复。
 - 参数类型以 Binder 的 `cpp.function.parameters_with_qn` 为基（已展开 typedef/using、剥离 `struct/class/union/enum` tag、数组/指针退化），再从原始文本补回 `const`/指针/引用限定，保证 `f(S)` 与 `f(const S&)` 不误并。
 - 基本类型等价拼写归一：`unsigned`→`unsigned int`、`signed`→`int`、`long int`→`long`、`unsigned long int`→`unsigned long`、`short int`→`short`。
-- **QN 兜底键**：除规范化签名外，同一函数还以 `QN`（折叠空白）作为第二个索引键。声明与定义对参数类型的 `WithQN` 展开可能不一致（如类模板成员在头文件用 `key_type`、在实现文件退化为模板参数名），但两者 QN 相同，应视为同一函数。两键任一命中即配对，关系去重键仍按定义/声明 QN + 路径。
+- **三层配对键（优先级从高到低）**：
+  1. **精确 QN**（折叠空白）：声明与定义 QN 完全一致，最可靠。
+  2. **短签名**：函数名 QN 保留完整作用域，参数类型用源码拼写（不做 typedef 展开）并剥掉各 `::` 链的命名空间限定。覆盖「声明写短名、定义写全限定名」（`event_args` vs `xtd::event_args`）。不能用展开后的 `WithQN` 做这一层：`action`/`func` 都展开成 `delegate` 会把不同重载抹平。
+  3. **展开签名**（规范化参数类型）：仅当该签名下**只有一个未配对定义、声明端也只有一种 QN 拼写**时才配对；存在多个候选说明无法区分具体重载（如 `continue_with(xtd::action&&)` 与 `continue_with(xtd::func&&)` 展开同型），跳过以避免交叉误链。
+
+  三层均要求声明与定义在同一翻译单元（含传递 include 闭包）。关系去重键仍按定义/声明 QN + 路径。
+- **元素 QN 的参数类型取源码拼写**（仅做 elaborated-type 剥离与基本类型等价拼写归一，不解析命名空间限定）。因此同一函数在声明侧写 `xtd::array`、定义侧写 `array` 时，两侧元素 QN 不同；这是 QN 口径而非配对错误，由上面第 2 层「短签名（剥命名空间限定）」桥接，ImplLink 仍正确指向。审计中形如「ImplLink 两端 QN 仅差参数限定符」的告警属此类口径，不是关系误识别；需要完全一致的 QN 时必须两侧统一书写（或改用解析后类型，当前不这么做以避免把 `action`/`func` 等同型别名抹平）。
 - 签名写入关系 Mores `cpp.rel.impl_link.signature`。
-- 变量签名 = `<变量 QN>|<原始类型>`（如 `extern_var|int`），避免同名不同类型误配。
+- 变量签名 = `<变量 QN>|<规范化类型>`（如 `extern_var|int`），避免同名不同类型误配。规范化与函数参数同口径：对 raw_type 与展开后的 type_with_qn（typedef/using 展开、elaborated-type 剥离）各产一个候选键，并做基本类型等价拼写归一（`long int`→`long`、`unsigned`→`unsigned int`、`struct X`→`X`）。声明与定义任一等价拼写命中即配对（如 `extern sz_t v;` ↔ `unsigned long v;`、`extern logger v;` ↔ `seastar::logger v;`）。写入 Mores 的签名固定由**定义端**元素推导（函数取定义端规范化签名，变量取定义端首选规范形式、优先展开后的 `type_with_qn`），不取「先创建索引项元素」的拼写，也不随候选键的 map 迭代顺序变化；声明端未解析的 `Dep` 不会覆盖定义端的 `st::Dep`。关系输出顺序由统一的 `model.SortRelations`（Type → Source → Target → Location → Mores）确定，extractor 并行 append 与 linker map 汇总的插入顺序不构成契约。
 
 ### 4.3 方向
 
@@ -376,8 +404,8 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
 管线（`normalizeTypeMacros`，全部等长）：
 
 1. `typeMacroBeforeRe` / `typeMacroAfterRe`：置空 `class GTEST_API_ Foo`、`struct Foo GTEST_API_` 中的类型注解宏（允许 `:`/`{` 出现在下一行）。**`class`/`struct`/`union`/`enum` 关键字不当类型名**——`enum class E {` 的 `class` 与 `E` 必须保留，否则全大写枚举名（`E`/`COLOR`）会被误判为宏而置空，导致 ENUM 元素丢失。
-2. `normalizeProtoMacros`：行首 `MACRO(type) fn(` 的返回类型宏调用改写为 `type` + 等长空格（恢复函数声明）。`normalizeCXKeywords` 另外等长置空 C++/CX 扩展关键字前缀（`ref`/`value`/`interface` 后跟 `class`/`struct`）与类名后的 `sealed`，使 `ref class App sealed` 按标准 class/struct 解析，而非误判为函数。
-3. `normalizeTypeNameFunctionMacros`：`class GTEST_1_TUPLE_(T) {` 置空类型名后的宏实参、保留宏名作类型名；若宏调用 `)` 之后（可跨行）紧跟真正的类名标识符（注解式宏 `class BOOST_ASIO_DEPRECATED_MSG("...") basic_io_object`），则连同宏名一并置空，避免宏名被当作类型名、真实类名被当作声明符。
+2. `normalizeProtoMacros`：行首 `MACRO(type) fn(` 的返回类型宏调用改写为 `type` + 等长空格（恢复函数声明）。控制流头宏（展开体为 `for(...) for(...)`，语句体由调用点提供，如 `SCOPE_(init) stmt;`）不按返回类型宏处理：其首参是语句初始化而非返回类型，保留会残留 `int v = 42 use(v);` 非法语法。`normalizeCXKeywords` 另外等长置空 C++/CX 扩展关键字前缀（`ref`/`value`/`interface` 后跟 `class`/`struct`）与类名后的 `sealed`，使 `ref class App sealed` 按标准 class/struct 解析，而非误判为函数。
+3. `normalizeTypeNameFunctionMacros`：`class GTEST_1_TUPLE_(T) {` 置空类型名后的宏实参、保留宏名作类型名；若宏调用 `)` 之后（可跨行）紧跟真正的类名标识符（注解式宏 `class BOOST_ASIO_DEPRECATED_MSG("...") basic_io_object`），则连同宏名一并置空，避免宏名被当作类型名、真实类名被当作声明符。**类名占位宏**（宏展开体含 `class/struct/enum/union + 标识符` 的类头形态，如 xtd 的 `class test_class_(foo) {`）则相反：保留单标识符实参、置空宏名与括号，恢复 `class foo`。宏名不再限定全大写，靠展开体形态与 GTEST 这类「宏名即类名」区分。**函数名占位宏**（展开体自带 `void <参数>()` 的 `test_method_(foo)`，用法 `auto test_method_(foo) {`）另行等长改写为 `foo()`（保留其前返回类型），使函数体恢复为普通函数定义。该改写把实参搬到宏名原位置，属于**非空白改写**：AST 中函数名节点的字节区间在原文里对应宏调用片段（`test_method_(test`），必须上报 `SyntheticIdent` 让解析层用归一化文本覆盖原文，否则 Collector 按区间取文本会得到垃圾名。类名占位宏保留实参在原位，不涉及该问题。
 4. `normalizeStatementMacros`：逐行处理
   - 独占一行的对象式宏（Unity `EXPECT_ABORT_BEGIN`）置空；
   - 行首连续对象式宏 + 内置/限定类型（`GTEST_NO_INLINE_ std::string`）置空；
@@ -386,17 +414,34 @@ tree-sitter 不展开宏，装饰性/注解性宏会破坏语法结构（把类�
   - 整行单个函数式宏调用带分号且展开体为声明（首 token 是声明关键字/访问说明符/内置类型关键字，或形如 `Type(args); ...`，如 `DISABLE_COPY_AND_ASSIGN(C);`、`STRINGPIECE_BINARY_PREDICATE(<, <)` 展开为 `bool operator<`）置空；语句式宏（断言等）保留以维持调用关系；
   - 紧邻 `operator` 之前的对象式宏（`PUGIXML_FUNCTION operator&&`）置空；
   - 函数声明符之后的尾随宏（`f() PUGIXML_NOEXCEPT {`）置空；
+  - 声明位置的类型宏（`CK_LIST_ENTRY(T) field;`、`typedef PH_STAILQ_HEAD(a, b) name;`）**只置空实参、保留宏名作类型**；未展开时宏实参首个标识符会被当成元素名（字段名错成 `T`）或整段 typedef 退化 ERROR，别名元素丢失；
+  - 声明符末尾的对象式属性宏（`uint32_t seqno CK_CC_CACHELINE;`、`ph_job_t j CK_CC_CACHELINE;`）置空；否则整个成员/变量退化为 ERROR 而丢失。前一个 token 必须是标识符/`]`/`)`（不接受 `*`，避免把 `typedef int *PTI3;` 的全大写别名当属性宏），且前一词不是 `return` 等语句关键字（保护 `return __FUNCTION__;` 的预定义宏改写）；`typedef` 行尾标识符是别名（`typedef LIST_HEAD(, T) TD;` 的 `TD`），不按属性宏处理；
+  - 队列类型宏后的指针声明符（`LIST_HEAD(a, b) *hmap;`）：与值声明符同样只置空实参、保留 `*` 与名字；
+  - 行首守卫宏（展开体以 `if` 开头，如 `dbg_ifb (cond) return;`、`dbg_ifb (cond) {`）等长改写为 `if` + 空格，保留条件表达式与后续语句/块。改写前按展开体形态分流：**前缀守卫**（展开体最后一个 `if`/`for`/`while`/`switch` 只给出条件头，语句体由调用点提供，如 `dbg_ifb`、`SYNCHRONIZED`、`if constexpr`）保留实参；**自带语句/块**（如 `if (!(ok)) { return; }`）仅在跨行实参、后接 `;` 或后接表达式链运算符（`ALOG_TRACE(tag) << x;`）时保留实参（`if (args)` / `if (args);` 语法合法，可继续提取 USE/CALL），单行且无 `;`、或同行只跟注释时整段置空，避免改写后的悬空 `if` 把后续语句/`}` 当作条件体，进而使整个作用域被错误吞并。前缀守卫的判定还包括「条件头之后只留占位标识符」的形态（`AUI_NULLSAFE(s)` → `if(...)_tmp`，调用点补 `->f()`）；实参括号配平会跳过字符串/字符字面量与注释，避免 `Consume(")")` 内的 `)` 提前闭合；
+  - 宏调用实参表尾逗号（`nop_return_if(x, )`、`dbg_return_sif(f(...), /* nothing */)`）置空逗号（跳过块注释），等价于省略空实参；
+  - 初始化器中的对象构造宏（`static HEAD(...) v = LIST_HEAD_INIT(v);`）等长改写为 `= 0`，避免宏名被注册成幻影函数、真实变量丢失；
+  - 跨行宏实参含 `struct`/`class`/`union`/`enum` 类型标签（`CK_STACK_CONTAINER(struct T, st, cb)`）且展开后是独立声明时整段置空；否则 tree-sitter 把类型标签当声明并吞掉后续返回类型，下一个函数名退化为 `void`；
   - 函数式属性宏调用（展开体为空/纯属性，如 `CASABLANCA_DEPRECATED("..." "...")`）整段置空，**右括号跨行时**在整段源码上配平括号，避免属性宏残留在返回类型前劈裂整个 class（否则 `template<...> class X` 的 `class` 被吞进 ERROR，成员被上提为命名空间级函数）；
   - 行尾形如 `NAME(...)` 的函数式宏调用，若下一非空白字符是 `:`（构造器成员初始化列表），说明它是**声明符**（名称恰好形如宏名，如 `EXTENDED_OVERLAPPED(...)`），不置空，否则声明符被抹掉、`:` 成为悬空 ERROR；
   - 行首对象式宏只有当其展开体为空/纯属性、或该宏在本文件不可见（按宏名形态兜底）时才置空；已知且展开体是真实类型/值的宏（`#define __int64 long long`）保留，避免返回类型被误当可见性宏抹掉。属性对象宏的递归判定支持多级别名（`#define A` / `#define B A`），并内置常见平台调用约定（`CALLBACK`/`WINAPI`/`APIENTRY` 等）；宏展开体为 `throw()` 的动态异常规范也按纯属性处理。函数式属性宏的展开体若以标准属性 `[[...]]` 开头（如 `ABSL_DEPRECATE_AND_INLINE()` → `[[deprecated]] ABSL_REFACTOR_INLINE`），剥离属性块后递归判定其余别名是否为属性对象宏；
   - 多行函数式宏调用后接成员访问（`ABSL_FLAG(...)\n    .OnUpdate(...)`）时**不置空**：它是表达式链的一部分，置空会让 `.OnUpdate` 成为悬空 ERROR。
 5. `normalizeTestMacros`：`TEST(args) {` 改写为等长 `void <首个标识符>() {`，让测试体成为函数作用域而非文件级孤儿块。函数名取 args 首个标识符以保持与原始字节一致；实参列表允许跨行（`TYPED_TEST(Suite,\n    Name) {`），括号在整个源码中配对，改写保留原区间换行（落在合成声明内部的换行移到声明之后），避免投影合并行影响 `//` 注释与行结构。字符串实参（doctest `TEST_CASE("...")`）无法对齐，列为已知限制（§7.2「字符串实参测试宏」）。合成函数位于命名空间作用域，但 Resolver 将其函数体中的 `this` 绑定到同名测试套件类（见 §4 接收者形态表 `this->` 行）。类型参数化测试宏（`TYPED_TEST`/`TYPED_TEST_P`）的合成函数额外记录 `cpp.template.params=<typename TypeParam>`，使测试体中的 `TypeParam` 按 fixture 类型参数处理：函数式转换 `TypeParam(x)` 不产外部 CALL，局部变量/模板实参中的 `TypeParam` 不产 TYPE_ARG。
 
-`normalizeSyntaxKeywords` 处理少量 tree-sitter-cpp 不接受、语义上可安全剔除的语言形态（全部等长）：`extern template ...` 显式实例化声明置空 `extern`（按 `template_instantiation` 解析，不产新元素）；`using typename Base::x;` 置空 `typename`；GCC `__restrict`/`__restrict__` 置空；标准属性 `[[...]]` 整段置空；`(min)()`/`(max)()`/`(lowest)()`（规避 Windows min/max 宏的括号声明符）去掉名字两侧括号；形参默认值 `= {}` 改写为 `= 0 `；无名指针形参默认值 `X<...>* = nullptr` 置空 `*`；`typename X::Y{`/`typename X::Y(` 等长置空 `typename`；行首裸 `operator=(rhs);` 等长改写为 `*this   =`；预定义宏按语义等长改写（`__FILE__`/`__DATE__`/`__TIME__`/`__TIMESTAMP__`/`__func__`/`__FUNCTION__` → 空字符串字面量 `""` + 空格，`__LINE__`/`__COLUMN__` → `0` + 空格），因为 BDE 测试驱动惯用 `cout << "Error " __FILE__ "(" ...` 把字符串字面量与预定义宏并列，tree-sitter-cpp 会判为 ERROR 并级联吞掉后续定义；这些宏不产生 MACRO 元素，改写不损失宏 USE，字符串/字符字面量、注释与预处理指令行内的同名文本不改写。`normalizeTemplateParamSyntax` 另行处理模板形参默认值：`EnableIf<...>* = nullptr` 的 `*`、`class P = T*` 末尾 `*`、`class P = const T` 前导 `const/volatile`、`typename C = void()` 的 `()` 均等长置空；C++20 概念约束形参（`convertible Return`、`convertible... Args`）的小写概念名等长改写为 `typename`。模板形参不进入 QN，Mores 从原始源码按字节区间取文本，故这些改写不影响产出。
+`normalizeDeclarationMacroDefs` 处理「宏生成函数声明/定义」的通用形态（yomm2 等方法 DSL）：`MACRO(ret, name, (params)) { body }` 与 `MACRO(ret, name, (params));`。这类宏体（BOOST_PP 等）无法展开，tree-sitter 会把 `MACRO(args) {` 误解析成名为宏的伪函数（实参当形参），或对无体调用报 ERROR 并级联污染后续声明（`int main(` 丢失），进而产生文件作用域孤儿 `block$N`。规则按**语法形态而非宏名**识别：行首（可带 `template<...>` 前缀）的已知函数式宏调用、实参中存在「紧跟合法声明符名之后」的整体括号形参元组、调用后进入声明符终止形态（直接 `{`/`;`，或经过 `const`/`&`/`&&`/`noexcept(...)`/`override`/`final`/尾置返回 `->`/`= 0|default|delete`/函数 try 块等后缀），且调用点位于声明作用域（命名空间/类，不在函数体内——避免把断言类表达式语句宏误改成伪函数）。函数名取形参元组紧邻的前一个实参（支持 `::` 限定名、模板方法 `f<...>`、`operator=`、析构 `~T`；限定名合成类外成员定义），形参取该元组内容；返回类型统一写 `void`（不展开无法确定，且不进 QN），析构名不带返回类型，尾置返回形态用 `auto` 占位。改写为非空白改写，上报 `SyntheticIdent` 供解析层覆盖原文；等长约束下放不下时**跳过**而非截断名字或丢弃形参。该规则只处理「带形参元组」的形态，`register_classes(a,b,c);` 等无元组的注册宏不误伤；构造函数初始化列表（`:`）不在识别范围（合成 `void Ctor(...) : base(...)` 非法），列为既定边界。Boost.Test 的 `BOOST_AUTO_TEST_CASE`/`BOOST_AUTO_TEST_SUITE`/`BOOST_FIXTURE_TEST_CASE`（宏体在外部 boost 头，项目内不可见）并入 `normalizeTestMacros` 的已知测试宏表。外部 Boost 属性宏（`BOOST_NORETURN`/`BOOST_NOINLINE`/`BOOST_FORCEINLINE`/`BOOST_NOEXCEPT`/`BOOST_CONSTEXPR` 等）并入 `builtinAttributeMacros` 按属性置空。
 
-Qt/AUI 惯用法的若干等长归一化：`typeMacroBeforeRe` 允许类名后跟 `final`/`sealed`；`attributeObject` 支持多 token 属性组合（`GLM_FUNC_QUALIFIER` → `GLM_CUDA_FUNC_DEF GLM_INLINE`）；可见性/导出/调用约定宏（`API_*`、`*_EXPORT`、`*_IMPORT`、`ZEXPORT`、`JNICALL` 等）在任意位置置空；`emit`/`Q_EMIT` 置空；展开体为 `public`/`private`/`protected` 的访问说明符宏（`signals:` → `public:`）等长改写为展开体；展开体以 `[&]`/`[=]` 结尾的 defer 宏（`AUI_DEFER { ... };`）后接块时置空宏名；展开体直接以 `{` 开头的块包装宏（BDE 的 `BSLMA_TESTALLOCATOR_EXCEPTION_TEST_BEGIN(alloc) { ... }`）后接块时整段置空（宏名 + 实参），使用户块成为普通复合语句，避免被解析成无返回类型的伪函数并污染内部块 QN；此判定不校验宏种类，因为项目级宏并集可能取到同名宏在另一文件的另一种形态；本文件不可见的全大写语句宏后跟「标识符 + `.`/`->`」（`ASSERT_OK obj->f()`）置空宏名。两点保守处理：`operator` 紧邻前的对象式宏仅在其为属性宏时置空（项目级宏并集可能含真实类型宏，如 sqlite3.c 的 `#define float sqlite_int64`，置空会抹掉 `float operator()(...)` 的返回类型）；行首未知全大写宏后立即是 `A::B(`（类外定义且无额外类型 token）时保留，避免把 `ULONG_PTR Cls::method()` 误判为构造器定义并丢失返回类型。空展开的函数式宏后紧跟块时也不置空：它可能是同名函数定义，而对应 `#define` 位于另一条件分支（sqlite3 的占位宏 `#define setBinaryMode(X,Y)`），置空会让函数名与参数丢失、只剩无体名函数。
+`normalizeSyntaxKeywords` 处理少量 tree-sitter-cpp 不接受、语义上可安全剔除的语言形态（全部等长）：C 复数类型说明符 `_Complex`/`_Imaginary` 置空（`float _Complex` 退化为 `float`，元素保留但类型文本丢失复数性）；`extern template ...` 显式实例化声明置空 `extern`（按 `template_instantiation` 解析，不产新元素）；`using typename Base::x;` 置空 `typename`；GCC `__restrict`/`__restrict__` 置空；标准属性 `[[...]]` 整段置空；`(min)()`/`(max)()`/`(lowest)()`（规避 Windows min/max 宏的括号声明符）去掉名字两侧括号；形参默认值 `= {}` 改写为 `= 0 `；无名指针形参默认值 `X<...>* = nullptr` 置空 `*`；行首裸 `operator=(rhs);` 等长改写为 `*this   =`（返回类型写在上一行的 `operator=(参数) {` 是函数定义：括号配平后紧跟 `{`、参数跨行、`noexcept` 等限定符、`;` 或 `= delete/default/0` 时不改写；括号后为 `const/volatile/&` 等引用形参形态的也按声明处理）；预定义宏按语义等长改写（`__FILE__`/`__DATE__`/`__TIME__`/`__TIMESTAMP__`/`__func__`/`__FUNCTION__` → 空字符串字面量 `""` + 空格，`__LINE__`/`__COLUMN__` → `0` + 空格），因为 BDE 测试驱动惯用 `cout << "Error " __FILE__ "(" ...` 把字符串字面量与预定义宏并列，tree-sitter-cpp 会判为 ERROR 并级联吞掉后续定义；这些宏不产生 MACRO 元素，改写不损失宏 USE，字符串/字符字面量、注释与预处理指令行内的同名文本不改写。`normalizeTemplateParamSyntax` 另行处理模板形参默认值：`EnableIf<...>* = nullptr` 的 `*`、`class P = T*` 末尾 `*`、`class P = const T` 前导 `const/volatile`、`typename C = void()` 的 `()` 均等长置空；C++20 概念约束形参（`convertible Return`、`convertible... Args`）的小写概念名等长改写为 `typename`。模板形参不进入 QN，Mores 从原始源码按字节区间取文本，故这些改写不影响产出。
+
+跨行的语言形态统一在整缓冲区上处理，不依赖逐行规则（逐行规则在关键字与操作数之间出现换行/空行/注释时会静默失效）：`normalizeExternTemplate` 处理 `extern\ntemplate class X<int>;`；`normalizeConstevalIf` 允许 `if` 与 `consteval` 之间是任意空白、换行、注释及 `!`；`normalizeControlKeywordMacros` 的 pending 状态会跨空行、单行注释与多行块注释持续到真正见到宏名。`matchAngleClose` 对括号/方括号内的 `<`/`>` 不配平，因此 `typename X<(N > 0)>()`、`typename X<decltype(a > b)>()` 中作为关系运算符的 `>` 不会被误当模板右界。
+
+表达式位置的依赖类型初始化（`typename X<...>(...)`、`typename X::Y{...}`）由 `normalizeTypenameFunctionalCast` 在整缓冲区上统一处理并置空 `typename`：tree-sitter-cpp 不接受 `typename` 出现在函数实参/初始化器位置，跨行形态（`priv(other, typename conjunction<...>())`）会把**整个调用表达式**判成 ERROR，使该函数体内全部 CALL/USE 静默丢失。匹配要求 `typename` 后是「限定名（每段可带模板实参，支持 `::template`，允许前导 `::`）紧跟 `(` 或 `{`」，并跳过注释、字符串与预处理指令行；声明/基类/`using`/返回类型/模板形参中的 `typename` 原样保留。该规则取代原先逐行、只识别单行 `{`/`(` 的处理，单行与跨行形态口径一致。
+
+实现上按「对象 + 规则」组织（`x/cpp/preproc/`）：`Catalog`（catalog.go）统一回答宏名/种类与展开体角色（`MacroRole` 位掩码：属性/类型/声明/守卫/控制流/拼接/默认值），规则只按「位置 + 角色」决策；`Document`（document.go）持有只读 `src` 与等长 `out`，所有写入经 `Blank/Rewrite`；`normalizePipeline`（macro.go）登记顶层阶段顺序；行内规则以 `lineNormalizers` 注册表（rules_line.go）按顺序执行，文件级规则为 `fileNormalizers`（按规则族拆在 rules_attr.go / rules_decl.go / rules_testmacro.go，共享词法辅助在 rules_file.go）；词法/括号辅助在 scanner.go，非宏语言形态在 syntax_fixups.go；跨 parser/preproc/helper 共用的字节级原语（`skipQuoted` / `lineEnd` / `isIdentChar`）统一在 `x/cpp/scan`，换行截断/是否含换行等口径由参数显式表达。`Document.Claim` 记录 token 归属，表达规则优先级：高优先级规则改写后，低优先级规则跳过同一 token（例如守卫宏改写为 `if` 后，声明类型宏规则不再把其条件实参当类型宏实参置空；守卫宏自身是否继续整段置空由 `blankLeadingMacros` 按展开体形态一次决定）；文件级规则同样需让出守卫宏等由行级改写的 token。行首三条互斥规则（限定符返回类型宏 → 守卫宏 → 独立语句宏）已合并为 `blankLeadingMacros`，一次读取首 token 后按优先级分派，避免重复扫描与顺序覆写。新增宏形态时优先扩角色或在注册表登记规则，避免在多个 pass 里追加位置守卫。
+
+Qt/AUI 惯用法的若干等长归一化：`typeMacroBeforeRe` 允许类名后跟 `final`/`sealed`；`attributeObject` 支持多 token 属性组合（`GLM_FUNC_QUALIFIER` → `GLM_CUDA_FUNC_DEF GLM_INLINE`）；可见性/导出/调用约定宏（`API_*`、`*_EXPORT`、`*_IMPORT`、`ZEXPORT`、`JNICALL` 等）在任意位置置空；`emit`/`Q_EMIT` 置空；展开体为 `public`/`private`/`protected` 的访问说明符宏（`signals:` → `public:`）等长改写为展开体；展开体以 `[&]`/`[=]` 结尾的 defer 宏（`AUI_DEFER { ... };`）后接块时置空宏名；展开体以 `:` 开头的**基类子句宏**（`#define static_ : xtd::static_object`，用于 `class console final static_ {`）与以 `->` 开头、前一 token 为 `)` 的**尾置返回宏**（`#define async_ -> task<>`）置空宏名，恢复为 `class console final {` / `auto f() {`（基类/返回类型因宏不展开不建模）；展开体**恰为纯 lambda 捕获头**（`#define delegate_ [&]`）的对象宏，调用点后接 `{`/`(` 时把宏名等长改写为捕获头（`[&]`），使 `x += delegate_{...}` 成为 lambda 表达式而非复合字面量（后者块内 `;` 会被判 ERROR）；展开体直接以 `{` 开头的块包装宏（BDE 的 `BSLMA_TESTALLOCATOR_EXCEPTION_TEST_BEGIN(alloc) { ... }`）后接块时整段置空（宏名 + 实参），使用户块成为普通复合语句，避免被解析成无返回类型的伪函数并污染内部块 QN；此判定不校验宏种类，因为项目级宏并集可能取到同名宏在另一文件的另一种形态；本文件不可见的全大写语句宏后跟「标识符 + `.`/`->`」（`ASSERT_OK obj->f()`）置空宏名。两点保守处理：`operator` 紧邻前的对象式宏仅在其为属性宏时置空（项目级宏并集可能含真实类型宏，如 sqlite3.c 的 `#define float sqlite_int64`，置空会抹掉 `float operator()(...)` 的返回类型）；行首未知全大写宏后立即是 `A::B(`（类外定义且无额外类型 token）时保留，避免把 `ULONG_PTR Cls::method()` 误判为构造器定义并丢失返回类型。空展开的函数式宏后紧跟块时也不置空：它可能是同名函数定义，而对应 `#define` 位于另一条件分支（sqlite3 的占位宏 `#define setBinaryMode(X,Y)`），置空会让函数名与参数丢失、只剩无体名函数。
 
 Collector 另有一处兜底：函数体内的 `obj.method() = 0;` / `mutable_size() = 0;` 会被 tree-sitter 解析成无函数体、无返回类型的 `function_definition` + `pure_virtual_clause`（与纯虚声明同形）。真实纯虚声明在类体内是 `field_declaration`，故 Collector 跳过「无 body / 无 type / 含 `pure_virtual_clause`」的 function_definition，避免产出 `outer()::method()` 这类伪函数元素。
+
+`<关键字> <MACRO> (cond)`（对象式宏展开为 `constexpr`、空或属性，如 SaneCppLibraries 的 `SC_LANGUAGE_IF_CONSTEXPR`）：关键字集合为 `if`/`while`/`switch`/`for`/`static_assert`/`catch`/`alignas`——这些位置只允许直接跟 `(`，中间出现的标识符必为宏。`normalizeControlKeywordMacros` 逐行（并跨行处理行注释/块注释后的操作数）把宏名等长置空、保留括号实参；`if` 后仅 `constexpr`/`consteval` 两个真实关键字保留。属性宏规则若发现宏名已被该修正置空，则不再把实参一并置空（否则留下无条件的裸关键字与块，级联 ERROR 会把后续类/命名空间——尤其类外 `template <...> struct A<T>::B`——整段吞进伪函数，产生 `f()::NS::Type` 形式的错误 QN）。跳过注释、字符串与预处理指令行；真实关键字 `if constexpr`/`if consteval` 不受影响。
 
 另有一处针对枚举的等长归一化：匿名枚举 + 非内置底层类型（`enum : interval_type { ... }`）tree-sitter 只接受内置类型作底层类型，否则把 `:` 解析成 ERROR 并把底层类型填进枚举名。`normalizeAnonymousEnumBase` 置空 `: TYPE` 保留 `enum { ... }`（匿名枚举常量挂当前容器；该形态的底层类型未单独建模）。Collector 另有兜底：若 `enum` 与 name 字段文本之间存在 `:`，判定 name 是底层类型而非枚举名，按匿名枚举处理，避免产出与 typedef 同名的伪 ENUM。
 
@@ -406,7 +451,29 @@ Collector 另有一处兜底：函数体内的 `obj.method() = 0;` / `mutable_si
 
 宏名识别：本文件有 `#define` 时用宏表；宏定义在被包含头文件（本文件不可见）时，按「全大写且含下划线」的宏名形态兜底（`isMacroLikeName`）。除项目内宏外，另内置少量平台/标准库宏：纯属性对象宏（`CALLBACK`/`WINAPI` 等调用约定、glibc `__BEGIN_DECLS`/`__END_DECLS`、`<inttypes.h>` 的 `PRI*8/16/32/64/MAX` 格式化串）按属性置空；纯属性函数宏（GNU `__attribute__((...))`、MSVC `__declspec(...)`）在属性调用位置连同实参置空。
 
-宏表构建（`preproc.BuildMacroIndex`）按翻译单元（文件 + 传递 include 闭包）求可见宏，并以项目级并集兜底头文件片段场景。`.inc` 宏片段（如 protobuf `port_def.inc`、`port_undef.inc`）不在语言的扫描扩展名内，但常被头文件 include 并定义属性/可见性宏；构建宏表时会递归收集 root 下的 `.inc` 作为**仅用于宏表**的输入（不参与元素收集），否则 `PROTOBUF_NONNULL` 等宏会被当作标识符劈裂声明语法。项目级并集取「曾定义」并集（忽略 `#undef`）：成对的 `def.inc`/`undef.inc` 在文件末尾撤销宏，按最终状态会漏掉中途使用点；单文件 TU 表仍严格尊重 `#undef`。
+宏表构建（`preproc.BuildMacroIndex`）按翻译单元（文件 + 传递 include 闭包）求可见宏，并以项目级并集兜底头文件片段场景。`.inc` 宏片段（如 protobuf `port_def.inc`、`port_undef.inc`）不在语言的扫描扩展名内，但常被头文件 include 并定义属性/可见性宏；构建宏表时会递归收集 root 下的 `.inc` 作为**仅用于宏表**的输入（不参与元素收集），否则 `PROTOBUF_NONNULL` 等宏会被当作标识符劈裂声明语法。项目级并集取「曾定义」并集（忽略 `#undef`）：成对的 `def.inc`/`undef.inc` 在文件末尾撤销宏，按最终状态会漏掉中途使用点；单文件 TU 表仍严格尊重 `#undef`。项目级并集不采纳「**定义在实现文件（`.c/.cc/.cpp/.cxx/.m/.mm`）** 的含小写字母函数式宏」（如 `#define swap(a,i,j)`）：它们多是局部辅助宏，套到无关文件会把同名真实方法/调用当成宏调用置空；此类宏只在真实可见的 TU 表内生效。**头文件里的小写函数式宏是跨 TU 公共宏，必须进并集**：否则其别名链（xtd 的 `block_scope_` → `using_` → `for`）在无关文件断链，控制流归一化失效并产生 tree-sitter ERROR。全大写函数宏（如 `SWAP`/`REQUIRE`）无论定义在何处仍进并集兜底头文件片段场景。展开体恰为 `__VA_ARGS__`（允许末尾带 `;`）的透传宏（如 `#define OF_DEPRECATED_MSG(message, ...) __VA_ARGS__`）按具名参数个数丢弃前缀实参、保留可变实参，展开体自带分号时在调用点右括号位等长补 `;`，使被包裹的声明/类恢复正常解析。声明行首的「全大写 `NAME(...)`」需区分类型产出宏与函数名：`)` 之后是 `;`/`{`/`noexcept`/`throw`/`const`/`volatile`/`override`/`final`/`requires`/`->`/`= delete`/引用限定、GCC/MSVC 属性（`__attribute__`/`__declspec`/`alignas`）或展开为函数后缀的对象宏（`API_NOEXCEPT`）时按函数声明处理，保留参数不置空（如 `int32 FPS() noexcept;`、`auto GCD(T,T) noexcept;`）；仅当其后仍有声明符（`vec_of(int) v;`、`TYPE_OF(X) (*fp)(int);`）时才按类型宏只置空实参。
+
+### 5.7.1 平台/编译器扩展形态（`platform_fixups.go`）
+
+tbox、OpenSiv3D 等代码大量使用「未包含系统头 + 平台宏」，这些形态不展开宏就无法解析。统一按「只改宏相关 token、保持字节长度」恢复为等价可解析结构，且不引入项目专用宏名：
+
+- **GNU 命名可变参数宏**：`#define f(x, fmt, arg...)` 的 `arg...` 会让 tree-sitter 在 `...` 处产生 ERROR，整条宏定义异常。`blankMacroDefineVariadicParams` 只置空形参名、保留 `...`，恢复标准可变参数形态。
+- **调用约定宏**：`WSAAPI`/`WINAPI`/`__cdecl` 等未包含头文件时残留在声明符中（`typedef int (WSAAPI* fp)(...)`）。`blankCallingConventionMacros` 按内置集合与宏展开链置空，保留声明符结构。
+- **GNU 扩展内联汇编**：`__asm__ __volatile__("..." : 输出 : 输入 : clobber)` 的冒号操作数被大量判为 ERROR 并吞掉后续语句。`normalizeInlineAsmStatements` 按字符串感知的括号配对整段置空语句位置的汇编；`#define` 体内的 asm 不处理（避免抹掉续行反斜杠）。
+- **语句前缀宏**：`tb_for_all(type, item, c) stmt;` 展开为控制流/声明序列。`blankStatementMacroPrefixes` 仅对展开体含控制流/语句（word-boundary 判定 `for`/`while`/`if`/`switch`/`do`/`else` 或含 `;{}`）的已知函数式宏置空调用、保留后续语句。
+- **类型实参宏**：`tb_va_arg(args, tb_size_t*)`、`nalloc_type(n, struct kevent)` 的实参是类型语法而非表达式。`replaceTypeArgMacroCalls` 在实参含 `const/volatile/struct/union/enum/typename/class` 或 `::`、或整参为「类型名+指针」时等长替换为 `0`。
+- **属性宏与 token-paste 类型宏**：`typedef __tb_pool_data_aligned__ struct` 的属性宏、`typedef __tb_typeref__(pool);` 被整体置空后产生的 `typedef ;` 均报错并丢失元素。`blankResolvedAttributeMacros`（沿宏展开链识别 attribute/aligned/declspec）与 `repairTypedefMacroOnly`（按宏体末尾 `A##P##B` 合成别名，写成 `void A<arg>B`）恢复别名元素。
+- **置空后遗留的逗号**：初始化列表首元素宏被置空后留下 `{,` / `{ ,`，`removeDanglingInitializerCommas` 等长置空多余逗号。
+- **Windows SAL 标注宏**：`_In_`/`_In_opt_`/`_Out_`/`_Ret_` 等未包含 `sal.h` 时残留在形参中，会把 WinMain 等声明解析成变量序列或劈裂语法。`blankBuiltinAnnotations` 按内置 SAL 集合（对象式直接置空、函数式 `_In_reads_(n)`/`_Out_writes_(n)` 连同实参置空）处理；同时覆盖 `EMSCRIPTEN_KEEPALIVE` 等导出属性。
+- **Emscripten JS 内嵌宏**：`EM_JS(ret, name, (params), { js })` 展开为函数定义，未展开时整段连同 JS 体的 `(){};`/运算符被解析成大量 ERROR 与幻影变量。`normalizeEmscriptenMacros` 解析前三个实参改写为 `ret name (params) { }`（其余补空格、保留换行），并置空调用末尾 `;`（`void f(){};` 会被 tree-sitter 折叠成 declaration）；合成区间上报 `SyntheticIdent`，使 Collector 取到正确函数名与形参类型。`EM_ASM*` 整体替换为 `0`。
+- **编译器内建变参/类型实参宏**：`va_arg(ap, TYPE)` 第二实参是类型语法，tree-sitter-cpp 判为 ERROR——仅把类型实参替换为 `0`，保留第一实参的 USE；`__builtin_types_compatible_p(int, float)`、`__builtin_offsetof(struct S, x)` 整段实参是类型语法，整调用替换为 `0`。
+- **编译器/工具链内置限定符词表**：CUDA/OpenCL 的存储/地址空间限定符（`__global__`/`__device__`/`__host__`/`__shared__`/`__constant__`/`__managed__`/`__noinline__`/`__forceinline__`；OpenCL `__kernel`/`__global`/`__local`/`__private`/`__generic`/`__read_only` 等）、MSVC 指针限定符（`__w64`/`__ptr32`/`__ptr64`/`__sptr`/`__uptr`/`__unaligned`）、GNU 关键字别名（`__signed__`/`__volatile__`/`__const__`/`__restrict__` 等）都不是 C/C++ 关键字。未包含对应头文件时残留为标识符，会把声明劈裂成变量或直接 ERROR；`blankBuiltinAnnotations` 按内置词表逐 token 置空，保留其后的真实类型/声明名。
+- **CUDA kernel 启动语法**：`k<<<grid, block, shmem, stream>>>(args)` 不是 C++ 语法，tree-sitter-cpp 在三重尖括号处判 missing。`blankCudaKernelLaunch` 把 `<<<...>>>` 整段置空，退化为普通调用 `k(args)`；模板嵌套只用单个 `<` 起始，不会误命中。
+- **类型表达式 `typeof`/`__uuidof`**：GNU `typeof(x)`/`__typeof__(x)` 是类型说明符，MSVC `__uuidof(expr)` 是表达式。`replaceBuiltinTypeExpressions` 在前者位置等长写入 `int`、后者整段置空并写 `0`；跳过字符串/注释/预处理行。真实类型信息不在宏原文中，退化为 `int` 只为恢复声明结构。
+- **GNU case 范围标签**：`case A ... B:`（GCC range case）不被 tree-sitter-cpp 支持。`normalizeCaseRanges` 只置空 `... B`（保留 `case A:`），字符串/注释与括号内 `...` 不误伤。
+- **CUDA/MSVC 语句级宏**：`__launch_bounds__(...)`、`__pragma(...)` 既非关键字亦不在既有属性词表，登记为函数式内置标注整段置空（`__attribute__`/`__declspec`/`_Pragma` 已由属性规则处理，不重复登记）。
+
+**非空白改写区间必须回读改写文本**：绝大多数归一化只把 token 置为空格，Collector 按 AST 字节区间回原始 `content` 取文本仍能得到真实名字。但 `repairTypedefMacroOnly` 合成出的别名（`tb_pool_ref_t`）在原文中并不存在，原文该区间是 `__tb_typeref__(pool)`；若仍回原文取文本，声明符名会变成 `typeref__(poo`、底层类型变成 `__tb`。因此归一化把「非空白改写区间」上报为 `SyntheticIdent`（`NormalizeMacrosWithAnns`），Parser 在这些区间用归一化文本覆盖 `content` 后再交给 Collector/Enricher，区间外仍是原始源码。区间等长，Location 与字节坐标不变。
 
 ### 5.8 「裸调用 + 换行 + `<<`」歧义归一化（`normalizeShiftCalls`）
 
@@ -438,6 +505,27 @@ tree-sitter C++ grammar 不允许 `destructor_name` 带模板实参，会把 `~H
 - 限定 `precededByScope`（前为 `::`）以排除 `~static_cast<Bits>(0)` 这类按位取反的转换表达式。
 - 等长替换，字节偏移与行号不变；析构名文本变为 `~Ident`，与头文件声明 QN 正常配对（ImplLink）。
 - 覆盖 caffe 中 `hdf5_data_layer.cpp`/`hdf5_output_layer.cpp`/`image_data_layer.cpp`/`window_data_layer.cpp` 等 4 处此前丢失的析构定义。
+
+### 5.10 声明前置装饰行归一化（`normalizeDeclarationDecorators`）
+
+tree-sitter 会把「前一条独立 token（裸函数式宏调用 / 对象式宏 / Objective-C `@`指令）」粘连到随后的声明关键字上，产生结构性误解析：关键字被当成元素名、真实名进 `ERROR`、类体被当成函数体。例如：
+
+```cpp
+DECL_MACRO(m)
+namespace N { int a; }   // → function_definition（宏名作返回类型、`namespace` 作函数名）
+class C { int a; };      // → function_definition（`class` 作函数名、C 进 ERROR、类体当函数体）
+enum E { A, B };         // → declaration（`enum` 作变量名、E 进 ERROR）
+```
+
+解析前对 `namespace/class/struct/union/enum/template/using/typedef/extern/static/constexpr/consteval/constinit/inline/friend/export/thread_local/virtual/explicit` 起首的声明**以及类体访问说明符 `public:/private:/protected:`**，若其紧邻前存在「装饰行」，则把这些装饰行按字节**等长置空**（保留换行、偏移、行号），使后续声明被语法正确解析。要点：
+
+- **装饰行判定**：`@` 指令整行；函数式宏调用 `IDENT(...)` 其后本行仅余空白/行注释；对象式宏 `IDENT` 独占一行。连续多个装饰行一并置空（否则剩余调用仍会粘连）。
+- **装饰行紧跟访问说明符**（如 Qt `Q_OBJECT\npublic:`）：若不置空，tree-sitter 会把宏当成类型、`public` 当字段名、`: void f()` 当位域——方法丢失且产生以 `public/private/protected` 命名的幻影字段。置空装饰行后 `public:` 恢复为访问说明符、成员声明正确归属。
+- **装饰行紧跟析构/运算符声明器**：`~` 析构函数（`MACRO\n~D();`）若不置空会整条丢失；`operator`/转换运算符（`MACRO\noperator bool() const;`）若不置空会把 `operator` 吞进 ERROR、名称退化为 `bool`。二者均纳入触发（`~` 与 `operator`），置空后恢复为正确的析构/运算符元素。
+- 普通类型名/构造名（`MACRO\nFoo x;`）**不作触发**：tree-sitter 能恢复到正确声明名，且块作用域内裸调用后跟标识符可能是合法的语句式宏，置空反而会丢语句。
+- **以分号收尾的 `IDENT(...);` 不视为装饰行**：它是合法 C++ 声明/表达式语句（类体内构造函数声明 `Widget();`、成员函数声明 `void f();`），分号是硬终止符、不会产生粘连，置空会误清类内声明。
+- **负例保护**：裸调用后跟具体类型/表达式（`foo();\nint x`、`LOG(x)\nreturn`）、调用后同行仍有代码（`DECL(x) int y;`）、`#define` 续行体，均不改动。
+- 从根上消除幻影元素与作用域塌陷，避免在 Collector 上逐关键字打补丁；`namespace` 关键字作函数名的幻影、`class/struct/union/enum…` 关键字作元素名的幻影均由本归一化消除。
 
 ## 6. QN 与解析规则
 
@@ -538,6 +626,8 @@ type expr struct {
 - **前导 `::` 的调用按绝对 QN 解析**：`::g_global_fn(...)` / `::testing::PrintToString(...)` 只在全局/绝对 QN 查找（`lookupAbsoluteFunc`），不补当前命名空间前缀，避免 `::accept` 命中 `sockets::accept`；命中源码全局函数时返回源码元素，否则兜底外部符号。
 - Binder 在类型绑定时**递归展开**别名链（最多 8 层防环），再解析为 QN。别名链展开到**模板类型参数**时停止：`using ParentType = P` 的 `P` 不是可解析类型，不能按文件短名命中另一类的 `using P = int;`；此时保留别名自身 QN（与模板别名退化口径一致）。Resolver 侧对底层为模板参数的别名返回“类型未知”，不拼 `ParentType::method` 幻影。
 - **别名查找按作用域优先级**（`findAliasElem`）：限定名精确 → owner 词法作用域上溯（`Outer::Inner::v` 先查 `Outer::Inner::alias_t`）→ 文件内短名 → 全局短名（**仅唯一候选**）。全局存在多个同名别名时视为歧义、不展开，交给 `ResolveType` 按文件作用域解析。这保证嵌套类遮蔽与跨文件同名 typedef（`value_type`/`size_type`）各按自身作用域展开。
+- **类体内的 using 声明不是文件级类型别名**：`using Base::member;` / `using Base::Base;` 只把基类成员/构造器引入派生类，不向文件或命名空间作用域引入类型。Collector 为 using 声明维护「类型位置」视图（`UsingTypeAlias`），仅文件/命名空间作用域的 using 进入；类型解析（`ResolveTypeText`/`lookupTypeAt`/传递 include）只查该视图，成员与函数查找仍用全量视图。否则 `using Base::Response;` 会让同文件裸类型名 `Response` 解析成 `Base::Response`，成员调用 QN 退化为 `Base::Response::method`。
+- **类型别名的跨文件/跨作用域可见性**：文件内短名回退要求别名所在命名空间是使用点的词法祖先；跨文件全局短名回退只接受**全局作用域**别名。命名空间/类内的成员别名（`rpc::Skeleton::Request`）对未 include 它的文件不可见，不能被裸名 `Request` 命中并展开成 `Operation::Request`。
 - **模板别名退化保护**：`template<class T> using Vec = T*;` 的底层展开为模板变量 `T`（无意义），此时保留别名自身 QN（`Vec`）而非 `T`。
 - **concept 不参与别名展开**：C++20 concept 的 `cpp.type.underlying` 是约束表达式（如 `sizeof(T) <= 4`）而非类型，元素带 `cpp.type.is_concept=true`；Binder 的别名查找与底层类型绑定均跳过 concept，避免同名类型引用被约束表达式污染。
 - **匿名承载 typedef 不展开**：`typedef struct {...} Point;` 的底层文本是匿名结构体（`struct { int x; int y; }`），不是可解析的类型名；此时别名本身即目标类型，Binder 直接绑定到 `Point`。否则变量的 `cpp.variable.type_with_qn` 会退化为匿名结构体文本，`p.x` 的接收者类型解析失败后退回全局短名扫描，命中同名参数/变量（结果随并行收集顺序变化而不确定）。
@@ -556,7 +646,7 @@ type expr struct {
 - 基本类型（`int`/`double`/`size_t`/… 及 `auto`）→ 产 `PRIMITIVE` 元素。
 - 模板类型变量（单大写字母 `T`/`E`/`S`/`K`/`V`）→ 不产外部元素。
 - 其余 → 外部符号，`NamespaceQN` 按 `::` 拆分取前缀，无 `::` 归 `<external>`。
-  不复用 `model.NewExternalElement`（其按点号拆分，C++ QN 会拆错），使用 `x/cpp/helper.NewExternalElement`。
+  `x/cpp/helper.NewExternalElement` 委托 `model.NewExternalElementSep(..., "::")`，与 Java 共用同一构造逻辑。
 - **已解析 QN 优先**：Binder 已给出限定 QN（如 `caffe::Datum`）但源码集内无定义时，外部兜底保留该 QN；不能用原始短名（`Datum`）重新解析，否则会丢掉命名空间。
 - using 目标不在源码内时，`lookupTypeAt` 直接返回目标限定名的外部符号，**不回退全局短名**（避免命中其它文件的同名类型）。
 - `using std::map;` 等外部 `using` 目标无源码种类信息，无法区分类型与函数，统一按外部 `FUNCTION` 兜底（`using std::isnan;` 等真函数恰好正确）；QN 与 USE 依赖边正确，目标 Kind 为已知边界。
@@ -591,6 +681,8 @@ type expr struct {
 | P1 | Parser | **宏体不展开** | `#define` 只收集宏名/宏体/形参/可变参数标记；宏**使用**已链接为 `USE → MACRO`，但宏体展开后产生的类型/调用语义仍不可追踪（如 `#define NEW(T) new T()` 的构造不可见） | 既定边界（不做完整预处理）。路标 Phase 1：可选做简单对象宏/函数宏的有限展开 |
 | P1 | Parser | **原始树含 ERROR 时降级** | 原始树有 `ERROR` 时无法作全分支树，退回逐分支投影；嵌套条件组合仍可能漏元素（实测 caffe 14 / protobuf 35 文件受影响） | 已知代价。路标 Phase 1：错误恢复容错（局部重解析 / 分支枚举补全） |
 | P1 | Binder / 索引 | **无 include 可见性（per-TU）** | 别名/类型查找全局生效，不检查 `#include` 关系；跨 TU 同名符号可能互相可见。与 §2.3.2 同源，属索引层设计边界 | 已知边界。路标 Phase 1：按 include 图裁剪可见性（先做头文件→源文件的直接可见集） |
+| P1 | Resolver | **依赖类型不跨文件绑定** | 模板形参及其别名（`A`/`Dtype`/`Allocator`、`using B = A`、`shared_ptr<Dtype>`、`typename Dtype::type`）实际类型未知，类型查找一律返回 nil，绝不跨文件命中同名真实类型/别名；其上派生出的 CALL/USE/CAST/TYPE_ARG/PARAMETER/RETURN 不产关系（目标不可静态确定），但方法/函数本身（如 `get()`）仍正常解析 | 既定口径，非缺陷 |
+| P1 | Resolver | **不合成幻影外部符号** | 源码类型（类型链内无外部类型）缺成员时不产外部方法/函数；`this->m`/`(*this).m`、表达式接收者（`arr[0].m`、`a.b.c`）与依赖别名接收者不退化为裸名或 `this::m`；接收者为未声明的裸标识符（`zz.m()`）仍按外部 `zz::m` 保留；继承自外部基类（`struct E : std::vector<int>`）的方法仍保留为外部方法（收紧不误伤） | 既定口径，非缺陷 |
 | P3 | Resolver | **外部类型链式部分恢复** | 外部类型方法已按内置返回类型表恢复部分链式传播（`s.substr(1).append()` → `std::string::append`）；表中未收录的方法（如容器 `at()`/`begin()` 返回元素或迭代器）仍断开退回短名 | 已知边界。路标 Phase 1：按需扩充返回类型表 |
 | P3 | Collector | **模板实例化仍共用元素** | `Box<int>` 与 `Box<double>` 共用 `Box` 元素，QN 剥离模板实参；实例化实参记 `cpp.template.args` 供度量，不拆元素。同一规则作用于参数签名：`f(vector<A>)` 与 `f(vector<B>)` 归一为 `f(vector)` 而合并（`collector/cpp/param/signature.cpp` 锁定 `Blob<Dtype>*`→`Blob*`） | 既定边界 |
 | P3 | Collector | **模板特化不单独建模** | 显式/偏特化与主模板同 QN、成员并入主模板（不产 `$N`）；主模板聚合 `cpp.template.specializations`，特化成员记 `is_specialization` + `specialization_args` 以区分归属 | 既定边界 |
@@ -606,6 +698,8 @@ type expr struct {
 | P3 | Collector | **头文件重复包含** | 无 include guard 求解；同一头文件被多个源 include 时各产一条 Import | 既定口径 |
 | P3 | Linker | **链接规范不参与签名** | `extern "C"` 与 C++ 链接、匿名 namespace 内部链接的同名同参函数按签名合并；同一程序内混用属 ODR 违规，极罕见 | 已知边界 |
 | P3 | Extractor | **`$N` 元素增量** | 原始树补齐多分支同名符号时产生 `$N` 变体（实测 caffe +16、cpp-httplib +2，其余 0）；属真实多分支定义 | 已接受 |
+| P3 | Parser | **显式运算符调用** | `p.operator->()`、`this->operator++()` 等显式运算符语法不在 tree-sitter-cpp 的表达式语法内，调用所在文件会记 `tree-sitter ERROR` warning；该调用点不产 CALL/USE，但类内运算符声明/定义仍正常建模 | 已知边界 |
+| P3 | Parser | **Objective-C 语法** | `@interface`/`@end`/`- (void)foo;` 等 Objective-C 扩展不在 tree-sitter-cpp 语法内；且 `.mm`/`.m` 不在扫描扩展名列表中（仅 `.c/.h/.cc/.cpp/.cxx/.hpp/.hh/.hxx/.inl/.ipp/.tpp`），正常不会进入分析。仅在 `.h` 中混写 Objective-C 时记为边界 | 已知边界 |
 | P3 | Resolver | **可调用对象 / 函数指针调用边界** | `obj(args)` 解析到声明类型的 `operator()`；函数指针变量 `fp(args)` 按初始化器绑定的函数解析（`= foo` / `= &foo`），后续赋值重绑定与成员函数指针调用不追踪；**函数指针字段** `ptr->fn(args)` 解析到同名方法槽（`Kind=METHOD`，带 `cpp.call.is_indirect=true`），不指向 FIELD；下标取出函数指针后的间接调用（`fns[i](x)`、`map[k](x)`）无静态目标，不产 CALL（不拼空名幻影）；`(*f())()` 这类「调用结果指针解引用后调用」的间接调用不产 CALL，只保留内层 `f()` 的 CALL（不重复记为对 `f` 的调用） | 已知边界 |
 
 > 说明：表中「既定口径/已知边界」是**有意为之**的取舍，不是待办；「未实现/待修/路标」才是后续优化对象。审计时若发现实现与 §7.1 口径不一致，按缺陷处理；若与 §7.2 描述一致，按边界接受。
@@ -641,7 +735,7 @@ type expr struct {
 
 - 三层测试 + e2e 黄金回归集，全部位于 `x/cpp/test/`。
 - 测试文件按语言归属拆分：`*_base_test.go`（C/C++ 共享）、`*_c_test.go`（C 独有）、`*_cpp_test.go`（C++ 独有）；共享断言集中在 `assert_helper.go`。
-- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（2053 元素 + 3575 关系，LevelBalanced）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
+- e2e 基线：`x/cpp/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；计数以快照为准）。元素与关系条目均含 `Path`，元素去重键为 `QN|Kind|Path`，跨文件同 QN 不再互相覆盖；关系层在快照渲染时去除完全相同的行（同一 QN 的声明/定义会产生同序列化结果的结构关系），动作关系因 `Location` 不同保留多位置产出。
 - 元素覆盖（基线实测）：FILE 140 / NAMESPACE 106 / CLASS 34 / STRUCT 180 / ENUM 31 / ENUM_CONSTANT 67 / TYPE 61 / MACRO 60 / FIELD 244 / FUNCTION 203 / FUNCTION_DECL 86 / METHOD 91 / METHOD_DECL 112 / VARIABLE 571 / SCOPE_BLOCK 39 / LAMBDA 28。
 - 关系覆盖（基线实测）：CONTAIN 2282 / USE 411 / ASSIGN 237 / TYPE_ARG 161 / CALL 116 / IMPL_LINK 93 / PARAMETER 88 / IMPORT 50 / RETURN 48 / EXTEND 29 / CAPTURE 24 / CAST 15 / CREATE 9 / THROW 7 / OVERRIDE 3 / FRIEND 2。
 - 基线（LevelBalanced）中 PARAMETER/RETURN 大幅减少，是因为当前样例的参数/返回类型多为基本类型（`int`/`void`），被外部符号降噪过滤；CONTAIN/USE/ASSIGN 等指向源码符号的关系不受影响。
@@ -725,6 +819,9 @@ type expr struct {
   | `TestLinkerCppImplLinkDirection` | ImplLink 方向定义→声明 |
   | `TestLinkerCppVariableImplLink` | extern 全局变量声明/定义建 ImplLink（定义 .cpp → 声明 .h） |
   | `TestLinkerCppVariableImplLinkElaborated` | 变量 ImplLink 签名归一化 elaborated-type：声明 `extern struct ElabNode v;` 与定义 `ElabNode v;` 仍配对 |
+  | `TestLinkerCppImplLinkImplHeader` | 声明头末尾 include 实现头形态：方法与 extern 变量均建 ImplLink（定义 → 声明） |
+  | `TestLinkerCppImplLinkSiblingHeaders` | 声明头与实现头由第三个头共同包含形态：同一 TU 判定下建 ImplLink |
+  | `TestLinkerCppImplLinkVisibilityMatrix` | 同一 TU 可见性 + 签名归一矩阵：传递 include、尖括号后缀、共同包含者是 .cc、声明头间接包含实现头、extern "C"、嵌套/C++17 namespace、默认实参、const&/noexcept 成员、重载区分；负例：无包含不配、跨 TU 不交叉、同名不同类型不配；变量 typedef/基本类型等价拼写配对 |
   | `TestResolverCall` | 自由函数/成员/指针成员/静态/命名空间限定调用 |
   | `TestResolverCreate` | `new` 表达式 + 构造器 CALL |
   | `TestResolverUse` / `TestResolverAssign` | 变量/字段/枚举常量读写 |
@@ -781,12 +878,13 @@ type expr struct {
   - `core/global_context_test.go`：`TestGlobalContextCrossFileSameQN`（跨文件同 QN+Kind 共存）、`TestGlobalContextSameFileSameQN`（同文件同键幂等）、`TestGlobalContextDeclDefSameFile`（声明/定义同键时定义覆盖）。
   - `x/cpp/collector/normalize_test.go`：`TestNormalizeQualifiedCRLF`（剥 `\r`）、`TestNormalizeQualifiedLeadingGlobal`（剥前导 `::`）。
   - `x/cpp/preproc/projector_test.go`：投影/宏归一化各形态（类型注解宏、返回类型宏、语句宏、测试宏含跨行实参、函数式宏作类型名、operator/尾随宏等）；`TestNormalizeMacroComments`（宏体内块注释等长置空、保留续行与行结构，宏外注释不受影响）；原始字符串内的 `#if 0` 不被识别为指令（B2，含自定义分隔符）。
+  - `x/cpp/test/preproc/platform_fixups_test.go`：`TestPlatformSyntaxFixupsMatrix` 穷举平台/编译器扩展形态（命名可变参数、调用约定、内联汇编、语句前缀宏、类型实参宏、属性宏、token-paste 类型宏、前导逗号、Windows SAL 标注、Emscripten `EM_JS`/`EM_ASM*`、`va_arg`、CUDA/OpenCL 限定符与 kernel 启动、`__launch_bounds__`/`__pragma`、`typeof`/`__typeof__`/`__uuidof`、GNU case 范围、MSVC/GNU 限定符别名，含模板/移位/case/标识符子串等负例）并断言等长与零 ERROR；`TestTypedefTokenPasteSyntheticIdent` 断言合成别名区间上报。`x/cpp/test/collector/collector_regression_test.go` 的 `TestCollectorCppTypedefTokenPasteAliasName`、`TestCollectorCppSalAnnotationsWinMain`、`TestCollectorCppEmscriptenJsMacros`、`TestCollectorCppCudaSyntax`、`TestCollectorCppBuiltinTypeExpr` 端到端验证元素名、底层类型与幻影变量。
 
 ## 10. 测试命令
 
 ```bash
 go test ./x/cpp/...                                  # 全部 C/C++ 测试
-go test ./x/cpp/test -run TestE2EGolden -update      # 刷新黄金基线
+go test ./x/cpp/test/e2e -run TestE2EGolden -update  # 刷新黄金基线
 go run ./cmd/analyzer -lang cpp -path <dir> -out-dir <out>
 go run ./cmd/analyzer -lang c   -path <dir> -out-dir <out>
 ```

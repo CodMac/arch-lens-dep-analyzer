@@ -213,6 +213,28 @@ GitHub Release：
 - 勾选 `Set as the latest release`
 - 附上全部二进制、`checksums.txt`、SBOM
 
+## 5.1 重新发布已存在版本（如 `v0.1.0`）
+
+重新发布同一版本号意味着**移动 tag**，必须谨慎。先判断该 tag 是否已被消费：
+
+- **未被消费**（未推送到远端，或已推送但未被 Go module proxy 缓存、无下游引用）：
+  可本地删除后重建并重新签名推送：
+  ```bash
+  git tag -d v0.1.0
+  git push origin :refs/tags/v0.1.0   # 仅在确认未被消费时执行
+  git tag -s v0.1.0 -m "analyzer v0.1.0"
+  git tag -v v0.1.0
+  git push origin v0.1.0
+  ```
+- **已被消费**（proxy 已缓存 / 下游已依赖）：**不要移动 tag**，改为发布新的 PATCH（如 `v0.1.2`），并在 Release Notes 中说明原因与差异。
+
+重发前的额外要求：
+
+- [ ] 刷新 e2e golden，并作为独立测试提交纳入本次重发。
+- [ ] `CHANGELOG.md` 的 `[0.1.0]` 日期更新为重发日期，并注明「重新发布」。
+- [ ] README / 文档中的版本与示例日期同步。
+- [ ] 若 GitHub Release 已存在，确认 `release` 工作流会更新资产；必要时手动编辑 Notes 标注「重新发布（内部结构收敛，行为不变）」。
+
 ## 6. 发布后验证（Phase 6）
 
 - [ ] 从 GitHub Release 下载各平台产物，校验 SHA256
@@ -237,7 +259,8 @@ GitHub Release：
 ## 8. 发版检查清单（单页）
 
 - [ ] 版本号确定（`v0.1.0`）
-- [ ] CHANGELOG 更新、日期正确
+- [ ] 若为重发：确认该 tag 是否已被消费，按 §5.1 选择「移动 tag」或「改发 PATCH」
+- [ ] CHANGELOG 更新、日期正确（重发需注明「重新发布」）
 - [ ] 干净 clone 三平台 CI 绿
 - [ ] e2e golden 已刷新或 CI 已跳过并记录
 - [ ] LICENSE / SECURITY / CONTRIBUTING / README 就绪

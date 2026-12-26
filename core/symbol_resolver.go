@@ -8,12 +8,11 @@ import (
 // SymbolResolver 负责语言特有的符号解析。
 // 其核心是 ResolveAction：将 AST 上的动作节点解析为目标符号。
 // 该接口同时承载语言实现内部各组件（enricher/desugar/chain）共享的成员解析能力。
+//
+// 符号构建能力（BuildQualifiedName/IsPrimitive）与 SymbolBuilder 同源，直接内嵌，
+// 避免两处契约各自声明同一组方法。
 type SymbolResolver interface {
-	// BuildQualifiedName 拼接父符号 QN 与子符号名称为完整 QN。
-	BuildQualifiedName(parentQN, name string) string
-
-	// IsPrimitive 判断类型名是否为语言基本类型。
-	IsPrimitive(typeName string) bool
+	SymbolBuilder
 
 	// ResolveType 解析结构体符号（Package/Class/Interface/...）。
 	// 如果上下文未找到，返回指定 kind 的外部实体。

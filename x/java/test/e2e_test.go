@@ -148,7 +148,9 @@ func TestE2EGolden(t *testing.T) {
 		snap.addRelation(r)
 	}
 
-	got := snap.sortAndRender()
+	// 换行归一化：Mores 可能镜像源码原文，且 golden 可能在不同换行风格的检出下
+	// 读入；统一为 LF 后再比较/写盘，避免 CRLF/LF 差异被当成快照回归。
+	got := string(core.NormalizeEOL([]byte(snap.sortAndRender())))
 	goldenPath := filepath.Join(RepoRoot(), goldenDir, "baseline.golden.jsonl")
 
 	if *updateGolden {
@@ -166,7 +168,7 @@ func TestE2EGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read golden %s: %v (run with -update to create)", goldenPath, err)
 	}
-	want := strings.TrimSuffix(string(goldenData), "\n")
+	want := strings.TrimSuffix(string(core.NormalizeEOL(goldenData)), "\n")
 
 	if got != want {
 		t.Errorf("e2e snapshot mismatch:\n  got  %d entries\n  want %d entries\n  run: go test ./x/java/test -run TestE2EGolden -update",
@@ -211,6 +213,11 @@ func resolveAllTestdata(t *testing.T) []string {
 			return err
 		}
 		if info.IsDir() {
+			// 目录内存在 .e2eignore 时跳过：供三层测试的专用 case 使用，
+			// 避免其元素/关系进入全量 e2e 快照。
+			if _, err := os.Stat(filepath.Join(path, ".e2eignore")); err == nil {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if filepath.Ext(path) == ".java" {

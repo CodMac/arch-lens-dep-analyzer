@@ -28,7 +28,7 @@ func (c *ClassEnricher) EnrichMetadata(elem *model.CodeElement, node coreast.Nod
 	typeParams := ""
 	if tpNode := node.ChildByFieldName("type_parameters"); tpNode != nil {
 		// 剥离 type-use 注解，避免注解泄漏进 java.class.type_parameters。
-		typeParams = helper.StripTypeUseAnnotations(helper.GetNodeContent(tpNode, *c.fCtx.SourceBytes()))
+		typeParams = helper.NormalizeTypeText(helper.GetNodeContent(tpNode, *c.fCtx.SourceBytes()))
 		extra.Mores[constants.ClassTypeParameters] = typeParams
 	}
 

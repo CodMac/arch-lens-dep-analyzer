@@ -1,0 +1,4 @@
+{
+  "primitive": ["unsigned __int64", "signed __int32", "unsigned __int16"],
+  "not_primitive": ["unsigned constexpr"]
+}

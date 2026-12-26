@@ -1,0 +1,4 @@
+{
+  "valid": ["Foo", "ns::Foo", "$anon::X", "std::string", "_upb_Arena"],
+  "invalid": ["", "_Block)", "_Block)*", "A::", "::A", "a b", "Foo<T>"]
+}

@@ -20,9 +20,12 @@ func (e *AnnotationEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 	target := e._mapElementKindToAnnotationTarget(rel.Source)
 	rel.Mores[constants.RelAnnotationTarget] = target
 
-	// 修正 Target
-	rel.Target.Name = strings.Split(rel.Target.Name, "(")[0]
-	rel.Target.QualifiedName = strings.Split(rel.Target.QualifiedName, "(")[0]
+	// 修正 Target：仅外部兜底符号可清洗；内部注解元素与全局/文件索引共享指针，
+	// 就地改写 Name/QN 会让索引键与元素身份脱节。
+	if rel.Target.IsFormExternal {
+		rel.Target.Name = strings.Split(rel.Target.Name, "(")[0]
+		rel.Target.QualifiedName = strings.Split(rel.Target.QualifiedName, "(")[0]
+	}
 }
 
 // _mapElementKindToAnnotationTarget 将元素类型映射为注解的 Java Target 语义。

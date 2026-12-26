@@ -50,7 +50,7 @@ go test ./x/cpp/...
 ```bash
 # 仅在本地刷新，便于继续开发；不要提交
 go test ./x/java/test -run TestE2EGolden -update
-go test ./x/cpp/test -run TestE2EGolden -update
+go test ./x/cpp/test/e2e -run TestE2EGolden -update
 ```
 
 CI 运行全量测试（含 e2e）；golden 已随发布提交刷新。

@@ -229,17 +229,3 @@ func isMethodRefReceiverIdent(node coreast.Node) bool {
 	}
 	return false
 }
-
-// isCtorRefNode 判断 method_reference 是否为构造引用 `Type::new`
-// （tree-sitter 的 `::new` 无 name 字段，子节点含未命名 token "new"）。
-func isCtorRefNode(node coreast.Node) bool {
-	if node == nil || node.Kind() != "method_reference" {
-		return false
-	}
-	for i := 0; i < node.ChildCount(); i++ {
-		if node.Child(i).Kind() == "new" {
-			return true
-		}
-	}
-	return false
-}

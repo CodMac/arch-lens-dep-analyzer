@@ -59,7 +59,7 @@ cmd → engine → core → model
 ### 3.2 engine/（流水线编排）
 
 **职责**：
-- 定义 `Stage` 接口（Name / Execute / Concurrent）。
+- 定义 `Stage` 接口（Name / Execute）；并行由各 Stage 实现内部决定（如 Collector / Extractor 文件级并行）。
 - 将五阶段注册为 Stage 并按序执行。
 - 管理并发调度（阶段内文件级并行）。
 - 管理 EngineContext 生命周期（创建、冻结、释放）。
@@ -155,7 +155,7 @@ type FileVisibility interface {
 |---|---|---|
 | 契约 | `core/*_context.go` | `FileContext` / `GlobalContext` / `DefinitionIndex` / `FileIndexPolicy` / `FileVisibility` 接口、`ImportInfo` |
 | 通用底座 | `core.BaseFileContext` / `core.BaseGlobalContext` | 容器与锁；`BaseGlobalContext` 按 `DefinitionIndex` 结果维护定义切片 |
-| 语言实现 | `x/java/context`、`x/cpp/context` | 内嵌 Base + 覆盖 `RegisterFileContext` + 提供 `DefinitionIndex`（索引主键/声明-定义替换/重载 kind）；Java 实现 `PackageAwareFileContext`；C++ 实现 `NamespaceAware` |
+| 语言实现 | `x/java/context`、`x/cpp/context` | 内嵌 Base + 覆盖 `RegisterFileContext` + 内嵌 `core.BaseDefinitionIndex` 并注入 `DefinitionIndexPolicy`（主条目优先/声明-定义替换/重载 kind）；Java 实现 `PackageAwareFileContext`；C++ 实现 `NamespaceAware` |
 | 编排 | `engine` | 只面向 core 接口；经 `LanguageImpl.NewGlobalContext` 取得语言实现 |
 
 **语言差异收敛点**
@@ -213,19 +213,27 @@ x/java/
 ├── init.go                  # init() 注册全部 SPI
 ├── java_parser.go           # JavaParserFactory（core.ParserFactory 实现）
 ├── ast/                     # core/ast 接口适配（包装 tree-sitter 节点）
-├── collector/               # Collector 实现（java_collector.go）
+├── collector/               # Collector 实现（java_collector.go / variable_scope.go /
+│                            #   element_recognizer.go / node_utils.go；desugar/ 为语法糖子阶段）
 ├── binder/                  # Binder 实现（java_binder.go）
-├── extractor/               # Extractor 实现（java_extractor.go）
+├── extractor/               # Extractor 实现（java_extractor.go / action_mapper.go / node_predicates.go）
 ├── linker/                  # Linker 实现（java_linker.go）
 ├── noise_filter/            # NoiseFilter 实现（java_noise_filter.go）
-├── symbol_resolver/         # SymbolResolver 实现（java_symbol_resolver.go）
+├── symbol_resolver/         # SymbolResolver 实现（java_symbol_resolver.go 解析入口 +
+│                            #   infer.go 的 TypeInferencer 表达式/实参类型推断）
 ├── symbol_builder/          # SymbolBuilder 实现（java_symbol_builder.go）
-├── resolver/                # 三段式解析（node_context / segmenter / chain / member）
+├── resolver/                # 三段式解析（node_context / segmenter / chain / member；
+│                            #   chain_resolver 的泛型具体化、接收者类型、构造器消解分别见
+│                            #   generic_specialization.go / receiver_type.go / constructor_resolver.go）
+├── types/                   # 类型/符号文本清洗（Clean/StripGenericArgs/数组后缀等）
+├── modelutil/               # 包归属、QN 前缀与 Mores 安全读取
+├── jdk/                     # JDK 标准库最小返回类型知识
+├── metrics/                 # Java LOC / 圈复杂度
+├── resolve/                 # 类型/符号/继承解析（resolve_helper / type_resolution / symbol_scope）
 ├── enricher/                # 元素/关系元数据增强（ele/ 与 rel/ 子包）
-├── desugar/                 # 语法糖（Lombok/Record/Enum）
 ├── query/                   # tree-sitter query 定义（java_query.go）
 ├── constants/               # 语言特有常量（含 Mores key）
-└── helper/                  # 通用解析辅助
+└── helper/                  # AST/位置辅助 + 兼容转发（实现已下沉到上述子包）
 ```
 
 **结构**（C/C++，共用一套实现）：
@@ -241,6 +249,7 @@ x/cpp/
 ├── noise_filter/            # 复用 DefaultNoiseFilter，ImplLink 恒保留
 ├── symbol_resolver/         # 两段式：normalize 归一化为 expr + 作用域链/继承链查找
 ├── symbol_builder/          # QN 用 :: 拼接
+├── scan/                    # 字节级扫描原语（skipQuoted/lineEnd/isIdentChar，口径由参数显式表达）
 ├── constants/               # cpp.* Mores key
 └── helper/                  # :: 切分、类型文本归一化、外部符号构造
 ```
@@ -258,7 +267,11 @@ arch-lens-dep-analyzer/
 ├── cmd/analyzer/main.go
 ├── engine/
 │   ├── pipeline.go       # Pipeline 编排器 + Stage 接口
-│   ├── stage.go          # 五个内置 Stage
+│   ├── collector_stage.go # Collector 阶段
+│   ├── extractor_stage.go # Extractor 阶段
+│   ├── simple_stages.go   # Binder / Linker / NoiseFilter
+│   ├── stage_util.go      # 路径相对化等公共工具
+│   ├── default_pipeline.go # 标准五阶段流水线
 │   ├── context.go        # EngineContext
 │   └── parallel.go       # 并发调度器（Scheduler）
 ├── core/
@@ -273,10 +286,16 @@ arch-lens-dep-analyzer/
 │   ├── symbol_resolver.go
 │   ├── symbol_builder.go
 │   ├── global_context.go # GlobalContext 接口 + BaseGlobalContext（统一 RWMutex）
-│   └── file_context.go   # FileContext 接口 + BaseFileContext
+│   ├── file_context.go   # FileContext 接口 + BaseFileContext
+│   ├── definition_index.go # BaseDefinitionIndex（全局索引骨架 + 语言策略）
+│   ├── astutil/          # AST 读取辅助（NodeText 的 Trim 口径、ExtractLocation 列基）
+│   └── textutil/         # 文本辅助（PackagePrefix：包前缀分隔符与无包哨兵）
+├── adapter/treesitter/   # 语言无关 tree-sitter Node 适配
+├── metrics/              # 语言无关源码度量（LOC）
 ├── model/
 │   ├── element.go
 │   ├── relation.go
+│   ├── relation_set.go   # RelationSet（按键去重 + 保序）
 │   └── mores.go
 ├── x/java/
 │   ├── ...（见 §3.5）

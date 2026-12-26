@@ -86,10 +86,16 @@ type Extra struct {
 }
 
 // NewExternalElement 构造一个外部/虚拟符号（IsFormExternal=true），用于兜底节点。
-// NamespaceQN 依据 qualifiedName 提取：有点号取包前缀，否则归 <external>。
+// NamespaceQN 依据 qualifiedName 按 '.' 提取包前缀，否则归 <external>。
 func NewExternalElement(kind ElementKind, name, qualifiedName string) *CodeElement {
+	return NewExternalElementSep(kind, name, qualifiedName, ".")
+}
+
+// NewExternalElementSep 与 NewExternalElement 相同，但按语言 QN 分隔符提取包前缀
+// （如 C/C++ 用 "::"），避免非点号语言的 QN 被整体当作裸名。
+func NewExternalElementSep(kind ElementKind, name, qualifiedName, sep string) *CodeElement {
 	pkg := "<external>"
-	if i := strings.LastIndex(qualifiedName, "."); i > 0 {
+	if i := strings.LastIndex(qualifiedName, sep); i > 0 {
 		pkg = qualifiedName[:i]
 	}
 	return &CodeElement{

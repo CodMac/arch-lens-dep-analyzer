@@ -28,6 +28,8 @@ type FileContext struct {
 	*core.BaseFileContext
 
 	packageName string
+	// containerIdx 是惰性构建的容器区间索引（见 container_index.go）。
+	containerIdx *containerIndex
 }
 
 // NewFileContext 创建 Java 文件上下文。

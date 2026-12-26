@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"decl": "void (*)(int)", "want": true},
+    {"decl": "void (CJSON_CDECL *)(size_t)", "want": true},
+    {"decl": "int (Svc::*)(void)", "want": true},
+    {"decl": "int (*)[4]", "want": false},
+    {"decl": "int*", "want": false},
+    {"decl": "int", "want": false}
+  ]
+}

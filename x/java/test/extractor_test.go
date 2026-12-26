@@ -1817,11 +1817,6 @@ func lineMatch(r *model.DependencyRelation, wantLine int) bool {
 	return diff <= 12
 }
 
-// keyOf 构造关系索引键。
-func keyOf(source, target string, line int) string {
-	return source + "|" + target + "|" + itoa(line)
-}
-
 // itoa 简易 int->string（避免引入 strconv 依赖的过度封装）。
 func itoa(n int) string {
 	if n == 0 {
@@ -2010,7 +2005,7 @@ func parseExpectationComments(path string) ([]expectedCase, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var cases []expectedCase
 	sc := bufio.NewScanner(f)
@@ -2131,9 +2126,7 @@ func appendTarget(cur *expectedCase, tgt string) {
 	if cur == nil {
 		return
 	}
-	for _, t := range splitTargets(tgt) {
-		cur.Targets = append(cur.Targets, t)
-	}
+	cur.Targets = append(cur.Targets, splitTargets(tgt)...)
 	if cur.Mores == nil {
 		cur.Mores = map[string]interface{}{}
 	}
@@ -2362,6 +2355,210 @@ func TestExtractorStaticImportedMethodCall(t *testing.T) {
 	}
 }
 
+// TestExtractorWildcardStaticImportMembers 回归「通配静态导入（import static a.b.C.*;）
+// 的成员解析」：此前只有显式静态导入（import static a.b.C.foo;）可见，通配静态导入
+// 的字段/方法成员被整体跳过，裸名引用退化为外部符号（LevelBalanced 下关系静默丢失）。
+//
+// 断言：
+//  1. `switch (tag) { case INT/FLOAT/STRING }` 中的裸名常量 -> USE 内部字段 Tags.INT 等；
+//  2. 裸名字段引用 `return INT;` -> USE 内部字段 Tags.INT；
+//  3. 裸名方法调用 `calc(value)` -> CALL 内部方法 Tags.calc(int)；
+//  4. `case RED`（通配静态导入的枚举类型）-> USE 内部枚举常量 Tags.Color.RED。
+//
+// 参考真实案例 JDA ExTermDecoder。
+func TestExtractorWildcardStaticImportMembers(t *testing.T) {
+	paths := resolveSuitePaths(t, "static_import_wildcard")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		decodeQN   = "com.example.rel.static_import_wildcard.WildcardStaticUser.decode(int)"
+		colorQN    = "com.example.rel.static_import_wildcard.WildcardStaticUser.color(Color)"
+		fieldRefQN = "com.example.rel.static_import_wildcard.WildcardStaticUser.fieldRef()"
+		methodQN   = "com.example.rel.static_import_wildcard.WildcardStaticUser.methodRef(int)"
+		calcQN     = "com.example.rel.static_import_wildcard.Tags.calc(int)"
+		intQN      = "com.example.rel.static_import_wildcard.Tags.INT"
+		floatQN    = "com.example.rel.static_import_wildcard.Tags.FLOAT"
+		stringQN   = "com.example.rel.static_import_wildcard.Tags.STRING"
+		redQN      = "com.example.rel.static_import_wildcard.Tags.Color.RED"
+	)
+
+	assertUseField := func(srcQN, targetQN string) {
+		t.Helper()
+		if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == srcQN &&
+				r.Target.QualifiedName == targetQN && r.Target.Kind == model.Field
+		}); rel == nil {
+			t.Errorf("USE %s -> %s (内部 FIELD) 未找到：通配静态导入字段应解析为内部成员", srcQN, targetQN)
+		}
+	}
+
+	assertUseField(decodeQN, intQN)
+	assertUseField(decodeQN, floatQN)
+	assertUseField(decodeQN, stringQN)
+	assertUseField(fieldRefQN, intQN)
+
+	// 通配静态导入的枚举常量（switch 分支）仍应指向内部枚举常量。
+	if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == colorQN &&
+			r.Target.QualifiedName == redQN && r.Target.Kind == model.EnumConstant
+	}); rel == nil {
+		t.Errorf("USE %s -> %s (内部 ENUM_CONSTANT) 未找到", colorQN, redQN)
+	}
+
+	// 通配静态导入的方法裸名调用 -> 内部 CALL。
+	if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+		return r.Type == model.Call && r.Source != nil && r.Target != nil &&
+			r.Source.QualifiedName == methodQN &&
+			r.Target.QualifiedName == calcQN && r.Target.Kind == model.Method && !r.Target.IsFormExternal
+	}); rel == nil {
+		t.Errorf("CALL %s -> %s (内部 METHOD) 未找到：通配静态导入方法裸名调用应产出 CALL", methodQN, calcQN)
+	}
+}
+
+// TestExtractorInheritedNestedEnum 回归「继承成员类型」两类解析缺陷：
+//  1. 实现类按简单名引用父接口声明的嵌套类型（`AssignmentType getType()`），
+//     返回类型 QN 必须绑定到 `Assignment.AssignmentType`，不能保留裸名；
+//  2. 字段接收者 `assignment.getType()` 的类型必须取自字段声明类型，
+//     而非退化为「当前最近类」（否则命中本类重写方法，switch 标签无法补全）。
+//
+// 参考真实案例 MapStruct MethodReference.getType()。
+func TestExtractorInheritedNestedEnum(t *testing.T) {
+	paths := resolveSuitePaths(t, "inherited_nested_enum")
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		getTypeQN = "com.example.rel.inheritednestedenum.MethodReference.getType()"
+		enumQN    = "com.example.rel.inheritednestedenum.Assignment.AssignmentType"
+	)
+
+	// 1. 继承来的嵌套类型按简单名出现在返回类型中，仍应绑定为完整 QN。
+	AssertMores(t, gc, getTypeQN, constants.MethodReturnTypeWithQN, enumQN)
+
+	// 2. switch 分支标签（字段接收者选择器）应补全为内部枚举常量。
+	for _, name := range []string{"DIRECT", "MAPPED", "TYPE_CONVERTED"} {
+		targetQN := enumQN + "." + name
+		if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == getTypeQN &&
+				r.Target.QualifiedName == targetQN && r.Target.Kind == model.EnumConstant
+		}); rel == nil {
+			t.Errorf("USE %s -> %s (内部 ENUM_CONSTANT) 未找到：字段接收者的 switch 标签应补全", getTypeQN, targetQN)
+		}
+	}
+}
+
+// TestExtractorTypeResolutionMatrix 是类型解析的系统性回归矩阵：把「类型名产生源 ×
+// 引用位置 × 作用域/导入形态」的同类缺陷一次性固定下来，避免逐案打补丁。
+//
+// 覆盖：
+//   - 继承的成员类型（简单名）在 字段/局部变量/返回/new/cast/instanceof/throws/
+//     静态访问/静态常量/点分嵌套/数组元素/泛型实参/类字面量/方法引用 中的解析；
+//   - 词法外层类的嵌套类型（同级嵌套类、匿名类内部）；
+//   - 静态导入的嵌套类型（显式 import static、通配 import static）；
+//   - switch 四种选择器（变量/字段/方法调用/强转）；
+//   - 类型变量上界（class/method 级）作为接收者；
+//   - 声明侧结构关系（throws、TYPE_ARG）也必须走作用域解析。
+func TestExtractorTypeResolutionMatrix(t *testing.T) {
+	paths := resolveSuitePaths(t, "type_resolution_matrix", filepath.Join("type_resolution_matrix", "sub"))
+	gc, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const (
+		pkg = "com.example.rel.typeres."
+		sub = pkg + "Sub."
+
+		innerQN  = pkg + "Base.Inner"
+		innerHi  = innerQN + ".hello()"
+		innerSt  = innerQN + ".sstatic()"
+		innerNew = innerQN + ".Inner()"
+		innerCon = innerQN + ".CONST"
+		deepQN   = innerQN + ".Deep"
+		deepCall = deepQN + ".deep()"
+		excQN    = pkg + "Base.NestedException"
+
+		lexHi = pkg + "Outer.LexInner.hi()"
+		lexSt = pkg + "Outer.LexInner.shi()"
+		n2QN  = pkg + "Base.Outer2.Nested2.n2()"
+	)
+
+	assertRel := func(relType model.DependencyType, srcQN, tgtQN string, tgtKind model.ElementKind) {
+		t.Helper()
+		if rel := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == relType && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == srcQN && r.Target.QualifiedName == tgtQN &&
+				(tgtKind == "" || r.Target.Kind == tgtKind) && !r.Target.IsFormExternal
+		}); rel == nil {
+			t.Errorf("%s %s -> %s (%s, internal) 未找到", relType, srcQN, tgtQN, tgtKind)
+		}
+	}
+
+	// —— 继承成员类型：表达式侧 ——
+	assertRel(model.Call, sub+"useField()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useLocal()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useStaticNested()", innerSt, model.Method)
+	assertRel(model.Call, sub+"makeInner()", innerNew, model.Method)
+	assertRel(model.Call, sub+"useNew()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useCastExpr(Object)", innerHi, model.Method)
+	assertRel(model.Call, sub+"useChainedReturn()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useDottedNested()", deepCall, model.Method)
+	assertRel(model.Call, sub+"useArrayElement()", innerHi, model.Method)
+	assertRel(model.Call, sub+"useGenericElement()", innerHi, model.Method)
+	assertRel(model.Use, sub+"useConst()", innerCon, model.Field)
+	assertRel(model.Use, sub+"useClassLiteral()", innerQN, model.Class)
+	assertRel(model.Call, sub+"useMethodRef()", innerNew, model.Method)
+	assertRel(model.Cast, sub+"useCastExpr(Object)", innerQN, model.Class)
+	assertRel(model.Cast, sub+"useInstanceOf(Object)", innerQN, model.Class)
+	assertRel(model.Create, sub+"makeInner()", innerQN, model.Class)
+	assertRel(model.Create, sub+"useNew()", innerQN, model.Class)
+	assertRel(model.Return, sub+"makeInner()", innerQN, model.Class)
+	assertRel(model.Parameter, sub+"takeInner(Inner)", innerQN, model.Class)
+	assertRel(model.Call, sub+"takeInner(Inner)", innerHi, model.Method)
+	assertRel(model.Call, sub+"useQualifiedNew()", innerHi, model.Method)
+	assertRel(model.Create, sub+"useQualifiedNew()", innerQN, model.Class)
+
+	// —— switch 四种选择器 ——
+	for method, names := range map[string][]string{
+		"switchVariable()":   {"A", "B"},
+		"switchField()":      {"B", "C"},
+		"switchMethod()":     {"C", "A"},
+		"switchCast(Object)": {"A", "C"},
+	} {
+		for _, n := range names {
+			assertRel(model.Use, sub+method, pkg+"Base.Kind."+n, model.EnumConstant)
+		}
+	}
+	assertRel(model.Cast, sub+"switchCast(Object)", pkg+"Base.Kind", model.Enum)
+
+	// —— 声明侧结构关系：throws / TYPE_ARG ——
+	assertRel(model.Throw, sub+"useThrows()", excQN, model.Class) // 签名 throws
+	assertRel(model.Create, sub+"useThrows()", excQN, model.Class)
+	assertRel(model.TypeArg, sub+"list", innerQN, model.Class)
+	assertRel(model.TypeArg, sub+"useMethodRef()", innerQN, model.Class)
+	assertRel(model.Extend, pkg+"Sub", pkg+"Base", model.Class)
+
+	// catch 形参类型（Binder 作用域绑定）
+	AssertMores(t, gc, sub+"useCatch().block$2.e", constants.VariableTypeWithQN, excQN)
+
+	// —— 类型变量上界作为接收者 ——
+	assertRel(model.Call, pkg+"GenericBound.useBound()", innerHi, model.Method)
+	assertRel(model.Call, pkg+"GenericBound.useMethodBound(U)", innerHi, model.Method)
+	assertRel(model.TypeArg, pkg+"GenericBound", innerQN, model.Class)
+	assertRel(model.TypeArg, pkg+"GenericBound.useMethodBound(U)", innerQN, model.Class)
+
+	// —— 词法外层类型 / 匿名类 ——
+	assertRel(model.Call, pkg+"Outer.Holder.use()", lexHi, model.Method)
+	assertRel(model.Call, pkg+"Outer.Holder.useStatic()", lexSt, model.Method)
+	assertRel(model.Call, pkg+"Outer.anonymousClass$1.run()", lexHi, model.Method)
+
+	// —— 静态导入的嵌套类型（显式/通配） ——
+	assertRel(model.Call, pkg+"sub.UseStaticImports.useExplicit()", innerHi, model.Method)
+	assertRel(model.Call, pkg+"sub.UseStaticImports.useNested()", n2QN, model.Method)
+	assertRel(model.Call, pkg+"sub.UseWildcardStaticImport.useWildcardInner()", innerHi, model.Method)
+	assertRel(model.Call, pkg+"sub.UseWildcardStaticImport.useWildcardNested()", n2QN, model.Method)
+	assertRel(model.Create, pkg+"sub.UseWildcardStaticImport.useWildcardNested()", pkg+"Base.Outer2.Nested2", model.Class)
+}
+
 // TestExtractorMultiDeclaratorSource 回归「多声明符字段初始化器动作归属」缺陷：
 //   - 采集层：`String B = "y", C = A + B;` 中 B、C 属于同一 field_declaration，
 //     每个字段元素的 Location 应取各自的 variable_declarator 区间（同 StartLine、不同 StartColumn），
@@ -2516,5 +2713,134 @@ func TestExtractorHeritageImportPrecedence(t *testing.T) {
 	})
 	if wrong != nil {
 		t.Errorf("IMPLEMENT 被错绑到嵌套枚举 %s，应指向单类型导入的 %s", nestedQN, ifaceQN)
+	}
+}
+
+// TestExtractorUseContextGaps 验证 id_atom 上下文白名单曾漏掉的语句位置：
+// 字段初始化器、显式构造调用实参、throw 实参、assert 条件、switch 分支标签、
+// 注解实参中的裸标识符引用都应产出 USE（此前被静默丢弃）。
+// 其中 switch 分支的裸枚举常量还需按选择器类型补全为 EnumType.CONST，
+// 否则会错误解析为外部裸名字段。
+func TestExtractorUseContextGaps(t *testing.T) {
+	paths := resolveSuitePaths(t, "use/case11")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const pkg = "com.example.rel.use.case11.ContextGapSuite"
+	cases := []struct {
+		source     string
+		wantTarget string
+		wantKind   model.ElementKind
+		wantLine   int
+	}{
+		// 字段初始化器：构造器实参 / 直接引用 / 静态方法实参 / 方法接收者
+		{pkg + ".B", pkg + ".A", model.Field, 19},
+		{pkg + ".C", pkg + ".A", model.Field, 20},
+		{pkg + ".D", pkg + ".A", model.Field, 21},
+		{pkg + ".E", pkg + ".A", model.Field, 22},
+		// 显式构造调用 super(a)
+		{pkg + ".ContextGapSuite(Object)", pkg + ".ContextGapSuite(Object).a", model.Variable, 27},
+		// throw new RuntimeException(..., e)
+		{pkg + ".throwArg(Throwable)", pkg + ".throwArg(Throwable).e", model.Variable, 32},
+		// assert flag : a
+		{pkg + ".assertArg(boolean,Object)", pkg + ".assertArg(boolean,Object).flag", model.Variable, 37},
+		{pkg + ".assertArg(boolean,Object)", pkg + ".assertArg(boolean,Object).a", model.Variable, 37},
+		// switch 冒号形态：case RED: / case GREEN:
+		{pkg + ".colon(Color)", pkg + ".Color.RED", model.EnumConstant, 43},
+		{pkg + ".colon(Color)", pkg + ".Color.GREEN", model.EnumConstant, 44},
+		// switch 箭头形态：case RED ->
+		{pkg + ".arrow(Color)", pkg + ".Color.RED", model.EnumConstant, 52},
+		// 注解实参：@SuppressWarnings(NAME)
+		{pkg + ".annotated()", pkg + ".NAME", model.Field, 58},
+	}
+
+	for _, c := range cases {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == c.source &&
+				r.Target.QualifiedName == c.wantTarget && r.Target.Kind == c.wantKind &&
+				r.Location != nil && r.Location.StartLine == c.wantLine
+		})
+		if found == nil {
+			t.Errorf("USE %s -> %s (kind=%s, line %d) not found", c.source, c.wantTarget, c.wantKind, c.wantLine)
+		}
+	}
+}
+
+// TestExtractorSwitchLabelSelectorTypes 验证 switch 分支裸常量的选择器类型推断：
+// 方法调用返回内部枚举（此前完全丢失）、变量/字段/强转选择器、箭头多标签，
+// 以及 int/String 常量变量（应保持 Field）与外部枚举（应纠正为外部 EnumConstant，
+// 而非被链解析兜底成外部 Class 后丢弃）。
+func TestExtractorSwitchLabelSelectorTypes(t *testing.T) {
+	paths := resolveSuitePaths(t, "use/case12")
+	_, rels := RunExtraction(t, "x/java/testdata", paths)
+
+	const pkg = "com.example.rel.use.case12"
+	const suite = pkg + ".SwitchSelectorSuite"
+	internal := []struct {
+		source string
+		target string
+		line   int
+	}{
+		{suite + ".methodCallSelector(Event)", pkg + ".EventType.MESSAGE", 20},
+		{suite + ".methodCallSelector(Event)", pkg + ".EventType.QUICK_REPLY", 22},
+		{suite + ".variableSelector(EventType)", pkg + ".EventType.HELLO", 31},
+		{suite + ".variableSelector(EventType)", pkg + ".EventType.POSTBACK", 33},
+		{suite + ".fieldSelector()", pkg + ".EventType.HELLO", 42},
+		{suite + ".castSelector(Object)", pkg + ".EventType.POSTBACK", 51},
+		{suite + ".arrowSelector(Event)", pkg + ".EventType.HELLO", 60},
+		{suite + ".arrowSelector(Event)", pkg + ".EventType.MESSAGE", 60},
+	}
+	for _, c := range internal {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == c.source &&
+				r.Target.Kind == model.EnumConstant && r.Target.QualifiedName == c.target &&
+				r.Location != nil && r.Location.StartLine == c.line
+		})
+		if found == nil {
+			t.Errorf("switch 分支 USE %s -> %s (EnumConstant, line %d) not found", c.source, c.target, c.line)
+		}
+	}
+
+	// int/String 常量变量分支：仍是 Field，不应被误当作枚举常量。
+	consts := []struct {
+		source string
+		target string
+		line   int
+	}{
+		{suite + ".intConstantSelector(int)", suite + ".INT_CONST", 67},
+		{suite + ".stringConstantSelector(String)", suite + ".STR_CONST", 76},
+	}
+	for _, c := range consts {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == c.source &&
+				r.Target.Kind == model.Field && r.Target.QualifiedName == c.target &&
+				r.Location != nil && r.Location.StartLine == c.line
+		})
+		if found == nil {
+			t.Errorf("常量变量分支 USE %s -> %s (Field, line %d) not found", c.source, c.target, c.line)
+		}
+	}
+
+	// 外部枚举选择器：无法定位内部枚举时纠正为外部 EnumConstant（Kind 不能是 Class）。
+	externals := []struct {
+		name string
+		line int
+	}{
+		{"NEW", 85},
+		{"RUNNABLE", 87},
+	}
+	for _, c := range externals {
+		found := findRel(rels, func(r *model.DependencyRelation) bool {
+			return r.Type == model.Use && r.Source != nil && r.Target != nil &&
+				r.Source.QualifiedName == suite+".externalEnumSelector()" &&
+				r.Target.Kind == model.EnumConstant && r.Target.Name == c.name &&
+				r.Target.IsFormExternal &&
+				r.Location != nil && r.Location.StartLine == c.line
+		})
+		if found == nil {
+			t.Errorf("外部枚举分支 USE %s (EnumConstant, line %d) not found", c.name, c.line)
+		}
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
-	"github.com/CodMac/arch-lens-dep-analyzer/model"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/constants"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/java/symbol_resolver"
@@ -80,11 +79,6 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 	return nil
 }
 
-// resolveToQN 将 raw 类型字符串解析为 QN；基本类型原样返回。
-func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, rawType string) string {
-	return b.resolveToQNScoped(gc, fCtx, "", rawType)
-}
-
 // resolveToQNScoped 将 raw 类型字符串解析为 QN，ownerQN 用于短名作用域限定。
 // 短名（如 Builder）在文件内 FindByShortName 可能命中多个同名嵌套类（外层 Builder 与
 // 嵌套 Config.Builder），file-order 首个不一定是当前 owner 作用域下的嵌套类。
@@ -92,57 +86,32 @@ func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, rawTy
 // 例：Config.Builder 内方法返回 Builder -> Config.Builder；Config.builder() 返回 Builder
 // -> Config.Builder；BuilderComprehensive.builder() 返回 Builder -> BuilderComprehensive.Builder。
 func (b *Binder) resolveToQNScoped(gc core.GlobalContext, fCtx core.FileContext, ownerQN, rawType string) string {
-	if b.resolver.IsPrimitive(rawType) {
-		return rawType
-	}
 	rawType = strings.TrimSpace(rawType)
 	if rawType == "" {
 		return ""
 	}
 
-	// 类型参数（如 <ACCESS extends ...> 的 ACCESS）不是真实类型依赖：
-	// 保留原始文本，避免被同名的枚举常量/字段/类遮蔽（R3）。
-	if helper.IsDeclaredTypeParameter(gc, ownerQN, rawType) {
+	// 数组维度是重载签名的一部分（`put(byte)` vs `put(byte[])`）：先拆出后缀，
+	// 仅对基类型做作用域解析，解析成功后回拼，避免 Clean 链把 `[]` 吃掉。
+	base, arraySuffix := helper.SplitArraySuffix(rawType)
+	if base == "" {
 		return rawType
 	}
 
-	// 短名 + owner 作用域：沿词法嵌套链上溯查找（仅接受类型类）。
-	// JLS §7.5.1：单类型导入优先级高于同包类型。若存在非通配符单类型导入，
-	// 跳过作用域上溯（其可能命中同包外层类，如 C-4 core.Parameter 遮蔽
-	// io.r2dbc.spi.Parameter），直接走严格类型解析的 import 优先级。
-	if !strings.Contains(rawType, ".") && ownerQN != "" && !hasSingleTypeImport(fCtx, rawType) {
-		owner := helper.GetOwnerClassQN(gc, &model.CodeElement{QualifiedName: ownerQN})
-		for scope := owner; scope != ""; {
-			scoped := scope + "." + rawType
-			if entry, ok := gc.FindByQualifiedName(scoped); ok && helper.IsTypeKind(entry.Element.Kind) {
-				return entry.Element.QualifiedName
-			}
-			parentEntry, ok := gc.FindByQualifiedName(scope)
-			if !ok {
-				break
-			}
-			scope = parentEntry.ParentQN
-		}
+	if b.resolver.IsPrimitive(base) {
+		return base + arraySuffix
 	}
 
-	ele := helper.ResolveTypeStrict(gc, fCtx, rawType)
-	if ele == nil {
-		return rawType // 泛型变量/通配符等非类型：保留原始文本，QN 绑定失败不致命
+	// 类型参数（如 <ACCESS extends ...> 的 ACCESS）不是真实类型依赖：
+	// 保留原始文本，避免被同名的枚举常量/字段/类遮蔽（R3）。
+	if helper.IsDeclaredTypeParameter(gc, fCtx, ownerQN, base) {
+		return base + arraySuffix
 	}
-	return ele.QualifiedName
-}
 
-// hasSingleTypeImport 判断文件是否存在指定短名的非通配符单类型导入。
-// 用于 resolveToQNScoped 的 JLS §7.5.1 优先级判断：单类型导入遮蔽同包类型。
-func hasSingleTypeImport(fCtx core.FileContext, shortName string) bool {
-	imps, ok := fCtx.Imports()[shortName]
-	if !ok {
-		return false
+	// 统一作用域解析：词法嵌套链 + 各层继承成员类型（单类型导入优先），
+	// 未命中再走同包/通配/静态导入/全局 QN。
+	if ele := helper.ResolveTypeNameScoped(gc, fCtx, ownerQN, base); ele != nil {
+		return ele.QualifiedName + arraySuffix
 	}
-	for _, imp := range imps {
-		if !imp.BoolAttr(constants.ImportAttrIsWildcard) {
-			return true
-		}
-	}
-	return false
+	return rawType // 泛型变量/通配符等非类型：保留原始文本，QN 绑定失败不致命
 }

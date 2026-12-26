@@ -71,7 +71,7 @@ func run() int {
 
 	relFiles := make([]string, 0, len(files))
 	for _, f := range files {
-		relFiles = append(relFiles, relPathOf(absRoot, f))
+		relFiles = append(relFiles, engine.RelPath(absRoot, f))
 	}
 	if err := summaryExp.ExportFileList(output.FileScanFiles, relFiles); err != nil {
 		fmt.Fprintf(os.Stderr, "❌ 写入扫描清单失败: %v\n", err)
@@ -332,7 +332,7 @@ func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, s
 	var scanErrs []engine.FileOutcome
 	err = filepath.Walk(absRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			rel := relPathOf(absRoot, path)
+			rel := engine.RelPath(absRoot, path)
 			if path == absRoot {
 				// 根目录本身不可访问时，相对路径退化为 "."，改用用户传入的根路径。
 				rel = filepath.ToSlash(rootPath)
@@ -348,7 +348,7 @@ func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, s
 			return filepath.SkipDir
 		}
 		if excludeRe != nil {
-			rel := relPathOf(absRoot, path)
+			rel := engine.RelPath(absRoot, path)
 			target := rel
 			if info.IsDir() {
 				target = rel + "/"
@@ -369,19 +369,13 @@ func scanFiles(rootPath, filter, exclude, lang, excludeRoot string) ([]string, s
 	return files, filter, scanErrs, err
 }
 
-// relPathOf 返回 path 相对项目根的 '/' 分隔路径。
-func relPathOf(absRoot, path string) string {
-	rel, err := filepath.Rel(absRoot, path)
-	if err != nil {
-		return filepath.ToSlash(path)
-	}
-	return filepath.ToSlash(rel)
-}
-
 // langExtensions 各语言的默认源文件扩展名列表（无自定义 filter 时的扫描依据）。
 var langExtensions = map[string][]string{
 	"java": {".java"},
 	"go":   {".go"},
 	"c":    {".c", ".h"},
-	"cpp":  {".cpp", ".hpp", ".cc", ".cxx", ".h"},
+	// C++ 语言族按超集扫描：纯 C 源（.c）用 c grammar 解析，模板实现常放在
+	// .inl/.ipp/.tpp，头文件另有 .hh/.hxx 变体；漏扫会在 C++ 仓库中丢失
+	// 整个编译单元或模板定义。
+	"cpp": {".cpp", ".hpp", ".cc", ".cxx", ".c", ".h", ".hh", ".hxx", ".inl", ".ipp", ".tpp"},
 }

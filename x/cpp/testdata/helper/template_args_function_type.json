@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "raw": "std::function<void(boost::system::error_code, std::size_t)>",
+      "want": ["void(boost::system::error_code, std::size_t)"]
+    },
+    {
+      "raw": "std::map<int,std::vector<float>>",
+      "want": ["int", "std::vector<float>"]
+    },
+    {
+      "raw": "std::function<void (peer_manager::)(const peer, const std::vector<int>)>",
+      "want": ["void (peer_manager::)(const peer, const std::vector<int>)"]
+    }
+  ]
+}

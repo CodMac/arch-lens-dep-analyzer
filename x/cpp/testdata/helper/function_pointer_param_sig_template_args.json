@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "decl": "trained_function_type (*)(const void* self, const std::vector<sample_type>& samples, const std::vector<scalar_type>& labels)",
+      "params": "(const void*,const std::vector&,const std::vector&)"
+    },
+    {
+      "decl": "void (*)(const Blob<Dtype>*)",
+      "params": "(const Blob*)"
+    },
+    {
+      "decl": "void (*)(int, char*)",
+      "params": "(int,char*)"
+    }
+  ]
+}

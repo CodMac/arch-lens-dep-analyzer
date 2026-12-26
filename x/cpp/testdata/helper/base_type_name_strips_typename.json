@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {
+      "raw": "typename DynamicBuffer::const_buffers_type",
+      "want": "DynamicBuffer::const_buffers_type"
+    },
+    {
+      "raw": "typename DynamicBuffer::const_buffers_type&",
+      "want": "DynamicBuffer::const_buffers_type"
+    },
+    {
+      "raw": "typename net::async_result<Handler>::type",
+      "want": "net::async_result"
+    },
+    {
+      "raw": "const typename T::value_type*",
+      "want": "T::value_type"
+    }
+  ]
+}

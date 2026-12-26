@@ -48,7 +48,11 @@ func (e *CreateEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 
 	// 4. 特殊处理 super() -> Object 的情况
 	if stmt.Kind() == "explicit_constructor_invocation" && strings.Contains(stmt.Utf8Text(src), "super") {
-		rel.Target.Name = "Object"
-		rel.Target.QualifiedName = "Object"
+		// 仅外部兜底符号统一记为 Object；若已解析到内部父构造器元素，必须保留其
+		// 真实身份——该元素与全局/文件索引共享指针，改写会让索引键与元素脱节。
+		if rel.Target != nil && rel.Target.IsFormExternal {
+			rel.Target.Name = "Object"
+			rel.Target.QualifiedName = "Object"
+		}
 	}
 }

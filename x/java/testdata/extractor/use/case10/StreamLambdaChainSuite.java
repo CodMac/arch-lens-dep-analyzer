@@ -19,7 +19,7 @@ public class StreamLambdaChainSuite {
     private List<String> names;
 
     public void run() {
-        names.stream().filter(e -> e.startsWith("com")).forEach(config -> {
+        names.stream().filter((String e) -> e.startsWith("com")).forEach((String config) -> {
             String upper = config.toUpperCase();
             int len = upper.length();
             System.out.println(config);

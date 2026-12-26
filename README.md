@@ -31,12 +31,14 @@
 ```
 cmd/analyzer        CLI 入口（薄层：参数解析、文件扫描、调用引擎）
 engine/             流水线编排（五阶段 Stage 抽象 + 并发调度）
-core/               核心 SPI（语言注册表 + 各阶段接口 + AST 抽象）
+core/               核心 SPI（语言注册表 + 各阶段接口 + AST 抽象 + astutil/textutil）
 model/              数据模型（纯数据结构，零依赖）
 x/{lang}/           语言实现（collector/binder/extractor/... 经 SPI 注册）
 output/             导出器（jsonl）
 docs/               设计文档
 ```
+
+语言解析工具按职责分层：Java 的文本清洗、模型访问、JDK 知识、度量与类型/继承解析分别位于 `x/java/types`、`modelutil`、`jdk`、`metrics`、`resolve`；C++ 的字节级扫描原语统一在 `x/cpp/scan`；跨语言且口径不同的 AST/文本辅助收敛到 `core/astutil` 与 `core/textutil`，差异以显式参数表达。
 
 引擎将「文件 → 关系」处理流程抽象为**五阶段流水线**（见 [pipeline.md](docs/pipeline.md)）：
 
@@ -125,7 +127,7 @@ CGO_ENABLED=1 go build -o analyzer ./cmd/analyzer
 
 ```bash
 ./analyzer -version
-# analyzer v0.1.0 (commit abc1234, built 2026-12-16T00:00:00Z)
+# analyzer v0.1.0 (commit abc1234, built 2026-12-26T00:00:00Z)
 ```
 
 发布构建通过 `-ldflags -X` 注入 `version` / `commit` / `date`，详见 [RELEASING.md](RELEASING.md)。
@@ -227,7 +229,7 @@ go test ./x/cpp/test/...
 
 # 更新 e2e 黄金快照
 go test ./x/java/test -run TestE2EGolden -update
-go test ./x/cpp/test -run TestE2EGolden -update
+go test ./x/cpp/test/e2e -run TestE2EGolden -update
 ```
 
 ---

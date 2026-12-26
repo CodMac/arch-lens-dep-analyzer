@@ -16,15 +16,15 @@
 ## 2. Stage 抽象
 
 ```go
-// engine/stage.go
+// engine/pipeline.go
 type Stage interface {
     Name() string
-    // Concurrent 返回是否允许阶段内文件级并行
-    Concurrent() bool
     // Execute 执行阶段逻辑
     Execute(ctx *EngineContext) error
 }
 ```
+
+是否文件级并行由各阶段实现内部自行决定（Collector/Extractor 使用 Scheduler）。
 
 **设计要点**：
 - 新增阶段 = 实现 `Stage` 接口 + 注册到 Pipeline，纯增量。
@@ -65,7 +65,7 @@ type Collector interface {
 
 **并发**：文件级并行。每个文件独立解析、独立产出 FileContext。
 
-**Java 实现步骤**（x/java/collector/java_collector.go）：
+**Java 实现步骤**（x/java/collector/java_collector.go，变量作用域细化在 variable_scope.go）：
 1. 初始化 File 元素。
 2. 处理顶层声明（package/import/class/interface/enum）。
 3. 收集基本定义（嵌套类、方法、字段、变量）。
@@ -101,7 +101,7 @@ type Extractor interface {
 
 **并发**：文件级并行（与 Collector 相同调度器）。
 
-**Java 实现**（x/java/extractor/java_extractor.go）：
+**Java 实现**（x/java/extractor/java_extractor.go，动作映射在 action_mapper.go、节点谓词在 node_predicates.go）：
 1. `extractHierarchy`：Import / Contain。
 2. `extractStructural`：Extend / Implement / Annotation / Parameter / Return / Throw。
 3. `discoverActionRelations`：核心动作提取（详见 action-resolution.md）——

@@ -1,0 +1,2 @@
+#define signals public
+signals:

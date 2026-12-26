@@ -1,0 +1,4 @@
+{
+  "dependent": ["Context::template partial", "template X<T>::type"],
+  "not_dependent": ["std::vector", "Context", "ns::Type"]
+}

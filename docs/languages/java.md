@@ -6,7 +6,7 @@
 
 ## 1. 总体状态
 
-Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp.md)）。全部 9 个 SPI（Parser / Collector / Binder / Extractor / Linker / NoiseFilter / SymbolResolver / SymbolBuilder / ParserFactory）均已实现并经 `x/java/init.go` 注册。行为契约由 `x/java/testdata/e2e/baseline.golden.jsonl`（4716 行 = 1619 元素 + 3097 关系，LevelBalanced）锚定。
+Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp.md)）。全部 9 个 SPI（Parser / Collector / Binder / Extractor / Linker / NoiseFilter / SymbolResolver / SymbolBuilder / ParserFactory）均已实现并经 `x/java/init.go` 注册。行为契约由 `x/java/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；行数/元素/关系计数以该快照为准）锚定。
 
 > **上下文接口化影响（2026-11-06）**：`FileContext`/`GlobalContext` 改为接口后，Java 全量实现做了机械适配（字段访问 → 方法调用），**语义不变**，e2e 基线内容不变（仅换行符噪声）。
 >
@@ -30,6 +30,8 @@ Java 是**首个落地**的语言实现（现与 C/C++ 并存，见 [cpp.md](cpp
 | MethodRef | `容器QN.method_ref$N` | 名称恒为 `method_ref` |
 
 > 各元素 QN 的完整规则与示例见 [qn-format.md](../qn-format.md) §2。
+
+语句头声明的变量（`for` 初始化、`try` 资源、`catch` 参数、`instanceof` 模式变量、`while`/`do` 条件变量）挂到语句体 `block$N`，且该 block 的 `Location` 起始行覆盖语句头（末尾仍为语句体末行），保证初始化/条件/更新处的引用解析到块内变量而非退化为外层方法或同名方法。回退块按语法字段选择（`if` 取 `consequence`，其余取 `body`），不会误选 `else`/`catch`/`finally` 块；行区间是近似，解析时还会过滤「引用点早于声明」的候选（`if (e > 0 && x instanceof T e)` 左操作数、更早资源初始化器引用后声明资源），`enhanced-for` 循环变量不作用于 iterable（`for (String s : s)` 的 s 是外层变量），`do-while` 条件变量则把块末端后移到条件末行。
 
 ### 2.1 展示层三字段（NamespaceQN / EnclosingQN / TypeQN）
 
@@ -137,7 +139,7 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | Lombok `@RequiredArgsConstructor` | `类名(必选字段类型...)`；**无必选字段时生成 `类名()`** | `NoRequiredFields.NoRequiredFields()` |
 | Lombok `@Accessors(chain = true)` | setter 返回宿主类（链式调用） | `public ModelInstance setProvider(String)`，`return_type_with_qn` 指向宿主类 |
 
-**Lombok 注解支持面**（testdata 覆盖）：`@Data` / `@Builder` / `@Slf4j` / `@Getter` / `@Setter` / `@ToString` / `@EqualsAndHashCode` / `@Value` / `@NoArgsConstructor` / `@AllArgsConstructor` / `@RequiredArgsConstructor`（`collector/sugar/lombok/` 下样例）。
+**Lombok 注解支持面**（testdata 覆盖）：`@Data` / `@Builder` / `@Slf4j` / `@Getter` / `@Setter` / `@ToString` / `@EqualsAndHashCode` / `@Value` / `@NoArgsConstructor` / `@AllArgsConstructor` / `@RequiredArgsConstructor`（`collector/sugar/lombok/` 下样例）。注解位置先遵循单类型导入；通配导入（`import lombok.*;`）下若命中的是 desugar 按该注解合成的同名嵌套类型（`@Builder` → `X.Builder`，`IsFormSugar=true`），则按其 `java.lombok.annotation_type` 反推为外部 `lombok.<注解名>`，避免合成类型抢占注解引用。
 
 语义细则：
 
@@ -150,10 +152,14 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 
 ## 5. 已支持的语言特性（语义层面）
 
-- **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 装箱，多级打分选最佳。
+- **方法重载消解**：参数数量 + 类型精确匹配 + 子类/接口 + 加宽 + 装箱，多级打分选最佳；变长形参按 JLS 区分「数组整体传入（形参等价 `组件类型[]`）」与「数组作为单元素传入」；参数类型 QN 与实参推断文本允许「全限定 vs 简单名」同类型匹配。同分候选按 **JLS §15.12.2.5 最具体方法**选择（形参更窄者胜），不再按声明顺序先到先得；引用可赋值判定是**方向性**的（实参必须是形参的子类型），`java.lang.Object` 视为可接收任意引用类型（含数组）。实参来自外部 JDK 方法时，返回类型由最小知识表 `helper.KnownJdkReturnType`（包装拆箱、Object/Throwable/String/集合常用方法、静态 parse/valueOf）与 `Collection.toArray(T[])` 泛型契约兜底推断，避免 unknown 导致同元数重载按声明顺序误选。
+- **实参类型推断（重载消歧的输入）**：字面量按后缀区分（`1`→int、`1L`→long、`1.0f`→float、字符字面量→char、文本块→String）；表达式覆盖字符串拼接（任一侧 String）、数值二元表达式（二元数值提升）、关系/相等/逻辑表达式与一元 `!`（boolean）、`instanceof`（boolean）、三元表达式（同型/`null` 分支/数值提升）、switch 表达式（取首个表达式结果）；`this`/`super` 实参按所在类型/直接父类型、`this.field`/`super.field` 按字段声明类型、`X.class` 按 `java.lang.Class`、枚举常量按声明枚举类型推断。lambda 与方法引用实参仍保持 unknown（函数式接口元数未建模），属已知边界。
+- **全限定类型接收者归一化**：链解析前把「可解析为类型的最长前导 field 段」折进类型头（`java.nio.ByteBuffer.wrap(...)`、`akka...X.getDefaultInstance()`），避免逐段在包名上解析出错拼目标（`java.wrap()`）。头部能解析为变量/字段时不折叠（`obj.inner.field`）。
+- **类型文本归一化**：声明侧类型文本（参数/返回/字段/变量/泛型参数/注解成员/匿名类父类型/record 组件）统一经 `helper.NormalizeTypeText` 剥 type-use 注解并折叠空白，跨行全限定类型不会把换行带进 QN / `parameters_with_qn`；`helper.Clean` 同步归一化。
 - **继承链回溯**：沿 `extends` / `implements` 向上递归查找目标符号。
 - **上下文感知解析**：按 receiver（`this`/`super`/变量实例）自动切换搜索容器。
-- **泛型元素类型传播**：`List<Order>` 链式调用在 `Order` 上解析。
+- **统一作用域类型解析**：声明侧（字段/参数/返回/throws/泛型实参及上界）与表达式侧（接收者、cast、new、instanceof、switch 选择器、点分嵌套）共用同一解析顺序——精确 QN → 基本类型 → 文件内短名 → 类型变量上界 → 词法外层类链 + 各层继承成员类型 → 点分嵌套 → 单类型导入（JLS §7.5.1 优先于同包）→ 同包/通配导入/静态导入/全局 QN（`helper.ResolveTypeNameAt` / `ResolveTypeNameScoped`）。因此实现类可直接以简单名引用父类/父接口的嵌套类型，`<T extends Base.Inner>` 的类型变量成员也能落到上界类型；调用实参的静态类型推断（`new X()` / `(X) o` / `new X[]`）同样走该入口，避免同名类型导致重载误选。
+- **泛型元素类型传播**：`List<Order>` 链式调用在 `Order` 上解析。接收者带具体泛型实参时，按「接收者类型实参环境 + 类型文本递归具体化」处理方法返回/字段声明中的类型参数：沿父类/接口（含多级）构建 `类型QN -> 类型参数名 -> 具体类型` 环境，替换 `T` / `T[]` / `Wrapper<T>` 后解析为 QN；接收者来源覆盖变量/字段、方法返回、`new`、强转、`this`，泛型实参可来自直接声明或继承链（如 `Sub extends Base<Dest>`、`Impl implements Provider<Dest>`）。具体化仅作用于本次链解析，不写回全局元素；外层类型优先用已绑定 QN。
 - **闭包捕获**：Lambda/匿名类对外部变量的捕获（`capture_depth` / `is_effectively_final`）。
 - **流式链调用**：链式调用逐段解析与 Source 定位。
 - **作用域细化**：变量重定位到最近 block（`block$N.item`）、嵌套块链式编号。
@@ -170,17 +176,19 @@ Java 的默认包是真实存在的 unnamed package，不是「无归属」。�
 | 1 | 显式 `super()`/`this()` | 解析为接收者名，Target QN 为 `super`/`this`（外部 Method 符号），不指向具体构造器 |
 | 2 | 重名普通元素 `$N` 消歧 | 同容器重名普通元素（字段/变量/类）追加 `$N` 的规则**代码支持但未被 e2e 基线触发**（属未验证盲区，待补测试） |
 | 3 | 泛型在 QN 中 | 参数类型列表剥离泛型实参只保留原始类型，**保留其后 `[]`/`...`**（`Class<?>[]` → `Class[]`、`Class<?>...` → `Class...`，见 `helper.StripGenericArgs`）；泛型实参经 TYPE_ARG 关系递归提取 |
-| 4 | 文件路径分隔符 | 文件元素 QN/Path 统一为**正斜杠** `/` 相对项目根（`engine/stage.go` 的 `normalizeFilePath` 负责相对化 + `filepath.ToSlash`），跨平台一致；仅 CLI 扫描输入路径可用平台分隔符 |
+| 4 | 文件路径分隔符 | 文件元素 QN/Path 统一为**正斜杠** `/` 相对项目根（`engine/stage_util.go` 的 `normalizeFilePath` 负责相对化 + `filepath.ToSlash`），跨平台一致；仅 CLI 扫描输入路径可用平台分隔符 |
 | 5 | 外部符号兜底 | 未命中源码符号库时由 `SymbolResolver` 兜底：基本类型产 PRIMITIVE 元素；泛型类型变量（单大写字母）/通配符 `?` 不产外部；其余按 import 表升级完整 QN 并分配包归属（无 import 归 `<external>`）。不补 `java.lang.*` 前缀，隐式 java.lang 符号 QN 保留裸名。详见 6.2 |
-| 6 | 模式匹配/sealed 边界 | `instanceof` 与 switch 类型/record 模式变量已建模；`sealed` mods 已记录、`permits` 仅通过 IMPLEMENT 表达（无独立关系）；嵌套 switch 内极端同名模式变量按最近 `switch_rule` 行区间解析。泛型通配符推断仍未覆盖；record 的 `equals/hashCode/toString` 合成**已实现**（`desugar.go:195-230`） |
+| 6 | 模式匹配/sealed 边界 | `instanceof` 与 switch 类型/record 模式变量已建模；`sealed` mods 已记录、`permits` 仅通过 IMPLEMENT 表达（无独立关系）；嵌套 switch 内极端同名模式变量按最近 `switch_rule` 行区间解析。泛型通配符推断仍未覆盖；record 的 `equals/hashCode/toString` 合成**已实现**（`collector/desugar/desugar.go` 的 `DesugarRecordMembers`） |
 | 7 | 注解处理器 | 不执行编译期注解处理器；仅按源码注解文本识别 Lombok 等 |
 | 8 | 构造引用 `Type::new` | 与 `new Type(...)` 同路径消解为真实构造器元素（`OnlyArg::new` → `OnlyArg.OnlyArg(String)`）；tree-sitter 对 `::new` 无 `object`/`name` 字段，由 segmenter 手工取 `::` 前类型节点 |
 | 9 | 接口/注解匿名类实例化 | `new Iface(){}` 只产 CREATE，不产 CALL（接口无构造器，`resolveConstructor` 返回 nil），避免悬空 `Iface.Iface()` |
 | 10 | `var` 局部变量类型推断 | 未实现：`var x = ...` 的 `java.variable.raw_type` / `type_with_qn` 记录字面量 `"var"`，`receiverTypeUnknown` 将其视为类型不可知，因此 `x.method()` 的 CALL 不产出（USE 仍产出，`java.rel.use.receiver_type="var"`）。需要真实类型推断时显式声明类型 |
+| 11 | 外部方法返回类型 | 知识表之外的第三方/JDK 方法无返回类型 Mores，实参类型推断为 unknown；泛型元素方法（`List.get`/`Map.put`）无法从接收者文本稳定取元素类型。此时重载仍可能按声明顺序回退（不影响元素/关系格式），需要精确消歧时以显式类型声明或强转介入 |
+| 12 | lambda / 方法引用实参 | 函数式接口的目标类型（元数、SAM 返回类型）未建模，作为重载实参时类型推断为 unknown；两个同元数重载分别接收不同函数式接口时按最具体/声明顺序回退。普通 `Type::method` 方法引用调用关系本身仍按接收者类型正常解析 |
 
 ### 6.2 外部符号兜底行为（2026-11-05 重评估）
 
-外部符号兜底由 `SymbolResolver`（`java_symbol_resolver.go:63-93` `ResolveType`、`649-702` `generateContextualFallback`）统一处理，行为分四类：
+外部符号兜底由 `SymbolResolver`（`java_symbol_resolver.go` 的 `ResolveType` / `generateContextualFallback`）统一处理，行为分四类：
 
 1. **基本类型** → 产 `PRIMITIVE` 元素（`int`/`long`/`boolean`/…），QN 保留原名。
 2. **泛型类型变量**（单大写字母 `T`/`E`/`S`/`K`/`V`）与**通配符 `?`** → 不产外部元素（非真实类型依赖）。
@@ -299,10 +307,23 @@ uriBuilder.append(this.userInfo).append('@');
 
 > SPI 签名中的上下文类型为接口（`core.FileContext` / `core.GlobalContext`），通用索引与锁由 `core.Base*` 提供，Java 专属语义在 `x/java/context` 中实现。
 
+解析工具按职责拆分为独立包，`helper` 保留 AST/位置辅助并经 `compat.go` 转发以维持既有 `helper.X` 调用：
+
+| 包 | 职责 |
+|---|---|
+| `x/java/types` | 类型/符号文本清洗（`Clean` / `StripGenericArgs` / 数组后缀等） |
+| `x/java/modelutil` | 包归属（`PackageNameOf`）、QN 前缀（`PkgOf`）、`Mores` 安全读取 |
+| `x/java/jdk` | JDK 标准库最小返回类型知识（`KnownJdkReturnType`） |
+| `x/java/metrics` | LOC / 圈复杂度 |
+| `x/java/resolve` | 类型/符号/继承解析（`resolve_helper` / `type_resolution` / `symbol_scope`） |
+| `x/java/helper` | AST/位置辅助 + 成员查找 + 兼容转发 |
+
+`SymbolResolver` 内嵌独立的 `TypeInferencer`（`symbol_resolver/infer.go`）承担实参与表达式类型推断；`ChainResolver` 的构造器消解独立在 `resolver/constructor_resolver.go`。
+
 ## 8. 测试现状
 
 - 三层单测 + e2e 黄金回归集（见 [testing.md](../testing.md)）。
-- e2e 基线：`x/java/testdata/e2e/baseline.golden.jsonl`（1619 元素 + 3097 关系，LevelBalanced）。
+- e2e 基线：`x/java/testdata/e2e/baseline.golden.jsonl`（LevelBalanced；元素/关系计数以该快照为准，不在此处写死）。
 - 覆盖关系类型：Call/Create/Assign/Cast/Use/Extend/Implement/Parameter/Return/Throw/Annotation/TypeArg/Capture 共 13 类。
 - 展示层三字段测试：
   | 测试 | 覆盖 |

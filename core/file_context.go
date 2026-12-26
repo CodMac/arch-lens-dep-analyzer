@@ -116,6 +116,17 @@ type DuplicateDefinitionKeeper interface {
 	KeepDuplicateDefinition(old, new *DefinitionEntry) bool
 }
 
+// DefinitionReindexer 是语言可选能力：定义列表被**就地改写**后（QualifiedName/
+// Kind/ParentQN 在收集后期被修正，如 Java 变量重挂作用域、Record 组件
+// Variable→Field），按最终列表重建全部派生索引。
+//
+// 不重建会让 FindByQualifiedName/FindByKind 与 Definitions() 脱节：文件内
+// 查找按旧 QN 未命中而回退全局主索引，跨文件同 QN（多模块同名类）时解析到
+// 另一个文件的同名元素。语言收集器应在所有就地改写完成后调用一次。
+type DefinitionReindexer interface {
+	RebuildIndex()
+}
+
 // BaseFileContext 是 FileContext 的通用实现：提供索引/去重等语言无关机制。
 // 语言实现内嵌本结构复用基础能力，可按需覆盖方法。
 type BaseFileContext struct {
@@ -238,6 +249,28 @@ func (fc *BaseFileContext) AddDefinition(def *DefinitionEntry) {
 	fc.shortNameMap[def.Element.Name] = append(fc.shortNameMap[def.Element.Name], def)
 	fc.qualifiedNameMap[def.Element.QualifiedName] = append(fc.qualifiedNameMap[def.Element.QualifiedName], def)
 	fc.kindMap[def.Element.Kind] = append(fc.kindMap[def.Element.Kind], def)
+}
+
+// RebuildIndex 按 Definitions() 的最终内容重建全部派生索引。
+//
+// 供语言收集器在就地改写元素标识（QN/Kind/ParentQN）后调用；保留 definitions
+// 顺序与「同 QN+Kind 首条占 declDefIndex」语义，与增量 AddDefinition 一致。
+func (fc *BaseFileContext) RebuildIndex() {
+	fc.ensureInit()
+	fc.declDefIndex = make(map[string]int, len(fc.definitions))
+	fc.shortNameMap = make(map[string][]*DefinitionEntry, len(fc.definitions))
+	fc.qualifiedNameMap = make(map[string][]*DefinitionEntry, len(fc.definitions))
+	fc.kindMap = make(map[model.ElementKind][]*DefinitionEntry, len(fc.definitions))
+	for i, def := range fc.definitions {
+		elem := def.Element
+		fc.shortNameMap[elem.Name] = append(fc.shortNameMap[elem.Name], def)
+		fc.qualifiedNameMap[elem.QualifiedName] = append(fc.qualifiedNameMap[elem.QualifiedName], def)
+		fc.kindMap[elem.Kind] = append(fc.kindMap[elem.Kind], def)
+		key := elem.QualifiedName + "|" + string(elem.Kind)
+		if _, exists := fc.declDefIndex[key]; !exists {
+			fc.declDefIndex[key] = i
+		}
+	}
 }
 
 // Imports 返回导入表（副本，避免调用方篡改内部映射）。

@@ -1,13 +1,13 @@
 package context
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/core"
 	"github.com/CodMac/arch-lens-dep-analyzer/model"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 )
 
 // GlobalContext 是 C/C++ 的全局符号上下文。
@@ -168,7 +168,7 @@ func transitiveUsingTargetWith(gc core.GlobalContext, fromFile core.FileContext,
 						queue = append(queue, inc)
 						continue
 					}
-					target, found := ua.UsingAlias(name)
+					target, found := ua.UsingTypeAlias(name)
 					if !found || target == "" {
 						queue = append(queue, inc)
 						continue
@@ -196,7 +196,7 @@ func usingNamespaceVisible(aliasNS, useNS string) bool {
 
 // resolveInclude 是语言上下文的后缀索引版本：首次调用时构建索引，之后 O(1) 查询。
 func (gc *GlobalContext) resolveInclude(raw string) []string {
-	raw = filepath.ToSlash(raw)
+	raw = helper.NormalizePathSeparators(raw)
 	if raw == "" {
 		return nil
 	}
@@ -225,7 +225,7 @@ func (gc *GlobalContext) resolveInclude(raw string) []string {
 // 先精确匹配，再按路径后缀匹配（`base.h` 命中 `collector/base.h`）。
 // 后缀匹配可能命中多个同名头文件，全部返回由调用方按集合处理。
 func resolveInclude(files map[string]core.FileContext, raw string) []string {
-	raw = filepath.ToSlash(raw)
+	raw = helper.NormalizePathSeparators(raw)
 	if raw == "" {
 		return nil
 	}

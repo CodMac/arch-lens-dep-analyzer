@@ -57,7 +57,9 @@ func (e *Enricher) EnrichMetadata(entry *core.DefinitionEntry) {
 	case model.File:
 		e.enricherMap[model.File].EnrichMetadata(elem, node)
 
-	case model.Class, model.Interface, model.KAnnotation:
+	// 枚举与类/接口共享签名与继承元数据；枚举的 implements 落在 interface 键。
+	// 遗漏 Enum 会使枚举完全无 Mores（无父接口），继承解析与 EXTEND/IMPLEMENT 全失效。
+	case model.Class, model.Interface, model.KAnnotation, model.Enum:
 		e.enricherMap[model.Class].EnrichMetadata(elem, node)
 
 	case model.Method:

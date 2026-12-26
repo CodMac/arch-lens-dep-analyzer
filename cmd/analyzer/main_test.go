@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"testing"
 )
 
@@ -54,6 +56,26 @@ func TestScanFilesExcludesOutput(t *testing.T) {
 	}
 	if len(files) != 2 {
 		t.Fatalf("files = %v, want a.cpp + leak.cpp", files)
+	}
+}
+
+func TestLangExtensionsCpp(t *testing.T) {
+	// C++ 语言族按超集扫描：纯 C 源、常用头文件变体以及模板实现文件
+	// （.inl/.ipp/.tpp）都必须被默认扩展名覆盖，否则会丢失整个编译单元
+	// 或模板定义。
+	exts, ok := langExtensions["cpp"]
+	if !ok {
+		t.Fatal("langExtensions[\"cpp\"] not registered")
+	}
+
+	want := []string{".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx", ".inl", ".ipp", ".tpp"}
+	sort.Strings(want)
+
+	got := append([]string(nil), exts...)
+	sort.Strings(got)
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("langExtensions[\"cpp\"] = %v, want %v", got, want)
 	}
 }
 

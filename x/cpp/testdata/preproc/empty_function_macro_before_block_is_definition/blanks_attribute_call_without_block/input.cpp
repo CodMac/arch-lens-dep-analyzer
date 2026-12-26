@@ -1,0 +1,1 @@
+CASABLANCA_DEPRECATED("x") void f();

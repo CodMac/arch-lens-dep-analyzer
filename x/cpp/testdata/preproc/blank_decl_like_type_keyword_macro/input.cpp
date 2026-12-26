@@ -1,0 +1,3 @@
+void f() {
+  STRINGPIECE_BINARY_PREDICATE(<, <);
+}

@@ -15,7 +15,9 @@ import (
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
 	"github.com/CodMac/arch-lens-dep-analyzer/profile"
 	cppast "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/ast"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/helper"
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
+	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/scan"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	treeSitterC "github.com/tree-sitter/tree-sitter-c/bindings/go"
 	treeSitterCpp "github.com/tree-sitter/tree-sitter-cpp/bindings/go"
@@ -92,6 +94,10 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	// #pragma 行置空：pragma 出现在函数参数/成员初始化列表中间时会让
 	// tree-sitter 劈裂语法结构（如把构造函数体当成 namespace 结束）。
 	parseContent = preproc.BlankPragmaLines(parseContent)
+	// 裸宏调用/@指令行紧跟声明关键字时，tree-sitter 会把两者粘连误解析
+	// （`namespace()`/`class()` 幻影、类型名进 ERROR）。等长置空装饰行，
+	// 使真实声明被正确解析。对所有 grammar 生效（C 的 struct/enum 同理）。
+	parseContent = normalizeDeclarationDecorators(parseContent)
 	if usesCppGrammar(path) {
 		parseContent = normalizeShiftCalls(parseContent)
 		parseContent = normalizeDestructorTemplateArgs(parseContent)
@@ -128,11 +134,17 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 	//   - 语法未被条件编译劈裂时，tree-sitter 把 #if 解析为 preproc_* 节点并保留
 	//     全部分支体，rawTree 即「全分支树」，供 Collector/Extractor 补齐。
 	end = tr.Sub("parse.raw")
-	rawSrc := preproc.NormalizeMacrosWith(parseContent, macros, global)
+	rawSrc, rawAnns, rawSynth := preproc.NormalizeMacrosWithAnns(parseContent, macros, global)
+	_ = rawAnns
 	end()
 	end = tr.Sub("parse.projected")
-	projSrc := preproc.NormalizeMacrosWith(proj.Source, macros, global)
+	projSrc, projAnns, projSynth := preproc.NormalizeMacrosWithAnns(proj.Source, macros, global)
+	_ = projAnns
 	end()
+	// 合成标识符（如 token-paste 类型别名）在原文中不存在，需随 SourceFile
+	// 传给 Collector。投影只置空未选分支，不改变选中分支的合成结果，两棵树
+	// 的合成 span 一致，合并去重即可。
+	synthetic := mergeSyntheticIdents(rawSynth, projSynth)
 
 	// 若投影最终源码与原始最终源码逐字节相同（无有效条件分支/宏归一化差异），
 	// 两棵树必然等价，只需解析一次：主树本身就是全分支树，无需 rawTree 与回补。
@@ -173,6 +185,14 @@ func (p *cppParser) parseBytes(path string, content []byte, tr *profile.Trace) (
 		tree.Close()
 		tree = rawTree
 		rawTree = nil
+	}
+	// 非空白改写的区间（如 token-paste 类型别名）在原文与解析树中文本不同。
+	// Collector / Enricher 按 AST 字节区间从 content 取文本，这里把 content 在
+	// 这些区间覆盖为解析用的归一化文本，保证「名字/底层类型」读到真实值而非
+	// 原文里的宏调用片段。区间外仍是原始源码。
+	if len(synthetic) > 0 {
+		content = overlaySynthetic(content, rawSrc, rawSynth)
+		content = overlaySynthetic(content, projSrc, projSynth)
 	}
 	sf := cppast.NewProjectedSourceFile(path, content, tree, &proj)
 
@@ -535,7 +555,7 @@ func normalizeShiftCalls(src []byte) []byte {
 			continue
 		}
 		// 预处理指令行（#include/#define…）不参与归一化。
-		if c == '#' && atLineStart(src, i) {
+		if c == '#' && helper.AtLineStart(src, i) {
 			i = skipLine(src, i)
 			continue
 		}
@@ -627,7 +647,7 @@ func normalizeDestructorTemplateArgs(src []byte) []byte {
 			i = skipQuoted(src, i, c)
 			continue
 		}
-		if c == '#' && atLineStart(src, i) {
+		if c == '#' && helper.AtLineStart(src, i) {
 			i = skipLine(src, i)
 			continue
 		}
@@ -721,9 +741,10 @@ func matchAngle(src []byte, open int) int {
 			i = skipQuoted(src, i, src[i]) - 1
 		case '/':
 			if i+1 < len(src) {
-				if src[i+1] == '/' {
+				switch src[i+1] {
+				case '/':
 					i = skipLine(src, i) - 1
-				} else if src[i+1] == '*' {
+				case '*':
 					i = skipBlockComment(src, i) - 1
 				}
 			}
@@ -738,21 +759,6 @@ func isIdentStart(c byte) bool {
 
 func isIdentPart(c byte) bool {
 	return isIdentStart(c) || (c >= '0' && c <= '9')
-}
-
-// atLineStart 判断 i 是否是行首（仅前面有空白）。
-func atLineStart(src []byte, i int) bool {
-	for j := i - 1; j >= 0; j-- {
-		switch src[j] {
-		case '\n':
-			return true
-		case ' ', '\t':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // isDigitSeparator 判断 i 处的单引号是否是数字分隔符（C++14 `1'000`），
@@ -789,19 +795,9 @@ func skipBlockComment(src []byte, i int) int {
 }
 
 // skipQuoted 跳过字符串/字符字面量（含转义），返回结束引号之后的位置。
+// 解析器不因换行截断；宏展开体按行的口径见 preproc。
 func skipQuoted(src []byte, i int, quote byte) int {
-	i++
-	for i < len(src) {
-		if src[i] == '\\' && i+1 < len(src) {
-			i += 2
-			continue
-		}
-		if src[i] == quote {
-			return i + 1
-		}
-		i++
-	}
-	return len(src)
+	return scan.SkipQuoted(src, i, quote, false)
 }
 
 // matchParen 从 '(' 起匹配到对应的 ')'，跳过字符串/字符/注释；返回 ')' 下标。
@@ -832,6 +828,45 @@ func matchParen(src []byte, open int) int {
 		}
 	}
 	return -1
+}
+
+// overlaySynthetic 把归一化源码在非空白改写区间内的字节覆盖到 content 副本上。
+// 归一化与原文等长，区间外内容不变；返回新切片，避免改写调用方持有的原始内容。
+func overlaySynthetic(content, norm []byte, ids []preproc.SyntheticIdent) []byte {
+	if len(ids) == 0 {
+		return content
+	}
+	out := append([]byte(nil), content...)
+	for _, id := range ids {
+		if id.Start < 0 || id.End > len(out) || id.End > len(norm) || id.Start > id.End {
+			continue
+		}
+		copy(out[id.Start:id.End], norm[id.Start:id.End])
+	}
+	return out
+}
+
+// mergeSyntheticIdents 合并两棵树的合成标识符并去重（按 span+name）。
+// 投影树与原始树对同一选中分支的合成结果一致，去重后保留一份。
+func mergeSyntheticIdents(a, b []preproc.SyntheticIdent) []preproc.SyntheticIdent {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make([]preproc.SyntheticIdent, 0, len(a)+len(b))
+	seen := make(map[preproc.SyntheticIdent]bool, len(a)+len(b))
+	for _, s := range a {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range b {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // languageForPath 根据文件扩展名选择 tree-sitter grammar 指针。
