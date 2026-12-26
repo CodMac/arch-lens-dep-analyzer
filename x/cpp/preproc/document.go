@@ -59,6 +59,4 @@ type blankLineCtx struct {
 	cat *Catalog
 }
 
-func (c *blankLineCtx) line() []byte { return c.src[c.pos:c.eol] }
-
-func (c *blankLineCtx) blank(from, to int) { c.Document.Blank(from, to) }
+func (c *blankLineCtx) blank(from, to int) { c.Blank(from, to) }

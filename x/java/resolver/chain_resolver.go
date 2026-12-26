@@ -346,7 +346,7 @@ func (cr *ChainResolver) resolveSegment(curr *model.CodeElement, seg ExpressionS
 		// 方法引用且声明类型不可知（lambda 形参 inferred / var）：无法确定成员，
 		// 交由底部 SegmentMethod 分支走「词法外层 + 短名」兜底，
 		// 避免在此按外部类型构造 `inferred.getGroup()` 伪符号。
-		if !(seg.IsMethodRef && cr.receiverTypeUnknown(curr)) {
+		if !seg.IsMethodRef || !cr.receiverTypeUnknown(curr) {
 			if container := cr.receiverContainer(curr, seg.ASTNode); container != nil {
 				switch seg.Kind {
 				case SegmentMethod:

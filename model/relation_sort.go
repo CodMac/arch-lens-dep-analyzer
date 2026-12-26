@@ -47,7 +47,7 @@ func RelationSortKey(r *DependencyRelation) string {
 	for _, k := range keys {
 		b.WriteString(k)
 		b.WriteByte('=')
-		b.WriteString(fmt.Sprint(r.Mores[k]))
+		fmt.Fprint(&b, r.Mores[k])
 		b.WriteByte('\x01')
 	}
 	return b.String()

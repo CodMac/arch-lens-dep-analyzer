@@ -77,7 +77,7 @@ func (e *Enricher) enrichFunction(elem *model.CodeElement, node coreast.Node, sr
 				params = append(params, "...")
 			}
 			// 无参函数（`f()` 与 `f(void)`）不写空参数键，保持两种写法口径一致。
-			if len(params) > 0 && !(len(params) == 1 && params[0] == "void") {
+			if len(params) > 0 && (len(params) != 1 || params[0] != "void") {
 				mores[constants.FunctionParameters] = params
 			}
 			if variadic {

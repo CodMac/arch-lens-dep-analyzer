@@ -310,7 +310,7 @@ func innermostSpanAt(spans []scopeSpan, start, end int) *model.CodeElement {
 // 并用栈计算每个区间最近的外层区间。
 func (fc *FileContext) buildSpanIndex() {
 	fc.blockQNs = make(map[blockSpanKey]string)
-	for _, entry := range fc.BaseFileContext.Definitions() {
+	for _, entry := range fc.Definitions() {
 		if entry.Node == nil {
 			continue
 		}

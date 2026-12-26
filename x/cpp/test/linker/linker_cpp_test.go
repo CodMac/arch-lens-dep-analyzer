@@ -338,15 +338,16 @@ func TestLinkerCppImplLinkVisibilityMatrix(t *testing.T) {
 		t.Fatalf("want 2 ImplLink for vis::Svc::id() const (one per TU), got %d", len(svcLinks))
 	}
 	for _, r := range svcLinks {
-		if r.Source.Path == base+"two_tu/a/def.cc" {
+		switch r.Source.Path {
+		case base + "two_tu/a/def.cc":
 			if r.Target.Path != base+"two_tu/a/Svc.hh" {
 				t.Errorf("a/def.cc paired with foreign header %q", r.Target.Path)
 			}
-		} else if r.Source.Path == base+"two_tu/b/def.cc" {
+		case base + "two_tu/b/def.cc":
 			if r.Target.Path != base+"two_tu/b/Svc.hh" {
 				t.Errorf("b/def.cc paired with foreign header %q", r.Target.Path)
 			}
-		} else {
+		default:
 			t.Errorf("unexpected Svc::id() ImplLink source %q", r.Source.Path)
 		}
 	}

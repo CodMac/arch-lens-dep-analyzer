@@ -117,8 +117,7 @@ func blankBuiltinAnnotations(src []byte) []byte {
 			for i < len(line) && isIdentChar(line[i]) {
 				i++
 			}
-			name := string(line[s:i])
-			if builtinAnnotationFunctionMacros[name] {
+			if builtinAnnotationFunctionMacros[string(line[s:i])] {
 				j := skipInlineSpaceComments(src, pos+i)
 				if j < len(src) && src[j] == '(' {
 					if close := matchParenStringAware(src, j); close >= 0 {
@@ -128,7 +127,7 @@ func blankBuiltinAnnotations(src []byte) []byte {
 					}
 				}
 			}
-			if builtinAnnotationMacros[name] {
+			if builtinAnnotationMacros[string(line[s:i])] {
 				blankRange(out, pos+s, pos+i)
 			}
 		}
@@ -171,7 +170,6 @@ func replaceBuiltinTypeExpressions(out, src []byte) []byte {
 			}
 			if c == '/' && i+1 < len(src) {
 				if src[i+1] == '/' {
-					i = next
 					break
 				}
 				if src[i+1] == '*' {
@@ -270,7 +268,6 @@ func blankCudaKernelLaunch(out, src []byte) []byte {
 				if src[j+1] == '/' {
 					e := bytes.IndexByte(src[j:], '\n')
 					if e < 0 {
-						j = len(src)
 						break
 					}
 					j += e
@@ -974,7 +971,7 @@ func argIsPointerType(arg []byte) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(isIdentChar(c) || c == ':' || c == '<' || c == '>' || c == ' ' || c == ',') {
+		if !isIdentChar(c) && c != ':' && c != '<' && c != '>' && c != ' ' && c != ',' {
 			return false
 		}
 	}

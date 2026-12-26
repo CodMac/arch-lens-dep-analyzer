@@ -372,7 +372,9 @@ func TestPlatformSyntaxFixupsMatrix(t *testing.T) {
 				}
 			}
 			parser := sitter.NewParser()
-			parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+			if err := parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language())); err != nil {
+				t.Fatalf("set C++ language: %v", err)
+			}
 			tree := parser.Parse(out, nil)
 			if nerr := countPreprocErrorNodes(tree.RootNode()); nerr != 0 {
 				t.Fatalf("normalized source still has %d ERROR nodes:\n%s", nerr, out)

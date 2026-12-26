@@ -961,7 +961,7 @@ func isSimpleIdentifier(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		ok := c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-		if !ok && !(i > 0 && c >= '0' && c <= '9') {
+		if !ok && (i <= 0 || c < '0' || c > '9') {
 			return false
 		}
 	}

@@ -108,9 +108,10 @@ func callSpan(line []byte, from int) (open, end int, ok bool) {
 	}
 	depth := 0
 	for k := j; k < len(line); k++ {
-		if line[k] == '(' {
+		switch line[k] {
+		case '(':
 			depth++
-		} else if line[k] == ')' {
+		case ')':
 			depth--
 			if depth == 0 {
 				return j, k + 1, true
@@ -148,9 +149,10 @@ func callSpanAcross(src []byte, from int) (open, end int, ok bool) {
 			}
 			continue
 		}
-		if c == '(' {
+		switch c {
+		case '(':
 			depth++
-		} else if c == ')' {
+		case ')':
 			depth--
 			if depth == 0 {
 				return j, k + 1, true
@@ -239,7 +241,7 @@ func isAllCapsName(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+		if c != '_' && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
 			return false
 		}
 	}
@@ -252,7 +254,7 @@ func isMacroLikeName(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+		if c != '_' && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
 			return false
 		}
 	}
@@ -280,7 +282,7 @@ func isVisibilityMacro(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+		if c != '_' && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
 			return false
 		}
 	}
@@ -351,7 +353,7 @@ func standaloneMacroName(line []byte) string {
 	}
 	for i := 0; i < len(t); i++ {
 		c := t[i]
-		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && c >= '0' && c <= '9') {
+		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (i <= 0 || c < '0' || c > '9') {
 			return ""
 		}
 	}

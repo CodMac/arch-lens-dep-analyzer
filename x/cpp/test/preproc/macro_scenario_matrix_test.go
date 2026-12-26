@@ -179,7 +179,9 @@ func TestMacroNormalizationScenarioMatrix(t *testing.T) {
 	}
 
 	parser := sitter.NewParser()
-	parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+	if err := parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language())); err != nil {
+		t.Fatalf("set C++ language: %v", err)
+	}
 
 	for _, c := range cases {
 		c := c

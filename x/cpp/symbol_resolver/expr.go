@@ -224,9 +224,8 @@ func (r *SymbolResolver) normalizeDepth(node coreast.Node, src []byte, depth int
 	case "pointer_expression", "parenthesized_expression":
 		arg := node.ChildByFieldName("argument")
 		if arg == nil {
-			for i := 0; i < node.NamedChildCount(); i++ {
-				arg = node.NamedChild(i)
-				break
+			if node.NamedChildCount() > 0 {
+				arg = node.NamedChild(0)
 			}
 		}
 		return r.normalizeDepth(arg, src, depth+1)
@@ -364,7 +363,7 @@ func normalizeQualifiedReceiver(s string) string {
 		for i := 0; i < len(p); i++ {
 			c := p[i]
 			ok := c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-			if !ok && !(i > 0 && c >= '0' && c <= '9') {
+			if !ok && (i <= 0 || c < '0' || c > '9') {
 				return ""
 			}
 		}

@@ -292,7 +292,7 @@ func scanBraceScopes(src []byte) []braceScope {
 			if src[i+1] == '*' {
 				start := i
 				i += 2
-				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
 					i++
 				}
 				if i+1 < len(src) {

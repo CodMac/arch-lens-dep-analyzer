@@ -2322,7 +2322,7 @@ func bracketBalanceForTest(src []byte, from, to int) int {
 			}
 			if i+1 < to && src[i+1] == '*' {
 				i += 2
-				for i+1 < to && !(src[i] == '*' && src[i+1] == '/') {
+				for i+1 < to && (src[i] != '*' || src[i+1] != '/') {
 					i++
 				}
 				i += 2
@@ -2899,7 +2899,9 @@ func TestNormalizeVaArgsPassthroughMacro(t *testing.T) {
 		}
 	}
 	parser := sitter.NewParser()
-	parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+	if err := parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language())); err != nil {
+		t.Fatalf("set C++ language: %v", err)
+	}
 	tree := parser.Parse(out, nil)
 	if nerr := countPreprocParseErrors(tree.RootNode()); nerr != 0 {
 		t.Fatalf("normalized source still has %d parse errors:\n%s", nerr, out)
@@ -2959,7 +2961,9 @@ func TestNormalizeVaArgsPassthroughEdges(t *testing.T) {
 		}
 	}
 	parser := sitter.NewParser()
-	parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+	if err := parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language())); err != nil {
+		t.Fatalf("set C++ language: %v", err)
+	}
 	tree := parser.Parse(out, nil)
 	if nerr := countPreprocParseErrors(tree.RootNode()); nerr != 0 {
 		t.Fatalf("normalized source still has %d parse errors:\n%s", nerr, out)
@@ -3413,7 +3417,9 @@ func TestMultilineSyntaxFixupsMatrix(t *testing.T) {
 				}
 			}
 			parser := sitter.NewParser()
-			parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+			if err := parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language())); err != nil {
+				t.Fatalf("set C++ language: %v", err)
+			}
 			tree := parser.Parse(out, nil)
 			// 只统计真实 ERROR 节点：extern template 的显式实例化在
 			// tree-sitter-cpp 中会补一个零宽 missing identifier（语法容许的

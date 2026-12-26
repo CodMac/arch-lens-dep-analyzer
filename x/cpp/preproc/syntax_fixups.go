@@ -110,8 +110,7 @@ func normalizeSyntaxKeywords(out, src []byte) {
 				for j < len(line) && isIdentChar(line[j]) {
 					j++
 				}
-				name := string(line[s:j])
-				if parenthesizedNameWords[name] && j < len(line) && line[j] == ')' {
+				if parenthesizedNameWords[string(line[s:j])] && j < len(line) && line[j] == ')' {
 					k := j + 1
 					for k < len(line) && (line[k] == ' ' || line[k] == '\t') {
 						k++
@@ -312,7 +311,7 @@ func skipNonCode(src []byte, i int) int {
 		}
 		if i+1 < len(src) && src[i+1] == '*' {
 			j := i + 2
-			for j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/') {
+			for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
 				j++
 			}
 			if j+1 < len(src) {
@@ -627,7 +626,7 @@ func normalizeClassRequiresClauses(out, src []byte) {
 			}
 			if src[i+1] == '*' {
 				i += 2
-				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
 					i++
 				}
 				i++
@@ -803,7 +802,7 @@ func skipSpaceCommentsWhole(src []byte, i int) int {
 			}
 			if src[i+1] == '*' {
 				i += 2
-				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
 					i++
 				}
 				i += 2
@@ -886,7 +885,7 @@ func normalizeTemplateParamSyntax(out, src []byte) {
 			}
 		case src[i] == '/' && i+1 < len(src) && src[i+1] == '*':
 			i += 2
-			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+			for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
 				i++
 			}
 			i += 2
@@ -1319,7 +1318,7 @@ func operatorAssignArgsAreParams(line []byte, open, close int) bool {
 				continue
 			}
 		}
-		if !atEnd && !(args[k] == ',' && depth == 0) {
+		if !atEnd && (args[k] != ',' || depth != 0) {
 			continue
 		}
 		if argLooksParam(args[start:k]) {

@@ -1817,11 +1817,6 @@ func lineMatch(r *model.DependencyRelation, wantLine int) bool {
 	return diff <= 12
 }
 
-// keyOf 构造关系索引键。
-func keyOf(source, target string, line int) string {
-	return source + "|" + target + "|" + itoa(line)
-}
-
 // itoa 简易 int->string（避免引入 strconv 依赖的过度封装）。
 func itoa(n int) string {
 	if n == 0 {
@@ -2010,7 +2005,7 @@ func parseExpectationComments(path string) ([]expectedCase, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var cases []expectedCase
 	sc := bufio.NewScanner(f)
@@ -2131,9 +2126,7 @@ func appendTarget(cur *expectedCase, tgt string) {
 	if cur == nil {
 		return
 	}
-	for _, t := range splitTargets(tgt) {
-		cur.Targets = append(cur.Targets, t)
-	}
+	cur.Targets = append(cur.Targets, splitTargets(tgt)...)
 	if cur.Mores == nil {
 		cur.Mores = map[string]interface{}{}
 	}

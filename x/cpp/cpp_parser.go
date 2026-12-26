@@ -741,9 +741,10 @@ func matchAngle(src []byte, open int) int {
 			i = skipQuoted(src, i, src[i]) - 1
 		case '/':
 			if i+1 < len(src) {
-				if src[i+1] == '/' {
+				switch src[i+1] {
+				case '/':
 					i = skipLine(src, i) - 1
-				} else if src[i+1] == '*' {
+				case '*':
 					i = skipBlockComment(src, i) - 1
 				}
 			}

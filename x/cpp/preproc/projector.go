@@ -116,10 +116,9 @@ func BlankPragmaLines(src []byte) []byte {
 }
 
 type branch struct {
-	start  int // 分支体起始字节（指令行之后）
-	end    int // 分支体结束字节（下一个指令行起始）
-	label  string
-	chosen bool
+	start int // 分支体起始字节（指令行之后）
+	end   int // 分支体结束字节（下一个指令行起始）
+	label string
 }
 
 type group struct {
@@ -818,7 +817,7 @@ func bracketBalance(src []byte, from, to int) int {
 			}
 			if i+1 < to && src[i+1] == '*' {
 				i += 2
-				for i+1 < to && !(src[i] == '*' && src[i+1] == '/') {
+				for i+1 < to && (src[i] != '*' || src[i+1] != '/') {
 					i++
 				}
 				i += 2

@@ -541,13 +541,11 @@ func (c *DeSugar) lombokAllArgsConstructor(elem *model.CodeElement, node coreast
 	}
 
 	var paramTypes []string
-	var paramNames []string
 	var paramStrings []string
 	for _, field := range nonStaticFields {
 		fieldType, _ := field.Element.Extra.Mores[constants.FieldRawType].(string)
 		paramType := strings.TrimSpace(helper.StripGenericArgs(fieldType))
 		paramTypes = append(paramTypes, paramType)
-		paramNames = append(paramNames, field.Element.Name)
 		paramStrings = append(paramStrings, paramType+" "+field.Element.Name)
 	}
 
@@ -599,13 +597,11 @@ func (c *DeSugar) lombokRequiredArgsConstructor(elem *model.CodeElement, node co
 	// 故不提前返回：继续走下方流程产出 类名()。
 
 	var paramTypes []string
-	var paramNames []string
 	var paramStrings []string
 	for _, field := range finalFields {
 		fieldType, _ := field.Element.Extra.Mores[constants.FieldRawType].(string)
 		paramType := strings.TrimSpace(helper.StripGenericArgs(fieldType))
 		paramTypes = append(paramTypes, paramType)
-		paramNames = append(paramNames, field.Element.Name)
 		paramStrings = append(paramStrings, paramType+" "+field.Element.Name)
 	}
 

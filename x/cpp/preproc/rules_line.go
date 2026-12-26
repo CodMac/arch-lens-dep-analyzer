@@ -541,7 +541,7 @@ func matchGuardParen(src []byte, open int) int {
 				}
 			} else if j+1 < len(src) && src[j+1] == '*' {
 				j += 2
-				for j+1 < len(src) && !(src[j] == '*' && src[j+1] == '/') {
+				for j+1 < len(src) && (src[j] != '*' || src[j+1] != '/') {
 					j++
 				}
 				j++
@@ -724,7 +724,7 @@ func (c *blankLineCtx) blankStandaloneFunctionMacro(s, e int) {
 	}
 	if j < restEOL {
 		isComment := c.src[j] == '/' && j+1 < restEOL && (c.src[j+1] == '/' || c.src[j+1] == '*')
-		if !isComment && !(c.src[j] == ';' && c.cat.HasRole(name, RoleDeclLike)) {
+		if !isComment && (c.src[j] != ';' || !c.cat.HasRole(name, RoleDeclLike)) {
 			return
 		}
 	} else if multiline && !c.cat.HasRole(name, RoleDeclLike) {
@@ -780,11 +780,9 @@ func (c *blankLineCtx) guardCallShape(e int) (multiline, semi, comment, exprCont
 		return false, false, false, false
 	}
 	multiline = close > c.eol
-	lineEnd := close + 1
+	lineEnd := len(c.src)
 	if n := bytes.IndexByte(c.src[close+1:], '\n'); n >= 0 {
 		lineEnd = close + 1 + n
-	} else {
-		lineEnd = len(c.src)
 	}
 	j := close + 1
 	for j < lineEnd && (c.src[j] == ' ' || c.src[j] == '\t' || c.src[j] == '\r') {
@@ -1036,7 +1034,7 @@ func (c *blankLineCtx) blankDeclarationTypeMacroArgs() {
 		}
 		skipCV()
 		// 指针/引用声明符：`LIST_HEAD(a, b) *hmap;`、`TYPE_OF(x) &ref;`。
-		for k < len(c.src) && (c.src[k] == '*' || (c.src[k] == '&' && !(k+1 < len(c.src) && c.src[k+1] == '&'))) {
+		for k < len(c.src) && (c.src[k] == '*' || (c.src[k] == '&' && (k+1 >= len(c.src) || c.src[k+1] != '&'))) {
 			k++
 			skipWS()
 			skipCV()
@@ -1124,7 +1122,7 @@ func (c *blankLineCtx) blankTrailingAttributeMacro() {
 		}
 		// 前一个 token 必须是已完成的声明符（标识符 / 数组 `]` / 函数 `)`）。
 		// 不能接受 `*`：`typedef int *PTI3;` 里的全大写别名不是属性宏。
-		if p < c.pos || !(isIdentChar(c.src[p]) || c.src[p] == ']' || c.src[p] == ')') {
+		if p < c.pos || (!isIdentChar(c.src[p]) && c.src[p] != ']' && c.src[p] != ')') {
 			return
 		}
 		// `return __FUNCTION__;` 这类语句尾不是声明，前一个词是语句关键字。

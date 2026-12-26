@@ -79,11 +79,6 @@ func (b *Binder) BindSymbols(gc core.GlobalContext) error {
 	return nil
 }
 
-// resolveToQN 将 raw 类型字符串解析为 QN；基本类型原样返回。
-func (b *Binder) resolveToQN(gc core.GlobalContext, fCtx core.FileContext, rawType string) string {
-	return b.resolveToQNScoped(gc, fCtx, "", rawType)
-}
-
 // resolveToQNScoped 将 raw 类型字符串解析为 QN，ownerQN 用于短名作用域限定。
 // 短名（如 Builder）在文件内 FindByShortName 可能命中多个同名嵌套类（外层 Builder 与
 // 嵌套 Config.Builder），file-order 首个不一定是当前 owner 作用域下的嵌套类。

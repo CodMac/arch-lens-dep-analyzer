@@ -125,11 +125,11 @@ func writeJSONLFile(path string, fn func(w *JSONLWriter) (int, error)) (int, err
 	w := NewJSONLWriter(f)
 	n, err := fn(w)
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return n, err
 	}
 	if err := w.Flush(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return n, err
 	}
 	if err := f.Close(); err != nil {

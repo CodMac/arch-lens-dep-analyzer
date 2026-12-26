@@ -115,9 +115,9 @@ func (e *Extractor) matchElementByNode(defs []*core.DefinitionEntry, k model.Ele
 	tp := target.StartPoint()
 	tRow, tCol := tp.Row+1, tp.Column
 	var best *model.CodeElement
-	var bestSpan int = -1
+	var bestSpan = -1
 	var bestLocOK bool
-	var bestLocSpan int = -1
+	var bestLocSpan = -1
 	for _, entry := range defs {
 		if entry.Element.Kind != k || entry.Node == nil {
 			continue

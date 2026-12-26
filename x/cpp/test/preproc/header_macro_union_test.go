@@ -28,7 +28,9 @@ func TestHeaderDefinedMacroUnionRetained(t *testing.T) {
 	assertSameShape(t, src, out)
 
 	parser := sitter.NewParser()
-	parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language()))
+	if err := parser.SetLanguage(sitter.NewLanguage(treeSitterCpp.Language())); err != nil {
+		t.Fatalf("set C++ language: %v", err)
+	}
 	tree := parser.Parse(out, nil)
 	if nerr := countPreprocParseErrors(tree.RootNode()); nerr != 0 {
 		t.Fatalf("normalized source still has %d parse errors:\n%s", nerr, out)

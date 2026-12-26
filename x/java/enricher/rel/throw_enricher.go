@@ -16,7 +16,7 @@ type ThrowEnricher struct {
 
 // EnrichMetadata 依据触发节点形态区分 throw 语句与 throws 签名声明。
 func (e *ThrowEnricher) EnrichMetadata(rel *model.DependencyRelation) {
-	node, rawText, _ := GetRelTmpValue(rel)
+	node, _, _ := GetRelTmpValue(rel)
 
 	if node != nil {
 		rel.Mores[constants.RelAstKind] = "throw_statement"
@@ -34,7 +34,7 @@ func (e *ThrowEnricher) EnrichMetadata(rel *model.DependencyRelation) {
 	}
 
 	// 结构关系（throws 签名）不设 TmpExpr，raw_text 存于 Mores[RelRawText]。
-	rawText, _ = rel.Mores[constants.RelRawText].(string)
+	rawText, _ := rel.Mores[constants.RelRawText].(string)
 	if rawText != "" && rel.Source != nil && rel.Source.Extra != nil {
 		if ths, ok := rel.Source.Extra.Mores[constants.MethodThrowsTypes].([]string); ok {
 			for i, ex := range ths {
