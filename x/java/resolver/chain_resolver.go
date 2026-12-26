@@ -221,7 +221,7 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 		// 元素 QN 对不上，导致关系目标悬空。
 		if relType == model.Call && !hasSegments && typeElem != nil &&
 			!typeElem.IsFormExternal && isTypeKind(typeElem.Kind) {
-			return cr.resolveConstructor(typeElem, argCount, inferredTypes)
+			return newConstructorResolver(cr).resolveConstructor(typeElem, argCount, inferredTypes)
 		}
 		return typeElem
 
@@ -267,7 +267,7 @@ func (cr *ChainResolver) resolveHead(head ExpressionHead, relType model.Dependen
 		return cr.resolveTypeStrictAt(head.ASTNode, head.Name)
 
 	case HeadCtorInvoke:
-		return cr.resolveCtorInvoke(head, argCount, inferredTypes)
+		return newConstructorResolver(cr).resolveCtorInvoke(head, argCount, inferredTypes)
 	}
 	return nil
 }
@@ -494,98 +494,6 @@ func (cr *ChainResolver) resolveMethodRefInEnclosing(seg ExpressionSegment, argC
 // receiverTypeUnknown 判断变量/字段的声明类型是否不可知（lambda 形参 inferred / var / 空）。
 func (cr *ChainResolver) receiverTypeUnknown(elem *model.CodeElement) bool {
 	return helper.IsUnknownDeclaredType(elem)
-}
-
-// resolveConstructor 在目标类型及其父类链上查找构造器元素（含重载消解）。
-// 未命中时：
-//   - Interface / Annotation 不可能有构造器（如匿名类实例化 `new Iface(){}`），返回 nil，
-//     交由调用方兜底为外部符号（Balanced 下被降噪），避免产出悬空的 `Iface.Iface()`；
-//   - Class / Enum 返回类型元素本身，交由 alignElementWithRelType 补构造器名段
-//     （源码类但构造器未被收集时的旧语义兜底）。
-func (cr *ChainResolver) resolveConstructor(typeElem *model.CodeElement, argCount int, inferredTypes []string) *model.CodeElement {
-	if typeElem == nil {
-		return nil
-	}
-	mr := NewMemberResolver(cr.gc, cr.fc)
-	if elem := cr.resolveCtorOnType(mr, typeElem, typeElem.Name, argCount, inferredTypes); elem != nil {
-		return elem
-	}
-	if typeElem.Kind == model.Interface || typeElem.Kind == model.KAnnotation {
-		return nil
-	}
-	return typeElem
-}
-
-// resolveCtorInvoke 解析显式构造器调用（super() / this() / TypeName(...)）。
-// 定位目标类型后，沿继承链查找同名构造器（含重载消解）。
-func (cr *ChainResolver) resolveCtorInvoke(head ExpressionHead, argCount int, inferredTypes []string) *model.CodeElement {
-	ref := head.CtorRef
-	if ref == "" {
-		return nil
-	}
-
-	// 1. 定位目标类型元素。
-	var targetType *model.CodeElement
-	switch ref {
-	case "super":
-		// super() -> 当前类 -> 父类。
-		cls := cr.currentClass(head.ASTNode)
-		if cls == nil {
-			return nil
-		}
-		if sc, ok := cls.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
-			if parents := helper.ResolveInheritanceParent(cr.gc, cr.fc, cls, helper.Clean(sc)); len(parents) > 0 {
-				targetType = parents[0].Element
-			}
-		}
-		if targetType == nil {
-			return nil
-		}
-	case "this":
-		// this() -> 当前类。
-		targetType = cr.currentClass(head.ASTNode)
-		if targetType == nil {
-			return nil
-		}
-	default:
-		// TypeName(...) -> 按类型名解析（可能是同文件/同包/import 类型）。
-		targetType = cr.resolveTypeStrictAt(head.ASTNode, ref)
-		if targetType == nil || !isTypeKind(targetType.Kind) {
-			return nil
-		}
-	}
-
-	// 2. 沿类型及其父类链查找构造器。
-	mr := NewMemberResolver(cr.gc, cr.fc)
-	ctorName := targetType.Name
-	if elem := cr.resolveCtorOnType(mr, targetType, ctorName, argCount, inferredTypes); elem != nil {
-		return elem
-	}
-
-	// 3. 兜底：构造外部构造器符号（QN=类型QN.构造器名）。
-	return model.NewExternalElement(model.Method, ctorName, cr.gc.BuildQualifiedName(targetType.QualifiedName, ctorName))
-}
-
-// resolveCtorOnType 在目标类型及其父类链上查找构造器。
-func (cr *ChainResolver) resolveCtorOnType(mr *MemberResolver, elem *model.CodeElement, ctorName string, argCount int, inferredTypes []string) *model.CodeElement {
-	if elem == nil || elem.Extra == nil {
-		return nil
-	}
-
-	// 当前类型查找构造器。
-	if resolved := mr.ResolveMethod(elem, ctorName, argCount, inferredTypes, false); resolved != nil {
-		return resolved
-	}
-
-	// 沿父类递归（构造器不继承，但 super() 需在父类链上找，此路径兜底覆盖显式父类构造器）。
-	if sc, ok := elem.Extra.Mores[constants.ClassSuperClass].(string); ok && sc != "" {
-		if parents := helper.ResolveInheritanceParent(cr.gc, cr.fc, elem, helper.Clean(sc)); len(parents) > 0 {
-			if found := cr.resolveCtorOnType(mr, parents[0].Element, ctorName, argCount, inferredTypes); found != nil {
-				return found
-			}
-		}
-	}
-	return nil
 }
 
 // resolveIdent 解析标识符头部：优先变量/字段，其次类名。

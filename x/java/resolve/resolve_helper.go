@@ -1,4 +1,6 @@
-package helper
+// Package resolve 提供 Java 类型/符号/继承解析能力。
+// 仅依赖 core/model 与 types/modelutil 等无环工具包。
+package resolve
 
 import (
 	"strings"

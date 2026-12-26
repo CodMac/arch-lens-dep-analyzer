@@ -17,14 +17,18 @@ import (
 )
 
 // SymbolResolver 实现 core.SymbolResolver。
-// 符号构建能力（QN 拼接/基本类型判定）复用 symbol_builder，避免两份同义实现。
+// 符号构建能力（QN 拼接/基本类型判定）复用 symbol_builder，避免两份同义实现；
+// 表达式类型推断下沉到独立的 TypeInferencer，避免解析入口与推断逻辑混杂。
 type SymbolResolver struct {
 	*symbol_builder.SymbolBuilder
+	*TypeInferencer
 }
 
 // New 创建 Java SymbolResolver。
 func New() *SymbolResolver {
-	return &SymbolResolver{SymbolBuilder: symbol_builder.New()}
+	r := &SymbolResolver{SymbolBuilder: symbol_builder.New()}
+	r.TypeInferencer = &TypeInferencer{resolver: r}
+	return r
 }
 
 // =============================================================================
@@ -264,7 +268,7 @@ func (r *SymbolResolver) ResolveFunc(gc core.GlobalContext, fc core.FileContext,
 	}
 	if container == nil {
 		// 无容器兜底：方法名裸符号，归 <external>（与 ResolveType 外部兜底一致）。
-		return &model.CodeElement{Name: symbol, QualifiedName: symbol, NamespaceQN: "<external>", Kind: model.Method, IsFormExternal: true}
+		return model.NewExternalElement(model.Method, symbol, symbol)
 	}
 
 	// 2. 实参信息（重载匹配）。

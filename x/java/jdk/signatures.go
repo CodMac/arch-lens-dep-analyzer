@@ -1,6 +1,11 @@
-package helper
+// Package jdk 封装常见 JDK 标准库方法的最小返回类型知识。
+package jdk
 
-import "strings"
+import (
+	"strings"
+
+	jtypes "github.com/CodMac/arch-lens-dep-analyzer/x/java/types"
+)
 
 // KnownJdkReturnType 返回 JDK 常见方法在给定接收者类型下的返回类型。
 //
@@ -236,8 +241,8 @@ func simpleTypeBase(t string) string {
 	if t == "" {
 		return ""
 	}
-	base := Clean(t)
-	base, _ = SplitArraySuffix(base)
+	base := jtypes.Clean(t)
+	base, _ = jtypes.SplitArraySuffix(base)
 	if i := strings.LastIndex(base, "."); i >= 0 {
 		base = base[i+1:]
 	}

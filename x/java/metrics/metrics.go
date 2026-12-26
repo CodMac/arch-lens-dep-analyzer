@@ -1,10 +1,11 @@
-package helper
+// Package metrics 提供 Java 源码的 LOC/复杂度等度量计算。
+package metrics
 
 import (
 	"strings"
 
 	coreast "github.com/CodMac/arch-lens-dep-analyzer/core/ast"
-	"github.com/CodMac/arch-lens-dep-analyzer/metrics"
+	basemetrics "github.com/CodMac/arch-lens-dep-analyzer/metrics"
 )
 
 // =============================================================================
@@ -13,7 +14,7 @@ import (
 
 // CalculateLOC 计算有效代码行数（移除块注释、空行与单行注释）。
 func CalculateLOC(source []byte) int {
-	return metrics.CountEffectiveLines(source)
+	return basemetrics.CountEffectiveLines(source)
 }
 
 // CalculateRawLOC 计算原始行数。

@@ -14,12 +14,19 @@ import (
 // 实参收集与重载类型推断
 // =============================================================================
 
+// TypeInferencer 负责表达式/实参的静态类型推断。
+// 仅依赖 SymbolResolver 的符号查找能力（ResolveVar/ResolveFunc/作用域回溯），
+// 与解析入口解耦，便于复用与单独测试。
+type TypeInferencer struct {
+	resolver *SymbolResolver
+}
+
 // collectArgs 从调用节点收集实参数量与推断类型。
-func (r *SymbolResolver) collectArgs(gc core.GlobalContext, node coreast.Node, fc core.FileContext) (int, []string) {
+func (inf *TypeInferencer) collectArgs(gc core.GlobalContext, node coreast.Node, fc core.FileContext) (int, []string) {
 	if node == nil {
 		return 0, nil
 	}
-	invNode := r.findInvocationNode(node)
+	invNode := inf.resolver.findInvocationNode(node)
 	if invNode == nil {
 		return 0, nil
 	}
@@ -30,7 +37,7 @@ func (r *SymbolResolver) collectArgs(gc core.GlobalContext, node coreast.Node, f
 	argCount := args.NamedChildCount()
 	types := make([]string, 0, argCount)
 	for i := 0; i < argCount; i++ {
-		types = append(types, r.inferArgType(gc, args.NamedChild(i), fc))
+		types = append(types, inf.inferArgType(gc, args.NamedChild(i), fc))
 	}
 	return argCount, types
 }
@@ -38,7 +45,7 @@ func (r *SymbolResolver) collectArgs(gc core.GlobalContext, node coreast.Node, f
 // inferArgType 推断单个实参的大致类型。
 // 支持字面量/对象创建/数组创建/强转（已有），以及标识符/字段访问/方法调用（C-6 新增），
 // 使 pickBestOverload 能区分双重重载（如 hasPlainJavaAnnotationsOnly(Object)/(Class<?>)）。
-func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, fc core.FileContext) string {
+func (inf *TypeInferencer) inferArgType(gc core.GlobalContext, arg coreast.Node, fc core.FileContext) string {
 	if arg == nil {
 		return "unknown"
 	}
@@ -62,13 +69,13 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 		// `X.class` 的静态类型恒为 java.lang.Class。
 		return "java.lang.Class"
 	case "binary_expression":
-		return r.inferBinaryType(gc, fc, arg)
+		return inf.inferBinaryType(gc, fc, arg)
 	case "unary_expression":
-		return r.inferUnaryType(gc, fc, arg)
+		return inf.inferUnaryType(gc, fc, arg)
 	case "ternary_expression":
-		return r.inferTernaryType(gc, fc, arg)
+		return inf.inferTernaryType(gc, fc, arg)
 	case "switch_expression":
-		return r.inferSwitchExpressionType(gc, fc, arg)
+		return inf.inferSwitchExpressionType(gc, fc, arg)
 	case "instanceof_expression":
 		return "boolean"
 	case "object_creation_expression", "cast_expression":
@@ -111,7 +118,7 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 		// 数组下标：元素类型 = 被索引表达式的类型去掉一维数组。
 		// 支持变量/字段/方法返回/嵌套下标（matrix[0] -> int[]）。
 		if arr := arg.ChildByFieldName("array"); arr != nil {
-			if t := r.inferArgType(gc, arr, fc); t != "" && t != "unknown" {
+			if t := inf.inferArgType(gc, arr, fc); t != "" && t != "unknown" {
 				base, suffix := helper.SplitArraySuffix(t)
 				if suffix != "" {
 					return base + suffix[2:]
@@ -121,7 +128,7 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 		return "unknown"
 	case "parenthesized_expression":
 		if n := arg.NamedChild(0); n != nil {
-			return r.inferArgType(gc, n, fc)
+			return inf.inferArgType(gc, n, fc)
 		}
 		return "unknown"
 	case "this", "super":
@@ -143,19 +150,19 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 	case "identifier":
 		// 变量/参数/类成员字段：按声明类型推断。
 		sym := arg.Utf8Text(src)
-		if t := r.inferTypeFromVar(gc, fc, arg, sym); t != "" {
+		if t := inf.inferTypeFromVar(gc, fc, arg, sym); t != "" {
 			return t
 		}
 		return "unknown"
 	case "field_access":
 		// obj.field / Type.CONST：按字段声明类型推断。
-		if t := r.inferTypeFromFieldAccess(gc, fc, arg); t != "" {
+		if t := inf.inferTypeFromFieldAccess(gc, fc, arg); t != "" {
 			return t
 		}
 		return "unknown"
 	case "method_invocation":
 		// fn()：按方法返回类型推断。
-		if t := r.inferTypeFromMethodCall(gc, fc, arg); t != "" {
+		if t := inf.inferTypeFromMethodCall(gc, fc, arg); t != "" {
 			return t
 		}
 		return "unknown"
@@ -167,8 +174,8 @@ func (r *SymbolResolver) inferArgType(gc core.GlobalContext, arg coreast.Node, f
 // inferTypeFromVar 依据变量/参数/类成员字段的声明类型推断实参类型。
 // 复用 ResolveVar：局部变量/参数命中 VariableTypeWithQN（回退 VariableRawType），
 // 类成员字段经 resolveInScopeHierarchy 命中 Field 的 FieldRawType。
-func (r *SymbolResolver) inferTypeFromVar(gc core.GlobalContext, fc core.FileContext, node coreast.Node, symbol string) string {
-	if varElem := r.ResolveVar(gc, fc, node, "", symbol); varElem != nil && varElem.Extra != nil {
+func (inf *TypeInferencer) inferTypeFromVar(gc core.GlobalContext, fc core.FileContext, node coreast.Node, symbol string) string {
+	if varElem := inf.resolver.ResolveVar(gc, fc, node, "", symbol); varElem != nil && varElem.Extra != nil {
 		// 枚举常量没有字段类型 Mores，其静态类型就是声明它的枚举。
 		if varElem.Kind == model.EnumConstant {
 			return varElem.EnclosingQN
@@ -187,7 +194,7 @@ func (r *SymbolResolver) inferTypeFromVar(gc core.GlobalContext, fc core.FileCon
 }
 
 // inferTypeFromFieldAccess 依据字段访问（obj.field / Type.CONST）的字段声明类型推断实参类型。
-func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+func (inf *TypeInferencer) inferTypeFromFieldAccess(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
 	obj := node.ChildByFieldName("object")
 	fieldNode := node.ChildByFieldName("field")
 	if obj == nil || fieldNode == nil {
@@ -208,7 +215,7 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 					e.Element.Kind == model.EnumConstant {
 					return recv.QualifiedName
 				}
-				if field := r.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, true, recv); field != nil {
+				if field := inf.resolver.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, true, recv); field != nil {
 					// `EnumType.CONST` 的静态类型是枚举自身，而不是字段类型。
 					if field.Kind == model.EnumConstant {
 						return recv.QualifiedName
@@ -226,15 +233,15 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 	// 场景 B：实例字段访问（obj.field）——先解析 obj 类型。
 	// 走 inferArgType 而非仅 inferTypeFromVar：`this.field` / `super.field`
 	// 的 object 不是变量，只有统一入口能给出接收者类型。
-	t := r.inferArgType(gc, obj, fc)
+	t := inf.inferArgType(gc, obj, fc)
 	if t == "unknown" || t == "" {
-		t = r.inferTypeFromVar(gc, fc, obj, obj.Utf8Text(src))
+		t = inf.inferTypeFromVar(gc, fc, obj, obj.Utf8Text(src))
 	}
 	if t != "" && t != "unknown" {
 		if ents := helper.PreciseResolve(gc, fc, t); len(ents) > 0 {
 			recv := ents[0].Element
 			if recv.Kind == model.Class || recv.Kind == model.Interface || recv.Kind == model.Enum {
-				if field := r.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, false, recv); field != nil && field.Extra != nil {
+				if field := inf.resolver.resolveInScopeHierarchy(gc, fc, nil, recv.QualifiedName, fieldName, false, recv); field != nil && field.Extra != nil {
 					if ft, ok := field.Extra.Mores[constants.FieldRawType].(string); ok && ft != "" {
 						return helper.CleanPreserveArray(ft)
 					}
@@ -246,7 +253,7 @@ func (r *SymbolResolver) inferTypeFromFieldAccess(gc core.GlobalContext, fc core
 }
 
 // inferTypeFromMethodCall 依据方法返回类型推断实参类型（fn() / obj.fn()）。
-func (r *SymbolResolver) inferTypeFromMethodCall(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+func (inf *TypeInferencer) inferTypeFromMethodCall(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
 	src := *fc.SourceBytes()
 
 	// 提取调用目标（含 receiver 的完整形态，如 obj.fn 或 fn）。
@@ -273,7 +280,7 @@ func (r *SymbolResolver) inferTypeFromMethodCall(gc core.GlobalContext, fc core.
 
 	// 方法返回类型：优先 MethodReturnTypeWithQN，回退 MethodReturnType。
 	retQN := ""
-	if method := r.ResolveFunc(gc, fc, node, recv, name); method != nil && method.Extra != nil {
+	if method := inf.resolver.ResolveFunc(gc, fc, node, recv, name); method != nil && method.Extra != nil {
 		if qn, ok := method.Extra.Mores[constants.MethodReturnTypeWithQN].(string); ok && qn != "" {
 			retQN = qn
 		} else if raw, ok := method.Extra.Mores[constants.MethodReturnType].(string); ok && raw != "" {
@@ -287,14 +294,14 @@ func (r *SymbolResolver) inferTypeFromMethodCall(gc core.GlobalContext, fc core.
 		//   2. 标准库最小知识表（包装拆箱、Object/Throwable/String/集合常用方法）。
 		if name == "toArray" {
 			if args := node.ChildByFieldName("arguments"); args != nil && args.NamedChildCount() == 1 {
-				if t := r.inferArgType(gc, args.NamedChild(0), fc); strings.HasSuffix(t, "[]") {
+				if t := inf.inferArgType(gc, args.NamedChild(0), fc); strings.HasSuffix(t, "[]") {
 					return t
 				}
 			}
 		}
 		recvType := ""
 		if obj := node.ChildByFieldName("object"); obj != nil {
-			recvType = r.inferArgType(gc, obj, fc)
+			recvType = inf.inferArgType(gc, obj, fc)
 			if recvType == "" || recvType == "unknown" {
 				// 静态调用 `Integer.parseInt(...)` 的 object 是类型名，按变量推断
 				// 得不到结果，退回源码类型文本交给标准库知识表。
@@ -328,7 +335,7 @@ func floatingLiteralType(text string) string {
 
 // inferBinaryType 推断二元表达式的静态类型（JLS §15.17–15.18 / §15.21–15.24）：
 // 比较/相等/逻辑运算 -> boolean；`+` 含字符串操作数 -> String；其余按数值提升。
-func (r *SymbolResolver) inferBinaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+func (inf *TypeInferencer) inferBinaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
 	src := *fc.SourceBytes()
 	op := ""
 	if n := node.ChildByFieldName("operator"); n != nil {
@@ -339,8 +346,8 @@ func (r *SymbolResolver) inferBinaryType(gc core.GlobalContext, fc core.FileCont
 	}
 	left := node.ChildByFieldName("left")
 	right := node.ChildByFieldName("right")
-	lt := r.inferArgType(gc, left, fc)
-	rt := r.inferArgType(gc, right, fc)
+	lt := inf.inferArgType(gc, left, fc)
+	rt := inf.inferArgType(gc, right, fc)
 
 	switch op {
 	case "&&", "||", "==", "!=", "<", ">", "<=", ">=":
@@ -365,7 +372,7 @@ func (r *SymbolResolver) inferBinaryType(gc core.GlobalContext, fc core.FileCont
 }
 
 // inferUnaryType 推断一元表达式类型：`!` -> boolean，`+`/`-`/`~` 走一元数值提升。
-func (r *SymbolResolver) inferUnaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+func (inf *TypeInferencer) inferUnaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
 	src := *fc.SourceBytes()
 	op := ""
 	if n := node.ChildByFieldName("operator"); n != nil {
@@ -376,16 +383,16 @@ func (r *SymbolResolver) inferUnaryType(gc core.GlobalContext, fc core.FileConte
 		return "boolean"
 	}
 	if op == "+" || op == "-" || op == "~" {
-		return unaryNumericPromote(r.inferArgType(gc, operand, fc))
+		return unaryNumericPromote(inf.inferArgType(gc, operand, fc))
 	}
 	return "unknown"
 }
 
 // inferTernaryType 推断三元表达式类型：两分支同型取该类型；`null` 分支取另一
 // 分支类型；数值分支按二元数值提升。无法确定时保持 unknown，不猜。
-func (r *SymbolResolver) inferTernaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
-	cons := r.inferArgType(gc, node.ChildByFieldName("consequence"), fc)
-	alt := r.inferArgType(gc, node.ChildByFieldName("alternative"), fc)
+func (inf *TypeInferencer) inferTernaryType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+	cons := inf.inferArgType(gc, node.ChildByFieldName("consequence"), fc)
+	alt := inf.inferArgType(gc, node.ChildByFieldName("alternative"), fc)
 	if cons == alt {
 		return cons
 	}
@@ -404,7 +411,7 @@ func (r *SymbolResolver) inferTernaryType(gc core.GlobalContext, fc core.FileCon
 // inferSwitchExpressionType 推断 switch 表达式类型：取第一条以表达式形式产出
 // 结果的 switch_rule 的类型（`case 1 -> 1;`）。分支体是 block 时取块内首条
 // 表达式语句。混合/无法确定的形态保持 unknown。
-func (r *SymbolResolver) inferSwitchExpressionType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
+func (inf *TypeInferencer) inferSwitchExpressionType(gc core.GlobalContext, fc core.FileContext, node coreast.Node) string {
 	body := node.ChildByFieldName("body")
 	if body == nil {
 		return "unknown"
@@ -419,13 +426,13 @@ func (r *SymbolResolver) inferSwitchExpressionType(gc core.GlobalContext, fc cor
 			switch child.Kind() {
 			case "expression_statement":
 				if n := child.NamedChild(0); n != nil {
-					return r.inferArgType(gc, n, fc)
+					return inf.inferArgType(gc, n, fc)
 				}
 			case "block":
 				for k := 0; k < child.NamedChildCount(); k++ {
 					if stmt := child.NamedChild(k); stmt.Kind() == "expression_statement" {
 						if n := stmt.NamedChild(0); n != nil {
-							return r.inferArgType(gc, n, fc)
+							return inf.inferArgType(gc, n, fc)
 						}
 					}
 				}
