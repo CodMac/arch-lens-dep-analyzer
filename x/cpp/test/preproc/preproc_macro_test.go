@@ -2692,10 +2692,7 @@ func TestProjectConstexprKeywordMacroAfterIf(t *testing.T) {
 			Shape: preproc.ShapeAttribute,
 		},
 	}
-	src := []byte("void f() {\n" +
-		"    if CONSTEXPR(x > 1) { }\n" +
-		"    CONSTEXPR int y;\n" +
-		"}\n")
+	src := testsupport.ReadBytes(t, "preproc/constexpr_keyword_macro.cpp")
 	out := preproc.ProjectWithOptions(src, preproc.Options{
 		Pass: preproc.PassFirst, KeepIncludes: true, Macros: macros,
 	}).Source
@@ -2732,7 +2729,7 @@ func TestProjectConstexprKeywordMacroAfterIf(t *testing.T) {
 		"CONSTEXPR": macros["CONSTEXPR"],
 		"ATTR":      {Name: "ATTR", Kind: preproc.MacroObject, Body: "inline", Shape: preproc.ShapeAttribute},
 	}
-	src2 := []byte("void g() {\n    if ATTR(y) { }\n}\n")
+	src2 := testsupport.ReadBytes(t, "preproc/attribute_keyword_macro.cpp")
 	out2 := preproc.ProjectWithOptions(src2, preproc.Options{
 		Pass: preproc.PassFirst, KeepIncludes: true, Macros: macros2,
 	}).Source
@@ -2749,11 +2746,7 @@ func TestProjectConstexprKeywordMacroAfterIf(t *testing.T) {
 // TestProjectNormalizeTypeidKeyword 回归：`typeid(T)` 等长改写为 `sizeof(T)`，
 // 使 tree-sitter 能解析操作数；非调用形式（`typeid` 后不紧跟 '('）不得改写。
 func TestProjectNormalizeTypeidKeyword(t *testing.T) {
-	src := []byte("void f() {\n" +
-		"    typeid(void);\n" +
-		"    typeid(SomeType);\n" +
-		"    int typeid;\n" +
-		"}\n")
+	src := testsupport.ReadBytes(t, "preproc/typeid_keyword.cpp")
 	out := preproc.Project(src).Source
 
 	if len(out) != len(src) {
@@ -2779,8 +2772,7 @@ func TestProjectNormalizeTypeidKeyword(t *testing.T) {
 // 中 operator 与类型名之间的空白改写为 '_'（`operator_bool`），长度不变；
 // 普通转换运算符声明 `operator bool() const;` 必须保持原样。
 func TestProjectNormalizeUsingConversionOperator(t *testing.T) {
-	src := []byte("using super::operator bool;\n" +
-		"operator bool() const;\n")
+	src := testsupport.ReadBytes(t, "preproc/using_conversion_operator.cpp")
 	out := preproc.Project(src).Source
 
 	if len(out) != len(src) {
@@ -2800,11 +2792,7 @@ func TestProjectNormalizeUsingConversionOperator(t *testing.T) {
 // 类外定义 `T& X::operator=(const T&) { ... }` 必须逐字节保持原样。
 func TestProjectNormalizeQualifiedOperatorCall(t *testing.T) {
 	// 语句级调用：整段被置空，仅剩空格与换行。
-	src := []byte("void f() {\n" +
-		"    function::operator=(\n" +
-		"        int x\n" +
-		"    );\n" +
-		"}\n")
+	src := testsupport.ReadBytes(t, "preproc/qualified_operator_call.cpp")
 	out := preproc.Project(src).Source
 
 	if len(out) != len(src) {

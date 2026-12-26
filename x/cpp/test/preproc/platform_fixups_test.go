@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
+	testsupport "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/test"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	treeSitterCpp "github.com/tree-sitter/tree-sitter-cpp/bindings/go"
 )
@@ -387,7 +388,7 @@ func TestPlatformSyntaxFixupsMatrix(t *testing.T) {
 // SyntheticIdent 上报「非空白改写区间」及其中合成的别名：该名字不在原文中，
 // Parser 据此把改写文本覆盖到解析内容上，Collector/Enricher 才能取到真实值。
 func TestTypedefTokenPasteSyntheticIdent(t *testing.T) {
-	src := []byte("typedef __tb_typeref__(pool);\n")
+	src := testsupport.ReadBytes(t, "preproc/typedef_token_paste.cpp")
 	macros := map[string]preproc.MacroInfo{
 		"__tb_typeref__": {
 			Name: "__tb_typeref__", Kind: preproc.MacroFunction,

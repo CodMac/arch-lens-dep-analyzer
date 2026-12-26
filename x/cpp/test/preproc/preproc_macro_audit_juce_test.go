@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/CodMac/arch-lens-dep-analyzer/x/cpp/preproc"
+	testsupport "github.com/CodMac/arch-lens-dep-analyzer/x/cpp/test"
 )
 
 // TestBlankStandaloneFunctionMacroWithSpaceBeforeParen 覆盖修复点 1：
@@ -77,7 +78,7 @@ func TestBlankStandaloneFunctionMacroWithSpaceBeforeParen(t *testing.T) {
 // 当「小写普通标识符 → 声明限定符」（local -> static）的宏只存在于项目级
 // GlobalMacros 并集中时，不应被合并进宏表，同名变量 local 必须原样保留。
 func TestGlobalMacroTableSkipsKeywordBodyObjectMacro(t *testing.T) {
-	src := []byte("void f() { int local = 1; use (local); }\n")
+	src := testsupport.ReadBytes(t, "preproc/local_keyword_macro.cpp")
 	opts := preproc.Options{
 		Pass:         preproc.PassFirst,
 		KeepIncludes: true,
@@ -104,7 +105,7 @@ func TestGlobalMacroTableSkipsKeywordBodyObjectMacro(t *testing.T) {
 // 「仍然生效」分支：同一 `local -> static` 宏放在翻译单元宏表 Options.Macros 时，
 // 仍按对象式属性宏处理，其同名标识符被等长置空。
 func TestTranslationUnitMacroTableStillAppliesKeywordBodyObjectMacro(t *testing.T) {
-	src := []byte("void f() { int local = 1; use (local); }\n")
+	src := testsupport.ReadBytes(t, "preproc/local_keyword_macro.cpp")
 	opts := preproc.Options{
 		Pass:         preproc.PassFirst,
 		KeepIncludes: true,
