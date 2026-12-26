@@ -2210,12 +2210,16 @@
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/conditional_control_macro_rewrite_guards/empty_arg.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/conditional_control_macro_rewrite_guards/input.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/consteval_if/input.cpp","IsSource":true}
+{"QN":"f()","Kind":"FUNCTION","Path":"preproc/constexpr_keyword_macro.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/defer_macro_block_preserved/input.cpp","IsSource":true}
+{"QN":"f()","Kind":"FUNCTION","Path":"preproc/local_keyword_macro.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/macro_paste_blocks/input.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/normalize_chained_object_attribute_macro/si.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/normalize_control_flow_macro/cf.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/normalize_e_a_base_constexpr_specifier/input.cpp","IsSource":true}
+{"QN":"f()","Kind":"FUNCTION","Path":"preproc/qualified_operator_call.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION","Path":"preproc/statement_macro/input.cpp","IsSource":true}
+{"QN":"f()","Kind":"FUNCTION","Path":"preproc/typeid_keyword.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION_DECL","Path":"collector/cpp/attribute_specifier/case_attr.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION_DECL","Path":"preproc/empty_function_macro_before_block_is_definition/blanks_attribute_call_without_block/input.cpp","IsSource":true}
 {"QN":"f()","Kind":"FUNCTION_DECL","Path":"preproc/macro_index_inc_fragment/a.h","IsSource":true}
@@ -2225,11 +2229,16 @@
 {"QN":"f()::a","Kind":"VARIABLE","Path":"collector/cpp/builtin_type_expr/use.cpp","IsSource":true}
 {"QN":"f()::b","Kind":"VARIABLE","Path":"collector/cpp/builtin_type_expr/use.cpp","IsSource":true}
 {"QN":"f()::block$1","Kind":"SCOPE_BLOCK","Path":"preproc/consteval_if/input.cpp","IsSource":true}
+{"QN":"f()::block$1","Kind":"SCOPE_BLOCK","Path":"preproc/constexpr_keyword_macro.cpp","IsSource":true}
 {"QN":"f()::block$1","Kind":"SCOPE_BLOCK","Path":"preproc/defer_macro_block_preserved/input.cpp","IsSource":true}
 {"QN":"f()::block$1","Kind":"SCOPE_BLOCK","Path":"preproc/normalize_control_flow_macro/cf.cpp","IsSource":true}
 {"QN":"f()::block$2","Kind":"SCOPE_BLOCK","Path":"preproc/consteval_if/input.cpp","IsSource":true}
+{"QN":"f()::int","Kind":"VARIABLE","Path":"preproc/constexpr_keyword_macro.cpp","IsSource":true}
+{"QN":"f()::local","Kind":"VARIABLE","Path":"preproc/local_keyword_macro.cpp","IsSource":true}
 {"QN":"f()::s","Kind":"VARIABLE","Path":"preproc/consteval_if/input.cpp","IsSource":true}
 {"QN":"f()::t","Kind":"VARIABLE","Path":"preproc/consteval_if/input.cpp","IsSource":true}
+{"QN":"f()::typeid","Kind":"VARIABLE","Path":"preproc/typeid_keyword.cpp","IsSource":true}
+{"QN":"f()::void","Kind":"VARIABLE","Path":"preproc/typeid_keyword.cpp","IsSource":true}
 {"QN":"f(Color)","Kind":"FUNCTION","Path":"extractor/cpp/case_use/cu.cpp","IsSource":true}
 {"QN":"f(Color)::block$1","Kind":"SCOPE_BLOCK","Path":"extractor/cpp/case_use/cu.cpp","IsSource":true}
 {"QN":"f(Color)::c","Kind":"VARIABLE","Path":"extractor/cpp/case_use/cu.cpp","IsSource":true}
@@ -2410,12 +2419,14 @@
 {"QN":"function","Kind":"STRUCT","Path":"collector/cpp/deduction_guide_no_phantom_variable/case_deduce.cpp","IsSource":true}
 {"QN":"g","Kind":"VARIABLE","Path":"preproc/normalize_syntax_keywords_predefined_preserves_length_and_newlines/input.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION","Path":"collector/cpp/builtin_type_expr/use.cpp","IsSource":true}
+{"QN":"g()","Kind":"FUNCTION","Path":"preproc/attribute_keyword_macro.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION","Path":"preproc/if_macro_keyword/input.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION","Path":"preproc/macro_regressions_existing/input.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION","Path":"preproc/standalone_function_macro/input.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION","Path":"resolver/cpp/member_type_fallback/member.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION","Path":"resolver/cpp/unknown_recv/unknown.cpp","IsSource":true}
 {"QN":"g()","Kind":"FUNCTION_DECL","Path":"collector/cpp/begin_end_decls/case_decls.cpp","IsSource":true}
+{"QN":"g()::block$1","Kind":"SCOPE_BLOCK","Path":"preproc/attribute_keyword_macro.cpp","IsSource":true}
 {"QN":"g()::block$1","Kind":"SCOPE_BLOCK","Path":"preproc/if_macro_keyword/input.cpp","IsSource":true}
 {"QN":"g()::id","Kind":"VARIABLE","Path":"collector/cpp/builtin_type_expr/use.cpp","IsSource":true}
 {"QN":"g(M)","Kind":"FUNCTION_DECL","Path":"preproc/short_template_param_name/input.cpp","IsSource":true}
@@ -3049,6 +3060,7 @@
 {"QN":"op::use(Vec,Vec)::c","Kind":"VARIABLE","Path":"extractor/cpp/operator_overload/op.cpp","IsSource":true}
 {"QN":"op::use(Vec,Vec)::n","Kind":"VARIABLE","Path":"extractor/cpp/operator_overload/op.cpp","IsSource":true}
 {"QN":"op::use(Vec,Vec)::same","Kind":"VARIABLE","Path":"extractor/cpp/operator_overload/op.cpp","IsSource":true}
+{"QN":"operator bool() const","Kind":"FUNCTION_DECL","Path":"preproc/using_conversion_operator.cpp","IsSource":true}
 {"QN":"operator\u0026\u0026(bool,bool)","Kind":"FUNCTION_DECL","Path":"preproc/macro_regressions_existing/input.cpp","IsSource":true}
 {"QN":"operator\u0026\u0026(const A\u0026,const A\u0026)","Kind":"FUNCTION","Path":"preproc/object_macro_before_operator_keeps_real_type_macro/blanks_attribute_macro/input.cpp","IsSource":true}
 {"QN":"operator\u0026\u0026(const A\u0026,const A\u0026)::a","Kind":"VARIABLE","Path":"preproc/object_macro_before_operator_keeps_real_type_macro/blanks_attribute_macro/input.cpp","IsSource":true}
@@ -3231,6 +3243,7 @@
 {"QN":"preproc/access_specifier_macro_rewrite/input.cpp","Kind":"FILE","Path":"preproc/access_specifier_macro_rewrite/input.cpp","IsSource":true}
 {"QN":"preproc/allcaps_function_names/input.cpp","Kind":"FILE","Path":"preproc/allcaps_function_names/input.cpp","IsSource":true}
 {"QN":"preproc/attr_body_strips_leading_standard_attribute/input.cpp","Kind":"FILE","Path":"preproc/attr_body_strips_leading_standard_attribute/input.cpp","IsSource":true}
+{"QN":"preproc/attribute_keyword_macro.cpp","Kind":"FILE","Path":"preproc/attribute_keyword_macro.cpp","IsSource":true}
 {"QN":"preproc/attribute_object_multi_token/input.cpp","Kind":"FILE","Path":"preproc/attribute_object_multi_token/input.cpp","IsSource":true}
 {"QN":"preproc/blank_decl_like_type_keyword_macro/input.cpp","Kind":"FILE","Path":"preproc/blank_decl_like_type_keyword_macro/input.cpp","IsSource":true}
 {"QN":"preproc/blank_emit_macros/input.cpp","Kind":"FILE","Path":"preproc/blank_emit_macros/input.cpp","IsSource":true}
@@ -3247,6 +3260,7 @@
 {"QN":"preproc/conditional_control_macro_rewrites_to_keyword/if/input.cpp","Kind":"FILE","Path":"preproc/conditional_control_macro_rewrites_to_keyword/if/input.cpp","IsSource":true}
 {"QN":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Kind":"FILE","Path":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","IsSource":true}
 {"QN":"preproc/consteval_if/input.cpp","Kind":"FILE","Path":"preproc/consteval_if/input.cpp","IsSource":true}
+{"QN":"preproc/constexpr_keyword_macro.cpp","Kind":"FILE","Path":"preproc/constexpr_keyword_macro.cpp","IsSource":true}
 {"QN":"preproc/control_flow_block_wrapper_function_macro/input.cpp","Kind":"FILE","Path":"preproc/control_flow_block_wrapper_function_macro/input.cpp","IsSource":true}
 {"QN":"preproc/control_flow_block_wrapper_global_object_kind_mismatch/input.cpp","Kind":"FILE","Path":"preproc/control_flow_block_wrapper_global_object_kind_mismatch/input.cpp","IsSource":true}
 {"QN":"preproc/control_flow_block_wrapper_non_control_kept/input.cpp","Kind":"FILE","Path":"preproc/control_flow_block_wrapper_non_control_kept/input.cpp","IsSource":true}
@@ -3283,6 +3297,7 @@
 {"QN":"preproc/leading_object_macro_keeps_qualified_declarator/keeps_return_type_before_qualified_declarator/input.cpp","Kind":"FILE","Path":"preproc/leading_object_macro_keeps_qualified_declarator/keeps_return_type_before_qualified_declarator/input.cpp","IsSource":true}
 {"QN":"preproc/leading_object_macros/input.cpp","Kind":"FILE","Path":"preproc/leading_object_macros/input.cpp","IsSource":true}
 {"QN":"preproc/line_start_bare_operator_call/input.cpp","Kind":"FILE","Path":"preproc/line_start_bare_operator_call/input.cpp","IsSource":true}
+{"QN":"preproc/local_keyword_macro.cpp","Kind":"FILE","Path":"preproc/local_keyword_macro.cpp","IsSource":true}
 {"QN":"preproc/lowercase_type_macro_return_type/input.cpp","Kind":"FILE","Path":"preproc/lowercase_type_macro_return_type/input.cpp","IsSource":true}
 {"QN":"preproc/macro_before_operator/input.cpp","Kind":"FILE","Path":"preproc/macro_before_operator/input.cpp","IsSource":true}
 {"QN":"preproc/macro_cf_header_only_for/input.cpp","Kind":"FILE","Path":"preproc/macro_cf_header_only_for/input.cpp","IsSource":true}
@@ -3365,6 +3380,7 @@
 {"QN":"preproc/project_macro_union_skips_keyword_leak/input.cpp","Kind":"FILE","Path":"preproc/project_macro_union_skips_keyword_leak/input.cpp","IsSource":true}
 {"QN":"preproc/proto_macro_return_type/input.cpp","Kind":"FILE","Path":"preproc/proto_macro_return_type/input.cpp","IsSource":true}
 {"QN":"preproc/qualified_function_macro/input.cpp","Kind":"FILE","Path":"preproc/qualified_function_macro/input.cpp","IsSource":true}
+{"QN":"preproc/qualified_operator_call.cpp","Kind":"FILE","Path":"preproc/qualified_operator_call.cpp","IsSource":true}
 {"QN":"preproc/short_template_param_name/input.cpp","Kind":"FILE","Path":"preproc/short_template_param_name/input.cpp","IsSource":true}
 {"QN":"preproc/split_args.cpp","Kind":"FILE","Path":"preproc/split_args.cpp","IsSource":true}
 {"QN":"preproc/standalone_function_macro/input.cpp","Kind":"FILE","Path":"preproc/standalone_function_macro/input.cpp","IsSource":true}
@@ -3376,9 +3392,12 @@
 {"QN":"preproc/translation_unit_keyword_macro_still_applies/input.cpp","Kind":"FILE","Path":"preproc/translation_unit_keyword_macro_still_applies/input.cpp","IsSource":true}
 {"QN":"preproc/type_macro_before_final_keyword/input.cpp","Kind":"FILE","Path":"preproc/type_macro_before_final_keyword/input.cpp","IsSource":true}
 {"QN":"preproc/type_macro_multiline/input.cpp","Kind":"FILE","Path":"preproc/type_macro_multiline/input.cpp","IsSource":true}
+{"QN":"preproc/typedef_token_paste.cpp","Kind":"FILE","Path":"preproc/typedef_token_paste.cpp","IsSource":true}
+{"QN":"preproc/typeid_keyword.cpp","Kind":"FILE","Path":"preproc/typeid_keyword.cpp","IsSource":true}
 {"QN":"preproc/typename_expression_blanked/input.cpp","Kind":"FILE","Path":"preproc/typename_expression_blanked/input.cpp","IsSource":true}
 {"QN":"preproc/unbalanced_fallback/input.cpp","Kind":"FILE","Path":"preproc/unbalanced_fallback/input.cpp","IsSource":true}
 {"QN":"preproc/unknown_statement_macro_member_chain/input.cpp","Kind":"FILE","Path":"preproc/unknown_statement_macro_member_chain/input.cpp","IsSource":true}
+{"QN":"preproc/using_conversion_operator.cpp","Kind":"FILE","Path":"preproc/using_conversion_operator.cpp","IsSource":true}
 {"QN":"process()","Kind":"FUNCTION","Path":"collector/base/basic.c","IsSource":true}
 {"QN":"process()","Kind":"FUNCTION","Path":"resolver/c/anonymous_typedef.c","IsSource":true}
 {"QN":"process()::c","Kind":"VARIABLE","Path":"collector/base/basic.c","IsSource":true}
@@ -3880,6 +3899,7 @@
 {"QN":"task::factory::on_about(const task::event_args\u0026)::e","Kind":"VARIABLE","Path":"linker/cpp/impl_alias_overload/action.cpp","IsSource":true}
 {"QN":"task::func","Kind":"TYPE","Path":"linker/cpp/impl_alias_overload/action.h","IsSource":true}
 {"QN":"tb_pool_ref_t","Kind":"TYPE","Path":"collector/cpp/typedef_token_paste/use.c","IsSource":true}
+{"QN":"tb_pool_ref_t","Kind":"TYPE","Path":"preproc/typedef_token_paste.cpp","IsSource":true}
 {"QN":"template_compile_assert","Kind":"MACRO","Path":"preproc/template_compile_assert_class_body/input.cpp","IsSource":true}
 {"QN":"testing","Kind":"NAMESPACE","Path":"preproc/macro_class.h","IsSource":true}
 {"QN":"testing","Kind":"NAMESPACE","Path":"resolver/cpp/ns_receiver/nsr.h","IsSource":true}
@@ -7466,9 +7486,20 @@
 {"QN":"f()","Type":"CONTAIN","Path":"preproc/consteval_if/input.cpp","Source":"f()","Target":"f()::block$2","Mores":"null","IsSource":false}
 {"QN":"f()","Type":"CONTAIN","Path":"preproc/consteval_if/input.cpp","Source":"f()","Target":"f()::s","Mores":"null","IsSource":false}
 {"QN":"f()","Type":"CONTAIN","Path":"preproc/consteval_if/input.cpp","Source":"f()","Target":"f()::t","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"CONTAIN","Path":"preproc/constexpr_keyword_macro.cpp","Source":"f()","Target":"f()::block$1","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"CONTAIN","Path":"preproc/constexpr_keyword_macro.cpp","Source":"f()","Target":"f()::int","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"USE","Path":"preproc/constexpr_keyword_macro.cpp","Source":"f()","Target":"x","Location":"preproc/constexpr_keyword_macro.cpp:2","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"x\"}","IsSource":false}
+{"QN":"f()","Type":"USE","Path":"preproc/constexpr_keyword_macro.cpp","Source":"f()","Target":"y","Location":"preproc/constexpr_keyword_macro.cpp:3","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"y\"}","IsSource":false}
 {"QN":"f()","Type":"CONTAIN","Path":"preproc/defer_macro_block_preserved/input.cpp","Source":"f()","Target":"f()::block$1","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"ASSIGN","Path":"preproc/local_keyword_macro.cpp","Source":"f()","Target":"f()::local","Location":"preproc/local_keyword_macro.cpp:1","Mores":"{\"cpp.rel.assign.is_initializer\":true,\"cpp.rel.ast_kind\":\"init_declarator\",\"cpp.rel.raw_text\":\"local\"}","IsSource":false}
+{"QN":"f()","Type":"CALL","Path":"preproc/local_keyword_macro.cpp","Source":"f()","Target":"use(int)","Location":"preproc/local_keyword_macro.cpp:1","Mores":"{\"cpp.rel.ast_kind\":\"call_expression\",\"cpp.rel.raw_text\":\"use\"}","IsSource":false}
+{"QN":"f()","Type":"CONTAIN","Path":"preproc/local_keyword_macro.cpp","Source":"f()","Target":"f()::local","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"USE","Path":"preproc/local_keyword_macro.cpp","Source":"f()","Target":"f()::local","Location":"preproc/local_keyword_macro.cpp:1","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"local\"}","IsSource":false}
 {"QN":"f()","Type":"ASSIGN","Path":"preproc/macro_paste_blocks/input.cpp","Source":"f()","Target":"x","Location":"preproc/macro_paste_blocks/input.cpp:10","Mores":"{\"cpp.rel.assign.operator\":\"=\",\"cpp.rel.ast_kind\":\"assignment_expression\",\"cpp.rel.raw_text\":\"x\"}","IsSource":false}
 {"QN":"f()","Type":"CONTAIN","Path":"preproc/normalize_control_flow_macro/cf.cpp","Source":"f()","Target":"f()::block$1","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"CONTAIN","Path":"preproc/typeid_keyword.cpp","Source":"f()","Target":"f()::typeid","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"CONTAIN","Path":"preproc/typeid_keyword.cpp","Source":"f()","Target":"f()::void","Mores":"null","IsSource":false}
+{"QN":"f()","Type":"USE","Path":"preproc/typeid_keyword.cpp","Source":"f()","Target":"f()::void","Location":"preproc/typeid_keyword.cpp:2","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"void\"}","IsSource":false}
 {"QN":"f()::block$2","Type":"CALL","Path":"preproc/consteval_if/input.cpp","Source":"f()::block$2","Target":"h()","Location":"preproc/consteval_if/input.cpp:6","Mores":"{\"cpp.rel.ast_kind\":\"call_expression\",\"cpp.rel.raw_text\":\"h\"}","IsSource":false}
 {"QN":"f(Color)","Type":"CONTAIN","Path":"extractor/cpp/case_use/cu.cpp","Source":"f(Color)","Target":"f(Color)::block$1","Mores":"null","IsSource":false}
 {"QN":"f(Color)","Type":"CONTAIN","Path":"extractor/cpp/case_use/cu.cpp","Source":"f(Color)","Target":"f(Color)::c","Mores":"null","IsSource":false}
@@ -7733,6 +7764,8 @@
 {"QN":"g()","Type":"ASSIGN","Path":"collector/cpp/builtin_type_expr/use.cpp","Source":"g()","Target":"g()::id","Location":"collector/cpp/builtin_type_expr/use.cpp:11","Mores":"{\"cpp.rel.assign.is_initializer\":true,\"cpp.rel.ast_kind\":\"init_declarator\",\"cpp.rel.raw_text\":\"id\"}","IsSource":false}
 {"QN":"g()","Type":"CONTAIN","Path":"collector/cpp/builtin_type_expr/use.cpp","Source":"g()","Target":"g()::id","Mores":"null","IsSource":false}
 {"QN":"g()","Type":"USE","Path":"collector/cpp/builtin_type_expr/use.cpp","Source":"g()","Target":"g()::id","Location":"collector/cpp/builtin_type_expr/use.cpp:12","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"id\"}","IsSource":false}
+{"QN":"g()","Type":"CONTAIN","Path":"preproc/attribute_keyword_macro.cpp","Source":"g()","Target":"g()::block$1","Mores":"null","IsSource":false}
+{"QN":"g()","Type":"USE","Path":"preproc/attribute_keyword_macro.cpp","Source":"g()","Target":"y","Location":"preproc/attribute_keyword_macro.cpp:2","Mores":"{\"cpp.rel.ast_kind\":\"identifier\",\"cpp.rel.raw_text\":\"y\"}","IsSource":false}
 {"QN":"g()","Type":"CONTAIN","Path":"preproc/if_macro_keyword/input.cpp","Source":"g()","Target":"g()::block$1","Mores":"null","IsSource":false}
 {"QN":"g()","Type":"USE","Path":"preproc/standalone_function_macro/input.cpp","Source":"g()","Target":"PUSH_","Location":"preproc/standalone_function_macro/input.cpp:7","Mores":"{\"cpp.rel.ast_kind\":\"call_expression\",\"cpp.rel.raw_text\":\"PUSH_\"}","IsSource":false}
 {"QN":"g(unsigned long long,long double)","Type":"CONTAIN","Path":"binder/cpp/primitive/prim.cpp","Source":"g(unsigned long long,long double)","Target":"g(unsigned long long,long double)::x","Mores":"null","IsSource":false}
@@ -8952,6 +8985,7 @@
 {"QN":"preproc/allcaps_function_names/input.cpp","Type":"CONTAIN","Path":"preproc/allcaps_function_names/input.cpp","Source":"preproc/allcaps_function_names/input.cpp","Target":"tv","Mores":"null","IsSource":false}
 {"QN":"preproc/allcaps_function_names/input.cpp","Type":"CONTAIN","Path":"preproc/allcaps_function_names/input.cpp","Source":"preproc/allcaps_function_names/input.cpp","Target":"vec_of","Mores":"null","IsSource":false}
 {"QN":"preproc/attr_body_strips_leading_standard_attribute/input.cpp","Type":"CONTAIN","Path":"preproc/attr_body_strips_leading_standard_attribute/input.cpp","Source":"preproc/attr_body_strips_leading_standard_attribute/input.cpp","Target":"f()","Mores":"null","IsSource":false}
+{"QN":"preproc/attribute_keyword_macro.cpp","Type":"CONTAIN","Path":"preproc/attribute_keyword_macro.cpp","Source":"preproc/attribute_keyword_macro.cpp","Target":"g()","Mores":"null","IsSource":false}
 {"QN":"preproc/attribute_object_multi_token/input.cpp","Type":"CONTAIN","Path":"preproc/attribute_object_multi_token/input.cpp","Source":"preproc/attribute_object_multi_token/input.cpp","Target":"GLM_FUNC_QUALIFIER","Mores":"null","IsSource":false}
 {"QN":"preproc/attribute_object_multi_token/input.cpp","Type":"CONTAIN","Path":"preproc/attribute_object_multi_token/input.cpp","Source":"preproc/attribute_object_multi_token/input.cpp","Target":"f(int)","Mores":"null","IsSource":false}
 {"QN":"preproc/blank_decl_like_type_keyword_macro/input.cpp","Type":"CONTAIN","Path":"preproc/blank_decl_like_type_keyword_macro/input.cpp","Source":"preproc/blank_decl_like_type_keyword_macro/input.cpp","Target":"f()","Mores":"null","IsSource":false}
@@ -8969,6 +9003,7 @@
 {"QN":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Type":"CONTAIN","Path":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Source":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Target":"MC_IF","Mores":"null","IsSource":false}
 {"QN":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Type":"CONTAIN","Path":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Source":"preproc/conditional_control_macro_rewrites_to_keyword/if_constexpr/input.cpp","Target":"f(int,int)","Mores":"null","IsSource":false}
 {"QN":"preproc/consteval_if/input.cpp","Type":"CONTAIN","Path":"preproc/consteval_if/input.cpp","Source":"preproc/consteval_if/input.cpp","Target":"f()","Mores":"null","IsSource":false}
+{"QN":"preproc/constexpr_keyword_macro.cpp","Type":"CONTAIN","Path":"preproc/constexpr_keyword_macro.cpp","Source":"preproc/constexpr_keyword_macro.cpp","Target":"f()","Mores":"null","IsSource":false}
 {"QN":"preproc/control_flow_block_wrapper_function_macro/input.cpp","Type":"CONTAIN","Path":"preproc/control_flow_block_wrapper_function_macro/input.cpp","Source":"preproc/control_flow_block_wrapper_function_macro/input.cpp","Target":"WRAP_EXCEPTION_BEGIN(x)","Mores":"null","IsSource":false}
 {"QN":"preproc/control_flow_block_wrapper_global_object_kind_mismatch/input.cpp","Type":"CONTAIN","Path":"preproc/control_flow_block_wrapper_global_object_kind_mismatch/input.cpp","Source":"preproc/control_flow_block_wrapper_global_object_kind_mismatch/input.cpp","Target":"WRAP_EXCEPTION_BEGIN(oa)","Mores":"null","IsSource":false}
 {"QN":"preproc/control_flow_block_wrapper_non_control_kept/input.cpp","Type":"CONTAIN","Path":"preproc/control_flow_block_wrapper_non_control_kept/input.cpp","Source":"preproc/control_flow_block_wrapper_non_control_kept/input.cpp","Target":"PLAIN_CALL(x)","Mores":"null","IsSource":false}
@@ -9059,6 +9094,7 @@
 {"QN":"preproc/leading_object_macros/input.cpp","Type":"CONTAIN","Path":"preproc/leading_object_macros/input.cpp","Source":"preproc/leading_object_macros/input.cpp","Target":"GTEST_NO_INLINE_","Mores":"null","IsSource":false}
 {"QN":"preproc/leading_object_macros/input.cpp","Type":"CONTAIN","Path":"preproc/leading_object_macros/input.cpp","Source":"preproc/leading_object_macros/input.cpp","Target":"GTEST_NO_TAIL_CALL_","Mores":"null","IsSource":false}
 {"QN":"preproc/leading_object_macros/input.cpp","Type":"CONTAIN","Path":"preproc/leading_object_macros/input.cpp","Source":"preproc/leading_object_macros/input.cpp","Target":"GetCurrentOsStackTraceExceptTop(UnitTest*,int)","Mores":"null","IsSource":false}
+{"QN":"preproc/local_keyword_macro.cpp","Type":"CONTAIN","Path":"preproc/local_keyword_macro.cpp","Source":"preproc/local_keyword_macro.cpp","Target":"f()","Mores":"null","IsSource":false}
 {"QN":"preproc/lowercase_type_macro_return_type/input.cpp","Type":"CONTAIN","Path":"preproc/lowercase_type_macro_return_type/input.cpp","Source":"preproc/lowercase_type_macro_return_type/input.cpp","Target":"map_type","Mores":"null","IsSource":false}
 {"QN":"preproc/lowercase_type_macro_return_type/input.cpp","Type":"CONTAIN","Path":"preproc/lowercase_type_macro_return_type/input.cpp","Source":"preproc/lowercase_type_macro_return_type/input.cpp","Target":"result(B)","Mores":"null","IsSource":false}
 {"QN":"preproc/macro_before_operator/input.cpp","Type":"CONTAIN","Path":"preproc/macro_before_operator/input.cpp","Source":"preproc/macro_before_operator/input.cpp","Target":"PUGIXML_FUNCTION","Mores":"null","IsSource":false}
@@ -9322,6 +9358,7 @@
 {"QN":"preproc/qualified_function_macro/input.cpp","Type":"CONTAIN","Path":"preproc/qualified_function_macro/input.cpp","Source":"preproc/qualified_function_macro/input.cpp","Target":"Field(Tuple\u0026)","Mores":"null","IsSource":false}
 {"QN":"preproc/qualified_function_macro/input.cpp","Type":"CONTAIN","Path":"preproc/qualified_function_macro/input.cpp","Source":"preproc/qualified_function_macro/input.cpp","Target":"GTEST_ADD_REF_","Mores":"null","IsSource":false}
 {"QN":"preproc/qualified_function_macro/input.cpp","Type":"CONTAIN","Path":"preproc/qualified_function_macro/input.cpp","Source":"preproc/qualified_function_macro/input.cpp","Target":"GTEST_TUPLE_ELEMENT_","Mores":"null","IsSource":false}
+{"QN":"preproc/qualified_operator_call.cpp","Type":"CONTAIN","Path":"preproc/qualified_operator_call.cpp","Source":"preproc/qualified_operator_call.cpp","Target":"f()","Mores":"null","IsSource":false}
 {"QN":"preproc/short_template_param_name/input.cpp","Type":"CONTAIN","Path":"preproc/short_template_param_name/input.cpp","Source":"preproc/short_template_param_name/input.cpp","Target":"g(M)","Mores":"null","IsSource":false}
 {"QN":"preproc/split_args.cpp","Type":"CONTAIN","Path":"preproc/split_args.cpp","Source":"preproc/split_args.cpp","Target":"demo","Mores":"null","IsSource":false}
 {"QN":"preproc/split_args.cpp","Type":"CONTAIN","Path":"preproc/split_args.cpp","Source":"preproc/split_args.cpp","Target":"demo::read_socket(socket_t,void*,size_t,int)","Mores":"null","IsSource":false}
@@ -9344,7 +9381,10 @@
 {"QN":"preproc/translation_unit_keyword_macro_still_applies/input.cpp","Type":"CONTAIN","Path":"preproc/translation_unit_keyword_macro_still_applies/input.cpp","Source":"preproc/translation_unit_keyword_macro_still_applies/input.cpp","Target":"f(int)","Mores":"null","IsSource":false}
 {"QN":"preproc/type_macro_before_final_keyword/input.cpp","Type":"CONTAIN","Path":"preproc/type_macro_before_final_keyword/input.cpp","Source":"preproc/type_macro_before_final_keyword/input.cpp","Target":"AByteBuffer","Mores":"null","IsSource":false}
 {"QN":"preproc/type_macro_multiline/input.cpp","Type":"CONTAIN","Path":"preproc/type_macro_multiline/input.cpp","Source":"preproc/type_macro_multiline/input.cpp","Target":"ScopedReporter","Mores":"null","IsSource":false}
+{"QN":"preproc/typedef_token_paste.cpp","Type":"CONTAIN","Path":"preproc/typedef_token_paste.cpp","Source":"preproc/typedef_token_paste.cpp","Target":"tb_pool_ref_t","Mores":"null","IsSource":false}
+{"QN":"preproc/typeid_keyword.cpp","Type":"CONTAIN","Path":"preproc/typeid_keyword.cpp","Source":"preproc/typeid_keyword.cpp","Target":"f()","Mores":"null","IsSource":false}
 {"QN":"preproc/unbalanced_fallback/input.cpp","Type":"CONTAIN","Path":"preproc/unbalanced_fallback/input.cpp","Source":"preproc/unbalanced_fallback/input.cpp","Target":"block$1","Mores":"null","IsSource":false}
+{"QN":"preproc/using_conversion_operator.cpp","Type":"CONTAIN","Path":"preproc/using_conversion_operator.cpp","Source":"preproc/using_conversion_operator.cpp","Target":"operator bool() const","Mores":"null","IsSource":false}
 {"QN":"process()","Type":"ASSIGN","Path":"collector/base/basic.c","Source":"process()","Target":"Node::value","Location":"collector/base/basic.c:18","Mores":"{\"cpp.rel.assign.operator\":\"=\",\"cpp.rel.ast_kind\":\"assignment_expression\",\"cpp.rel.raw_text\":\"n.value\"}","IsSource":false}
 {"QN":"process()","Type":"ASSIGN","Path":"collector/base/basic.c","Source":"process()","Target":"Point::x","Location":"collector/base/basic.c:16","Mores":"{\"cpp.rel.assign.operator\":\"=\",\"cpp.rel.ast_kind\":\"assignment_expression\",\"cpp.rel.raw_text\":\"p.x\"}","IsSource":false}
 {"QN":"process()","Type":"ASSIGN","Path":"collector/base/basic.c","Source":"process()","Target":"process()::c","Location":"collector/base/basic.c:19","Mores":"{\"cpp.rel.assign.is_initializer\":true,\"cpp.rel.ast_kind\":\"init_declarator\",\"cpp.rel.raw_text\":\"c\"}","IsSource":false}
